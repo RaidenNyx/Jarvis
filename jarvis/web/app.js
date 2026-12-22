@@ -1599,7 +1599,8 @@
     $("cfg-provider").value = cfg.provider || "auto";
     $("cfg-model").value = cfg.model || "";
     $("cfg-openai-base").value = cfg.openai_base_url || "";
-    $("cfg-ollama-host").value = cfg.ollama_host || "http://127.0.0.1:11434";
+    const ollamaHost = cfg.ollama_host || "";
+    $("cfg-ollama-host").value = ollamaHost.replace(/\/$/, "") === "http://127.0.0.1:11434" ? "" : ollamaHost;
     $("cfg-tts").value = cfg.tts_provider || "auto";
     $("cfg-wake-word").value = cfg.wake_word || "jarvis";
     $("cfg-user-name").value = cfg.user_name || "Sir";

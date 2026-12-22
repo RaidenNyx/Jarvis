@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=6" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
 </head>
 <body>
   <div class="hud-backdrop" aria-hidden="true"></div>
@@ -367,7 +367,7 @@
         <label class="field-label" for="cfg-api-key">API Key (write-only, never displayed back)</label>
         <input id="cfg-api-key" class="hud-input full-width" type="password" placeholder="Paste key to set or rotate" autocomplete="new-password" />
         <small id="cfg-key-status" class="field-hint"></small>
-        <small class="field-hint">Auto mode detects <code>AIza…</code> (Gemini) and <code>sk-ant-…</code> (Anthropic). Leave Model Override blank unless needed.</small>
+        <small class="field-hint">Auto mode detects <code>AQ.…</code> / <code>AIza…</code> (Gemini), <code>sk-ant-…</code> (Anthropic), and <code>sk-…</code> (OpenAI). Leave Model Override blank unless needed.</small>
       </div>
 
       <div class="field-group">
@@ -444,7 +444,7 @@
 
   <div id="toast-stack" class="toast-stack" aria-live="assertive"></div>
 
-  <script type="module" src="/static/firebase-client.js?v=6"></script>
-  <script src="/static/app.js?v=6"></script>
+  <script type="module" src="/static/firebase-client.js?v=7"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>

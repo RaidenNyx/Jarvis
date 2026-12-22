@@ -39,6 +39,31 @@ def test_auto_key_prefix_detection_and_shadow_promotion(tmp_path: Path) -> None:
     assert cfg2.active_provider() == "anthropic"
     assert cfg2.active_model_name() == "claude-sonnet-4-5"
 
+    # New Google AI Studio Auth Key (AQ.) prefix check.
+    cfg3 = JarvisConfig(data_dir=tmp_path, workspace_dir=tmp_path)
+    cfg3.apply_updates(
+        {"provider": "auto", "api_key": "AQ." + "FakeAuthKeyNotReal0000", "api_key_provider": "auto"},
+    )
+    assert cfg3.has_key("gemini")
+    assert cfg3.active_provider() == "gemini"
+    assert cfg3.active_model_name() == "gemini-2.5-flash"
+
+    # Default localhost Ollama URL should not appear as configured.
+    cfg3.apply_updates({"ollama_host": "http://127.0.0.1:11434"})
+    assert cfg3.has_key("ollama") is False
+
+    # Reject AQ. key accidentally pasted while OpenAI is selected without a custom base URL.
+    import pytest
+
+    cfg4 = JarvisConfig(data_dir=tmp_path, workspace_dir=tmp_path, provider="openai")
+    with pytest.raises(ValueError, match="Google Gemini"):
+        cfg4.apply_updates({"provider": "openai", "api_key": "AQ." + "FakeAuthKeyNotReal0000", "api_key_provider": "openai"})
+
+    # Reject unknown prefix in auto mode without a custom OpenAI base URL.
+    cfg5 = JarvisConfig(data_dir=tmp_path, workspace_dir=tmp_path, provider="auto")
+    with pytest.raises(ValueError, match="auto-detect"):
+        cfg5.apply_updates({"provider": "auto", "api_key": "zz-" + "unknown-key-format", "api_key_provider": "auto"})
+
 
 def test_model_alias_normalization_and_stale_model_clear(tmp_path: Path) -> None:
     cfg = JarvisConfig(data_dir=tmp_path, workspace_dir=tmp_path, provider="gemini")

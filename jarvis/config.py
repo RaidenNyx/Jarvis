@@ -198,7 +198,10 @@ class JarvisConfig(BaseModel):
         if provider_name == "deepseek":
             return bool(self.deepseek_api_key and self.deepseek_api_key.get_secret_value())
         if provider_name == "ollama":
-            return bool(self.ollama_host or self.ollama_model)
+            return bool(
+                self.ollama_model
+                or (self.ollama_host and self.ollama_host.rstrip("/") != "http://127.0.0.1:11434"),
+            )
         return False
 
     def active_provider(self) -> str | None:
@@ -342,12 +345,32 @@ class JarvisConfig(BaseModel):
         if isinstance(raw_api_key, str) and raw_api_key.strip():
             clean_key = _sanitize_env_value(raw_api_key)
             if key_provider == "auto":
-                if clean_key.startswith("AIza"):
+                if clean_key.startswith(("AIza", "AQ.")):
                     key_provider = "gemini"
                 elif clean_key.startswith("sk-ant-"):
                     key_provider = "anthropic"
-                else:
+                elif clean_key.startswith("sk-") or self.openai_base_url:
                     key_provider = "openai"
+                else:
+                    raise ValueError(
+                        "Could not auto-detect provider from that API key format. "
+                        "Please select the LLM Provider explicitly (e.g. Google Gemini, OpenAI, Anthropic, DeepSeek, or DashScope).",
+                    )
+            elif key_provider == "openai" and not self.openai_base_url and clean_key.startswith(("AIza", "AQ.")):
+                raise ValueError(
+                    "That key looks like a Google Gemini key (starts with AQ. or AIza). "
+                    "Switch LLM Provider to Google Gemini and try again.",
+                )
+            elif key_provider == "openai" and not self.openai_base_url and clean_key.startswith("sk-ant-"):
+                raise ValueError(
+                    "That key looks like an Anthropic key (starts with sk-ant-). "
+                    "Switch LLM Provider to Anthropic and try again.",
+                )
+            elif key_provider == "anthropic" and not self.anthropic_base_url and clean_key.startswith(("AIza", "AQ.")):
+                raise ValueError(
+                    "That key looks like a Google Gemini key (starts with AQ. or AIza). "
+                    "Switch LLM Provider to Google Gemini and try again.",
+                )
             if key_provider not in API_KEY_ENV_MAP:
                 raise ValueError(f"Provider '{key_provider}' does not use an API key.")
             setattr(self, f"{key_provider}_api_key", SecretStr(clean_key))

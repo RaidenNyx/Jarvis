@@ -309,9 +309,19 @@ class JarvisAgent:
                     "switch LLM Provider to Google Gemini, OpenAI, or Anthropic, or enter a public Ollama host.)"
                 )
             elif self.active_provider == "gemini" and (
-                "api_key_invalid" in low or "api key not valid" in low
+                "api_key_invalid" in low
+                or "api key not valid" in low
+                or "access_token_type_unsupported" in low
             ):
-                err_msg += " (Hint: Verify your Gemini API key in Settings -> Google Gemini.)"
+                err_msg += (
+                    " (Hint: Verify your Google AI Studio Gemini API key in Settings -> Google Gemini. "
+                    "If using an AQ. key, make sure it is enabled for the Gemini Developer API in Google AI Studio.)"
+                )
+            elif self.active_provider == "gemini" and "api_key_service_blocked" in low:
+                err_msg += (
+                    " (Hint: This Gemini key appears restricted or bound to a different API surface such as Vertex AI. "
+                    "Check API restrictions in Google AI Studio / Cloud Console.)"
+                )
             elif self.active_provider == "gemini" and "not_found" in low and "model" in low:
                 err_msg += " (Hint: Leave Model Override blank in Settings to use gemini-2.5-flash.)"
             yield {
