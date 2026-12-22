@@ -21,7 +21,7 @@
 
     // Voice controls
     ttsEnabled: true,
-    sfxEnabled: true,
+    sfxEnabled: false,
     wakeWordEnabled: false,
     autoListenAfterSpeak: false,
     micActive: false,
@@ -46,7 +46,12 @@
     activeAssistantNode: null,
     activeTextEl: null,
     activeTextBuffer: "",
+    spokenLen: 0,
+    speechQueue: [],
+    speechQueueActive: false,
     activeTools: new Map(), // tool_call_id -> { details, summary, body, name, input, output }
+    turnInitiatedHere: false,
+    syncedToolIds: new Set(),
   };
 
   const $ = (id) => document.getElementById(id);
@@ -67,7 +72,6 @@
   const elBtnWake = $("btn-wake");
   const elLabelWake = $("label-wake");
   const elBtnTts = $("btn-tts");
-  const elBtnSfx = $("btn-sfx");
   const elBtnInterrupt = $("btn-interrupt");
   const elConfirmBar = $("confirm-bar");
   const elConfirmTitle = $("confirm-title");
@@ -85,9 +89,7 @@
   const elSystemsDrawer = $("drawer-systems");
   const elConsoleDrawer = $("drawer-console");
   const elSettingsDrawer = $("settings-drawer");
-  const elLiveSubtitle = $("live-subtitle");
-  const elSubtitleText = $("live-subtitle-text");
-  const elOpenTranscript = $("btn-open-transcript");
+  const elLiveMedia = $("live-media");
   const elFloatingTimer = $("floating-timer");
   const elCfgFeedback = $("cfg-feedback");
   const elToastStack = $("toast-stack");
@@ -450,14 +452,31 @@
   state.lastInterim = "";
   state.gotFinalInTurn = false;
 
+  const SILENT_WAV = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
   function unlockSpeechSynthesis() {
-    if (speechUnlocked || !("speechSynthesis" in window)) return;
+    if (speechUnlocked) return;
+    speechUnlocked = true;
+    if ("speechSynthesis" in window) {
+      try {
+        const prime = new SpeechSynthesisUtterance(" ");
+        prime.volume = 0;
+        prime.rate = 2;
+        window.speechSynthesis.speak(prime);
+      } catch {
+        // ignore
+      }
+    }
     try {
-      const prime = new SpeechSynthesisUtterance(" ");
-      prime.volume = 0;
-      prime.rate = 2;
-      window.speechSynthesis.speak(prime);
-      speechUnlocked = true;
+      const audio = state.sharedAudio || new Audio();
+      state.sharedAudio = audio;
+      audio.src = SILENT_WAV;
+      audio.volume = 0.01;
+      const p = audio.play();
+      if (p && typeof p.then === "function") {
+        p.then(() => { audio.pause(); audio.volume = 1; }).catch(() => { audio.volume = 1; });
+      } else {
+        audio.volume = 1;
+      }
     } catch {
       // ignore
     }
@@ -465,11 +484,15 @@
 
   function scoreBritishVoice(v) {
     const name = (v.name || "").toLowerCase();
+    const uri = (v.voiceURI || "").toLowerCase();
+    const id = `${name} ${uri}`;
     const lang = (v.lang || "").toLowerCase();
-    let score = 0;
+    if (!lang.startsWith("en")) return -1000;
 
-    // Exact neural/enhanced British male voices across Edge, iOS/macOS, Chrome, and Android
-    const topTier = [
+    // Known female voices across Chrome, Android Google TTS, Samsung, Edge, and iOS/macOS
+    const femalePattern = /(female|samantha|serena|kate|libby|sonia|hazel|susan|martha|karen|moira|tessa|fiona|victoria|zira|jenny|aria|ava|emma|neerja|heera|veena|lekha|natasha|siri|en-gb-x-gba|en-gb-x-gbc|en-gb-x-fis|#female|en-in-x-ahp|en-in-x-cxx|en-in-x-ena|en-in-x-enc|en-us-x-sfg|en-us-x-tpf|en-us-x-tpc|en-us-x-iob|en-us-x-iod|en-au-x-aua|en-au-x-auc|en-au-x-afh)/;
+    const maleIds = [
+      // UK male (highest priority)
       "ryan online",
       "thomas online",
       "microsoft ryan",
@@ -485,28 +508,65 @@
       "en-gb-x-gbd", // Android UK Male D
       "en-gb-x-rjs", // Android UK Male B
       "en-gb-x-gbb", // Android UK Male
+      // AU / IE / IN / US male fallbacks (always preferred over any female voice)
+      "en-au-x-aub",
+      "en-au-x-aud",
+      "en-in-x-end",
+      "en-in-x-ene",
+      "rishi",
+      "prabhat",
+      "neeraj",
+      "en-us-x-iom",
+      "en-us-x-iol",
+      "en-us-x-tpd",
+      "en-us-x-iog",
+      "google us english male",
+      "microsoft david",
+      "microsoft mark",
+      "microsoft guy",
+      "microsoft christopher",
+      "microsoft eric",
+      "microsoft andrew",
+      "microsoft brian",
+      "gordon",
+      "russell",
+      "alex",
+      "aaron",
+      "fred",
     ];
-    for (let i = 0; i < topTier.length; i++) {
-      if (name.includes(topTier[i])) {
-        score += 100 - i * 3;
-        break;
+
+    let score = 0;
+    let isKnownMale = false;
+    const isExplicitFemale = id.includes("#female");
+    if (!isExplicitFemale) {
+      for (let i = 0; i < maleIds.length; i++) {
+        if (id.includes(maleIds[i])) {
+          isKnownMale = true;
+          score += 180 - Math.min(i * 2, 40);
+          break;
+        }
+      }
+      if (!isKnownMale && /(\bmale\b|#male|\b(george|alfie|harry|james|marcus|guy|william|lee|evan|nathan|bruce)\b)/.test(id)) {
+        isKnownMale = true;
+        score += 120;
       }
     }
 
-    if (lang.startsWith("en-gb")) score += 45;
-    else if (lang.startsWith("en-au") || lang.startsWith("en-ie") || lang.startsWith("en-nz")) score += 20;
-    else if (lang.startsWith("en-in")) score += 10;
-    else if (lang.startsWith("en")) score += 5;
-    else return -1000;
+    // Explicitly avoid female voices — even a non-UK male voice beats a UK female voice.
+    if (isExplicitFemale || (!isKnownMale && femalePattern.test(id))) {
+      score -= 250;
+    } else if (!isKnownMale && name.trim() === "google us english") {
+      // Desktop Chrome's plain "Google US English" is female.
+      score -= 120;
+    }
 
-    if (name.includes("natural") || name.includes("neural") || name.includes("enhanced") || name.includes("premium") || name.includes("network")) {
-      score += 18;
-    }
-    if (/\b(male|george|daniel|arthur|oliver|ryan|thomas|brian|alfie|harry|james|marcus|guy|william|rishi)\b/.test(name)) {
-      score += 20;
-    }
-    if (/\b(female|samantha|serena|kate|libby|sonia|hazel|susan|martha|karen|moira|tessa|fiona|victoria|en-gb-x-gbc|en-gb-x-gba|en-gb-x-fis)\b/.test(name)) {
-      score -= 35;
+    if (lang.startsWith("en-gb")) score += 45;
+    else if (lang.startsWith("en-au") || lang.startsWith("en-ie") || lang.startsWith("en-nz")) score += 22;
+    else if (lang.startsWith("en-in")) score += 16;
+    else score += 8;
+
+    if (id.includes("natural") || id.includes("neural") || id.includes("enhanced") || id.includes("premium") || id.includes("network")) {
+      score += 14;
     }
     return score;
   }
@@ -533,11 +593,12 @@
     if (!("speechSynthesis" in window)) return;
     const voices = window.speechSynthesis.getVoices();
     const sel = $("cfg-browser-voice");
+    const hint = $("cfg-voice-hint");
     const prev = state.selectedVoiceName || sel.value;
     const recommended = pickBestBritishVoice(voices);
     const autoLabel = recommended
       ? `Auto · ${recommended.name} (${recommended.lang})`
-      : "Auto · Best calm British voice";
+      : "Auto · Best British male voice";
     sel.innerHTML = "";
     const autoOpt = document.createElement("option");
     autoOpt.value = "";
@@ -554,6 +615,16 @@
       sel.appendChild(opt);
     }
     sel.value = prev && [...sel.options].some((o) => o.value === prev) ? prev : "";
+
+    if (hint) {
+      if (voices.length && recommended && scoreBritishVoice(recommended) < 0) {
+        hint.textContent = "Your browser only exposes female/default voices right now — install an English (UK) male voice in your phone's Text-to-Speech settings and refresh.";
+      } else if (recommended) {
+        hint.textContent = `Active Auto voice: ${recommended.name} (${recommended.lang}).`;
+      } else {
+        hint.textContent = "";
+      }
+    }
   }
   if ("speechSynthesis" in window) {
     loadVoices();
@@ -864,19 +935,29 @@
 
     elBtnTts.classList.toggle("is-active", state.ttsEnabled);
     elBtnTts.setAttribute("aria-pressed", String(state.ttsEnabled));
-
-    elBtnSfx.classList.toggle("is-active", state.sfxEnabled);
-    elBtnSfx.setAttribute("aria-pressed", String(state.sfxEnabled));
   }
 
   // ------------------------------------------------------------------
   // Speech Output (Cloud TTS via API -> Browser SpeechSynthesis fallback)
   // ------------------------------------------------------------------
+  function cleanForSpeech(text) {
+    return (text || "")
+      .replace(/```[\s\S]*?```/g, "code block omitted.")
+      .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/https?:\/\/\S+/g, "")
+      .replace(/[#*_`>]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
   function stopSpeaking() {
     if (state.currentAudio) {
       state.currentAudio.pause();
       state.currentAudio = null;
     }
+    state.speechQueue = [];
+    state.speechQueueActive = false;
     if ("speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
@@ -886,13 +967,10 @@
     }
   }
 
-  function speakWithBrowser(text) {
-    if (!("speechSynthesis" in window)) return;
-    window.speechSynthesis.cancel();
+  function makeBrowserUtterance(text) {
     const utter = new SpeechSynthesisUtterance(text);
     utter.rate = state.speechRate;
     utter.pitch = state.speechPitch;
-
     const voices = window.speechSynthesis.getVoices();
     const chosen = pickBestBritishVoice(voices);
     if (chosen) {
@@ -901,7 +979,77 @@
     } else {
       utter.lang = "en-GB";
     }
+    return utter;
+  }
 
+  function pumpSpeechQueue() {
+    if (!("speechSynthesis" in window) || state.speechQueueActive) return;
+    const next = state.speechQueue.shift();
+    if (!next) {
+      state.isSpeaking = false;
+      if (state.activeReplyId === null) onFinishSpeaking();
+      return;
+    }
+    state.speechQueueActive = true;
+    const utter = makeBrowserUtterance(next);
+    utter.onstart = () => {
+      state.isSpeaking = true;
+      setHudState("speaking", "Speaking reply… (Esc or speak to interrupt)");
+    };
+    const done = () => {
+      state.speechQueueActive = false;
+      pumpSpeechQueue();
+    };
+    utter.onend = done;
+    utter.onerror = done;
+    window.speechSynthesis.speak(utter);
+  }
+
+  function enqueueBrowserSpeech(chunk) {
+    if (!state.ttsEnabled || !("speechSynthesis" in window)) return;
+    const clean = cleanForSpeech(chunk);
+    if (!clean) return;
+    if (!state.speechQueueActive && !state.speechQueue.length) {
+      window.speechSynthesis.cancel();
+    }
+    state.speechQueue.push(clean);
+    pumpSpeechQueue();
+  }
+
+  function flushSpeechChunks(final = false) {
+    if (!state.ttsEnabled || (state.config.active_tts_backend || "browser") !== "browser") return false;
+    const buf = state.activeTextBuffer;
+    let queuedAny = false;
+    while (state.spokenLen < buf.length) {
+      const rest = buf.slice(state.spokenLen);
+      const match = rest.match(/([.!?]+)\s+/);
+      if (match && match.index !== undefined) {
+        const end = match.index + match[0].length;
+        const candidate = rest.slice(0, end).trim();
+        if (candidate.length >= 24 && !/(?:^|\s)(?:dr|mr|mrs|ms|st|vs)\.$|j\.a\.r\.v\.i\.s\.$/i.test(candidate)) {
+          state.spokenLen += end;
+          enqueueBrowserSpeech(candidate);
+          queuedAny = true;
+          continue;
+        }
+      }
+      break;
+    }
+    if (final && state.spokenLen < buf.length) {
+      const tail = buf.slice(state.spokenLen).trim();
+      state.spokenLen = buf.length;
+      if (tail) {
+        enqueueBrowserSpeech(tail);
+        queuedAny = true;
+      }
+    }
+    return queuedAny;
+  }
+
+  function speakWithBrowser(text) {
+    if (!("speechSynthesis" in window)) return;
+    stopSpeaking();
+    const utter = makeBrowserUtterance(text);
     utter.onstart = () => {
       state.isSpeaking = true;
       setHudState("speaking", "Speaking reply… (Esc or speak to interrupt)");
@@ -922,7 +1070,8 @@
       setHudState("confirm", "Awaiting approval — say “approve” or “deny”");
       return;
     }
-    if (state.autoListenAfterSpeak && SpeechRec) {
+    const startedMusic = Boolean(window.JarvisMusic?.flushPending?.());
+    if (!startedMusic && state.autoListenAfterSpeak && SpeechRec) {
       state.micActive = true;
       startRecognition();
       syncVoiceButtons();
@@ -937,7 +1086,7 @@
       onFinishSpeaking();
       return;
     }
-    const clean = (text || "").replace(/```[\s\S]*?```/g, "code block omitted.").replace(/[#*_`>]/g, "").trim();
+    const clean = cleanForSpeech(text);
     if (!clean) {
       onFinishSpeaking();
       return;
@@ -951,7 +1100,7 @@
 
     try {
       state.isSpeaking = true;
-      setHudState("speaking", `Synthesizing speech (${backend})…`);
+      setHudState("speaking", `Synthesizing voice (${backend})…`);
       const res = await fetch("/api/voice/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -961,8 +1110,16 @@
       if (ct.includes("audio/")) {
         const blob = await res.blob();
         const url = URL.createObjectURL(blob);
-        const audio = new Audio(url);
+        const audio = state.sharedAudio || new Audio();
+        state.sharedAudio = audio;
+        audio.pause();
+        audio.src = url;
+        audio.volume = 1;
         state.currentAudio = audio;
+        audio.onplaying = () => {
+          state.isSpeaking = true;
+          setHudState("speaking", `Speaking (${backend})… (Esc or tap to interrupt)`);
+        };
         audio.onended = () => {
           URL.revokeObjectURL(url);
           state.currentAudio = null;
@@ -978,8 +1135,17 @@
         await audio.play();
         return;
       }
+      try {
+        const data = await res.json();
+        if (data?.warning) {
+          addActivity(`Cloud TTS fallback (${backend}): ${data.warning}`, "evt-warn");
+        }
+      } catch {
+        // ignore
+      }
       speakWithBrowser(clean);
-    } catch {
+    } catch (err) {
+      addActivity(`Cloud TTS unavailable (${backend}): ${err?.message || err}`, "evt-warn");
       speakWithBrowser(clean);
     }
   }
@@ -1113,12 +1279,97 @@
     }
   }
 
+  function isSafeHttpsUrl(raw) {
+    try {
+      const u = new URL(String(raw || ""));
+      return u.protocol === "https:";
+    } catch {
+      return false;
+    }
+  }
+
+  function extractMarkdownImages(text) {
+    const found = [];
+    const seen = new Set();
+    const re = /!\[([^\]]*)\]\((https:\/\/[^)\s]+)\)/g;
+    let m;
+    while ((m = re.exec(String(text || ""))) !== null) {
+      const url = m[2];
+      if (!isSafeHttpsUrl(url) || seen.has(url)) continue;
+      seen.add(url);
+      found.push({ title: (m[1] || "Image").slice(0, 90), url, source_url: url });
+      if (found.length >= 6) break;
+    }
+    return found;
+  }
+
+  function stripMarkdownImages(text) {
+    return String(text || "").replace(/!\[[^\]]*\]\(https:\/\/[^)\s]+\)/g, "").trim();
+  }
+
+  function clearLiveMedia() {
+    if (!elLiveMedia) return;
+    elLiveMedia.innerHTML = "";
+    elLiveMedia.hidden = true;
+  }
+
+  function appendMediaCards(container, images) {
+    if (!container || !Array.isArray(images) || !images.length) return false;
+    const seen = new Set([...container.querySelectorAll("img")].map((img) => img.src));
+    let added = 0;
+    for (const img of images.slice(0, 6)) {
+      const url = String(img?.url || "");
+      if (!isSafeHttpsUrl(url) || seen.has(url)) continue;
+      seen.add(url);
+      const link = document.createElement("a");
+      link.className = "media-card";
+      const target = img?.source_url && isSafeHttpsUrl(img.source_url) ? img.source_url : url;
+      link.href = target;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      const elImg = document.createElement("img");
+      elImg.src = url;
+      elImg.alt = String(img?.title || "Image");
+      elImg.loading = "lazy";
+      elImg.referrerPolicy = "no-referrer";
+      elImg.onerror = () => link.remove();
+      const cap = document.createElement("span");
+      cap.className = "media-caption";
+      cap.textContent = String(img?.title || "Image");
+      link.append(elImg, cap);
+      container.appendChild(link);
+      added += 1;
+    }
+    return added > 0;
+  }
+
+  function showReplyMedia(images) {
+    if (!Array.isArray(images) || !images.length) return;
+    if (elLiveMedia && appendMediaCards(elLiveMedia, images)) {
+      elLiveMedia.hidden = false;
+    }
+    if (state.activeAssistantNode) {
+      let gallery = state.activeAssistantNode.querySelector(".msg-media");
+      if (!gallery) {
+        gallery = document.createElement("div");
+        gallery.className = "msg-media";
+        state.activeAssistantNode.appendChild(gallery);
+      }
+      appendMediaCards(gallery, images);
+      scrollTranscript();
+    }
+  }
+
   function handleAgentEvent(evt) {
     switch (evt.type) {
       case "REPLY_START":
         state.activeReplyId = evt.reply_id;
         state.activeTextBuffer = "";
+        state.spokenLen = 0;
+        state.speechQueue = [];
+        state.speechQueueActive = false;
         state.activeTools.clear();
+        clearLiveMedia();
         state.activeAssistantNode = createAssistantNode();
         state.activeTextEl = state.activeAssistantNode.querySelector(".msg-text");
         setHudState("thinking", "Analyzing request…");
@@ -1132,18 +1383,20 @@
         addActivity(`Model finished (${evt.input_tokens || 0} in / ${evt.output_tokens || 0} out)`, "evt-ok");
         break;
 
-      case "TEXT_BLOCK_DELTA":
+      case "TEXT_BLOCK_DELTA": {
         if (!state.activeTextEl) {
           state.activeAssistantNode = createAssistantNode();
           state.activeTextEl = state.activeAssistantNode.querySelector(".msg-text");
         }
         state.activeTextBuffer += evt.delta || "";
-        state.activeTextEl.textContent = state.activeTextBuffer;
-        elSubtitleText.textContent = state.activeTextBuffer.trim();
-        elLiveSubtitle.hidden = !state.activeTextBuffer.trim();
-        elOpenTranscript.hidden = state.activeTextBuffer.length < 130 && !state.activeTextBuffer.includes("\n");
+        const displayBuf = stripMarkdownImages(state.activeTextBuffer);
+        state.activeTextEl.textContent = displayBuf;
+        const mdImgs = extractMarkdownImages(state.activeTextBuffer);
+        if (mdImgs.length) showReplyMedia(mdImgs);
         scrollTranscript();
+        flushSpeechChunks(false);
         break;
+      }
 
       case "TOOL_CALL_START": {
         setHudState("acting", `Running ${evt.tool_call_name}…`);
@@ -1189,6 +1442,65 @@
         if (tc) {
           const ok = evt.state === "success";
           tc.summary.innerHTML = `<span>${escapeHtml(tc.name)}</span><span class="${ok ? "tool-ok" : "tool-err"}">${escapeHtml(String(evt.state || "done").toUpperCase())}</span>`;
+          if (ok && tc.name === "search_images" && tc.output) {
+            try {
+              const parsed = JSON.parse(tc.output);
+              if (Array.isArray(parsed?.images) && parsed.images.length) {
+                showReplyMedia(parsed.images);
+              }
+            } catch {
+              // ignore non-JSON tool output
+            }
+          } else if (ok && tc.name === "play_music" && tc.output) {
+            try {
+              const parsed = JSON.parse(tc.output);
+              if (parsed?.action === "play" && window.JarvisMusic) {
+                if (state.ttsEnabled && !state.pendingConfirm) {
+                  window.JarvisMusic.queuePlay(parsed);
+                } else {
+                  window.JarvisMusic.playNow(parsed);
+                }
+              }
+            } catch {
+              // ignore non-JSON tool output
+            }
+          } else if (ok && tc.name === "control_music" && tc.output) {
+            try {
+              const parsed = JSON.parse(tc.output);
+              if (parsed?.action === "control" && parsed?.command) {
+                window.JarvisMusic?.control(parsed.command);
+              }
+            } catch {
+              // ignore non-JSON tool output
+            }
+          } else if (
+            ok &&
+            (tc.name === "add_note" || tc.name === "add_reminder" || tc.name === "remember_fact") &&
+            tc.output &&
+            state.turnInitiatedHere &&
+            window.JarvisCloud?.isSignedIn?.() &&
+            !state.syncedToolIds.has(evt.tool_call_id)
+          ) {
+            state.syncedToolIds.add(evt.tool_call_id);
+            try {
+              const parsed = JSON.parse(tc.output);
+              if (tc.name === "add_note" && parsed?.content) {
+                window.JarvisCloud.addNote(parsed.title || "Quick Note", parsed.content)
+                  .then(() => addActivity(`Saved note to cloud: ${parsed.title || "Quick Note"}`, "evt-ok"))
+                  .catch((err) => toast(`Could not save note to cloud: ${err.message || err}`, "warn"));
+              } else if (tc.name === "add_reminder" && parsed?.text) {
+                window.JarvisCloud.addReminder(parsed.text, parsed.due_at || "")
+                  .then(() => addActivity(`Saved reminder to cloud: ${parsed.text}`, "evt-ok"))
+                  .catch((err) => toast(`Could not save reminder to cloud: ${err.message || err}`, "warn"));
+              } else if (tc.name === "remember_fact" && parsed?.fact) {
+                window.JarvisCloud.addMemory(parsed.fact, parsed.category || "fact")
+                  .then(() => addActivity("Saved memory to cloud", "evt-ok"))
+                  .catch((err) => toast(`Could not save memory to cloud: ${err.message || err}`, "warn"));
+              }
+            } catch {
+              // ignore non-JSON tool output
+            }
+          }
         }
         setHudState("thinking", "Synthesizing answer…");
         break;
@@ -1205,12 +1517,25 @@
 
       case "REPLY_END": {
         const finalSpeech = state.activeTextBuffer.trim();
+        const finalImgs = extractMarkdownImages(finalSpeech);
+        if (finalImgs.length) showReplyMedia(finalImgs);
+        const isBrowserTts = (state.config.active_tts_backend || "browser") === "browser";
+        const alreadyStarted = state.spokenLen > 0;
+        if (!state.pendingConfirm && isBrowserTts && state.ttsEnabled && finalSpeech) {
+          flushSpeechChunks(true);
+        }
         state.activeReplyId = null;
         state.activeAssistantNode = null;
         state.activeTextEl = null;
         state.activeTextBuffer = "";
+        state.spokenLen = 0;
+        state.turnInitiatedHere = false;
         if (!state.pendingConfirm) {
-          if (finalSpeech) {
+          if (isBrowserTts) {
+            if (!state.ttsEnabled || (!finalSpeech && !alreadyStarted) || (!state.speechQueueActive && !state.speechQueue.length)) {
+              onFinishSpeaking();
+            }
+          } else if (finalSpeech) {
             speakText(finalSpeech);
           } else {
             onFinishSpeaking();
@@ -1220,6 +1545,7 @@
       }
 
       case "INTERRUPTED":
+        state.turnInitiatedHere = false;
         stopSpeaking();
         hideConfirmation();
         playChime("stop");
@@ -1228,6 +1554,8 @@
         break;
 
       case "ERROR":
+        state.turnInitiatedHere = false;
+        window.JarvisMusic?.flushPending?.();
         addActivity(`Error: ${evt.message || "Unknown error"}`, "evt-err");
         appendSystemNote(`Error: ${evt.message || "Unknown error"}`);
         setHudState("error", "An error occurred — check telemetry log");
@@ -1331,8 +1659,7 @@
     if (text === "/clear") {
       wsSend({ type: "new_session" });
       elTranscript.innerHTML = "";
-      elLiveSubtitle.hidden = true;
-      elSubtitleText.textContent = "";
+      clearLiveMedia();
       if (elWelcome) elWelcome.hidden = false;
       appendSystemNote("Started a fresh session.", { preserveWelcome: true });
       return;
@@ -1350,7 +1677,7 @@
 
     stopSpeaking();
     unlockSpeechSynthesis();
-    wsSend({ type: "message", text, source });
+    state.turnInitiatedHere = Boolean(wsSend({ type: "message", text, source }));
   }
 
   // ------------------------------------------------------------------
@@ -1377,6 +1704,17 @@
       $("mini-cpu").textContent = `${Math.round(sys.cpu_percent || 0)}%`;
       $("mini-mem").textContent = `${Math.round(sys.memory_percent || 0)}%`;
       $("mini-disk").textContent = `${Math.round(sys.disk_percent || 0)}%`;
+      const setBar = (id, pct) => {
+        const el = $(id);
+        if (!el) return;
+        const c = Math.max(0, Math.min(100, Number(pct) || 0));
+        el.style.width = `${c.toFixed(1)}%`;
+        el.classList.toggle("warn", c >= 75 && c < 90);
+        el.classList.toggle("crit", c >= 90);
+      };
+      setBar("bar-cpu", sys.cpu_percent);
+      setBar("bar-mem", sys.memory_percent);
+      setBar("bar-disk", sys.disk_percent);
       $("spec-os").textContent = (sys.os || "--").replace(/^Linux\s+/, "Linux ");
       $("spec-uptime").textContent = formatUptime(sys.uptime_seconds || 0);
       $("spec-ram").textContent = `${sys.memory_used_gb}/${sys.memory_total_gb}G`;
@@ -1618,7 +1956,7 @@
     const defaults = state.config.default_models || {
       openai: "gpt-4o-mini",
       anthropic: "claude-sonnet-4-5",
-      gemini: "gemini-2.5-flash",
+      gemini: "gemini-3.5-flash-lite",
       dashscope: "qwen-plus",
       deepseek: "deepseek-chat",
       ollama: "qwen2.5:7b",
@@ -1658,6 +1996,7 @@
       $("btn-settings").setAttribute("aria-expanded", "true");
       elCfgFeedback.textContent = "";
       $("cfg-api-key").value = "";
+      window.JarvisMusic?.updateSettingsUI?.();
     }
   }
 
@@ -1681,18 +2020,11 @@
   $("btn-drawer-console").addEventListener("click", () => openDrawer("console"));
   $("btn-close-console").addEventListener("click", closeAllDrawers);
   elFloatingTimer.addEventListener("click", () => openDrawer("systems"));
-  elOpenTranscript.addEventListener("click", () => openDrawer("console"));
   elDrawerBackdrop.addEventListener("click", closeAllDrawers);
 
   elBtnTts.addEventListener("click", () => {
     state.ttsEnabled = !state.ttsEnabled;
     if (!state.ttsEnabled) stopSpeaking();
-    syncVoiceButtons();
-  });
-
-  elBtnSfx.addEventListener("click", () => {
-    state.sfxEnabled = !state.sfxEnabled;
-    if (state.sfxEnabled) playChime("wake");
     syncVoiceButtons();
   });
 
@@ -1709,8 +2041,7 @@
     stopSpeaking();
     wsSend({ type: "new_session" });
     elTranscript.innerHTML = "";
-    elLiveSubtitle.hidden = true;
-    elSubtitleText.textContent = "";
+    clearLiveMedia();
     if (elWelcome) elWelcome.hidden = false;
     appendSystemNote("New session initialized.", { preserveWelcome: true });
   });
@@ -1724,6 +2055,7 @@
 
   $("form-chat").addEventListener("submit", (e) => {
     e.preventDefault();
+    unlockSpeechSynthesis();
     const val = elInputCmd.value.trim();
     if (!val) return;
     elInputCmd.value = "";
@@ -1733,6 +2065,7 @@
   document.addEventListener("click", (e) => {
     const chip = e.target.closest(".prompt-chip");
     if (chip && chip.dataset.prompt) {
+      unlockSpeechSynthesis();
       sendUserMessage(chip.dataset.prompt, "text");
     }
   });
@@ -1852,18 +2185,31 @@
   });
 
   // Settings form
-  $("cfg-speech-rate").value = String(state.speechRate);
+  const syncRangePct = (el) => {
+    if (!el) return;
+    const min = Number(el.min || 0);
+    const max = Number(el.max || 100);
+    const pct = max > min ? ((Number(el.value) - min) / (max - min)) * 100 : 0;
+    el.style.setProperty("--pct", `${Math.max(0, Math.min(100, pct)).toFixed(1)}%`);
+  };
+  const elSpeechRate = $("cfg-speech-rate");
+  const elSpeechPitch = $("cfg-speech-pitch");
+  elSpeechRate.value = String(state.speechRate);
+  syncRangePct(elSpeechRate);
   $("val-speech-rate").textContent = `${state.speechRate.toFixed(2)}x`;
-  $("cfg-speech-pitch").value = String(state.speechPitch);
+  elSpeechPitch.value = String(state.speechPitch);
+  syncRangePct(elSpeechPitch);
   $("val-speech-pitch").textContent = state.speechPitch.toFixed(2);
 
-  $("cfg-speech-rate").addEventListener("input", (e) => {
+  elSpeechRate.addEventListener("input", (e) => {
     state.speechRate = Number(e.target.value);
+    syncRangePct(e.target);
     $("val-speech-rate").textContent = `${state.speechRate.toFixed(2)}x`;
     localStorage.setItem("jarvis_speech_rate", String(state.speechRate));
   });
-  $("cfg-speech-pitch").addEventListener("input", (e) => {
+  elSpeechPitch.addEventListener("input", (e) => {
     state.speechPitch = Number(e.target.value);
+    syncRangePct(e.target);
     $("val-speech-pitch").textContent = state.speechPitch.toFixed(2);
     localStorage.setItem("jarvis_speech_pitch", String(state.speechPitch));
   });
@@ -1882,6 +2228,35 @@
   $("cfg-auto-listen").addEventListener("change", (e) => {
     state.autoListenAfterSpeak = e.target.checked;
   });
+
+  const elBtnYtLink = $("btn-youtube-link");
+  const elYtStatus = $("cfg-youtube-status");
+  if (elBtnYtLink) {
+    elBtnYtLink.addEventListener("click", async () => {
+      if (!window.JarvisCloud?.linkYouTube) {
+        if (elYtStatus) elYtStatus.textContent = "Google auth client is still loading — try again in a moment.";
+        return;
+      }
+      elBtnYtLink.disabled = true;
+      try {
+        const res = await window.JarvisCloud.linkYouTube();
+        if (res?.ok) {
+          if (elYtStatus) {
+            elYtStatus.textContent = res.hasToken
+              ? `YouTube linked: ${res.user} (playlist read scope granted).`
+              : `Linked Google account: ${res.user}.`;
+          }
+          elBtnYtLink.textContent = "LINKED";
+          toast("YouTube account linked.");
+        } else {
+          if (elYtStatus) elYtStatus.textContent = res?.error || "Could not link YouTube account.";
+          toast(res?.error || "Could not link YouTube account.", "warn");
+        }
+      } finally {
+        elBtnYtLink.disabled = false;
+      }
+    });
+  }
 
   $("form-settings").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1966,14 +2341,17 @@
     window.JarvisCloud.on("memories", (items) => {
       state.memories = items || [];
       renderMemories();
+      updateDrawerBadges();
     });
     window.JarvisCloud.on("notes", (items) => {
       state.notes = items || [];
       renderNotes();
+      updateDrawerBadges();
     });
     window.JarvisCloud.on("reminders", (items) => {
       state.reminders = items || [];
       renderReminders();
+      updateDrawerBadges();
     });
     window.JarvisCloud.on("error", (err) => {
       const el = document.createElement("div");

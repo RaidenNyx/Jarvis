@@ -18,7 +18,7 @@ ProviderName = Literal[
     "deepseek",
     "ollama",
 ]
-TTSProviderName = Literal["auto", "browser", "openai", "dashscope"]
+TTSProviderName = Literal["auto", "browser", "gemini", "openai", "dashscope"]
 STTProviderName = Literal["auto", "browser", "openai"]
 PermissionModeName = Literal["default", "accept_edits", "explore", "bypass"]
 
@@ -31,7 +31,7 @@ VALID_PROVIDERS: tuple[str, ...] = (
     "deepseek",
     "ollama",
 )
-VALID_TTS_PROVIDERS: tuple[str, ...] = ("auto", "browser", "openai", "dashscope")
+VALID_TTS_PROVIDERS: tuple[str, ...] = ("auto", "browser", "gemini", "openai", "dashscope")
 VALID_STT_PROVIDERS: tuple[str, ...] = ("auto", "browser", "openai")
 VALID_PERMISSION_MODES: tuple[str, ...] = (
     "default",
@@ -43,7 +43,7 @@ VALID_PERMISSION_MODES: tuple[str, ...] = (
 DEFAULT_MODELS: dict[str, str] = {
     "openai": "gpt-4o-mini",
     "anthropic": "claude-sonnet-4-5",
-    "gemini": "gemini-2.5-flash",
+    "gemini": "gemini-3.5-flash-lite",
     "dashscope": "qwen-plus",
     "deepseek": "deepseek-chat",
     "ollama": "qwen2.5:7b",
@@ -55,6 +55,7 @@ API_KEY_ENV_MAP: dict[str, str] = {
     "gemini": "GEMINI_API_KEY",
     "dashscope": "DASHSCOPE_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
+    "youtube": "YOUTUBE_API_KEY",
 }
 
 
@@ -86,6 +87,7 @@ class JarvisConfig(BaseModel):
     dashscope_api_key: SecretStr | None = None
     dashscope_base_url: str | None = None
     deepseek_api_key: SecretStr | None = None
+    youtube_api_key: SecretStr | None = None
     ollama_host: str | None = None
     ollama_model: str | None = None
 
@@ -93,6 +95,8 @@ class JarvisConfig(BaseModel):
     stt_provider: STTProviderName = "auto"
     openai_tts_model: str = "gpt-4o-mini-tts"
     openai_tts_voice: str = "onyx"
+    gemini_tts_model: str = "gemini-3.8-flash-lite-tts"
+    gemini_tts_voice: str = "Charon"
     dashscope_tts_model: str = "qwen3-tts-flash"
     dashscope_tts_voice: str = "Cherry"
 
@@ -101,6 +105,7 @@ class JarvisConfig(BaseModel):
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1, le=65535)
     permission_mode: PermissionModeName = "default"
+    compact_tools: bool = False
     workspace_dir: Path = Field(default_factory=lambda: Path.cwd().resolve())
     data_dir: Path = Field(default_factory=lambda: (Path.cwd() / "data").resolve())
     mcp_config_path: Path | None = None
@@ -166,12 +171,15 @@ class JarvisConfig(BaseModel):
             dashscope_api_key=_clean_secret(os.getenv("DASHSCOPE_API_KEY")),
             dashscope_base_url=(os.getenv("DASHSCOPE_BASE_URL") or None),
             deepseek_api_key=_clean_secret(os.getenv("DEEPSEEK_API_KEY")),
+            youtube_api_key=_clean_secret(os.getenv("YOUTUBE_API_KEY")),
             ollama_host=(os.getenv("OLLAMA_HOST") or None),
             ollama_model=(os.getenv("OLLAMA_MODEL") or None),
             tts_provider=raw_tts,  # type: ignore[arg-type]
             stt_provider=raw_stt,  # type: ignore[arg-type]
             openai_tts_model=os.getenv("OPENAI_TTS_MODEL") or "gpt-4o-mini-tts",
             openai_tts_voice=os.getenv("OPENAI_TTS_VOICE") or "onyx",
+            gemini_tts_model=os.getenv("GEMINI_TTS_MODEL") or "gemini-3.8-flash-lite-tts",
+            gemini_tts_voice=os.getenv("GEMINI_TTS_VOICE") or "Charon",
             dashscope_tts_model=os.getenv("DASHSCOPE_TTS_MODEL") or "qwen3-tts-flash",
             dashscope_tts_voice=os.getenv("DASHSCOPE_TTS_VOICE") or "Cherry",
             wake_word=(os.getenv("JARVIS_WAKE_WORD") or "jarvis").strip().lower(),
@@ -179,6 +187,7 @@ class JarvisConfig(BaseModel):
             host=(host or os.getenv("JARVIS_HOST") or "127.0.0.1").strip(),
             port=resolved_port,
             permission_mode=raw_perm,  # type: ignore[arg-type]
+            compact_tools=(os.getenv("JARVIS_COMPACT_TOOLS") or "").strip().lower() in ("1", "true", "yes", "on"),
             workspace_dir=resolved_workspace,
             data_dir=resolved_data,
             mcp_config_path=resolved_mcp,
@@ -228,12 +237,16 @@ class JarvisConfig(BaseModel):
         """Return the active TTS backend name."""
         if self.tts_provider == "browser":
             return "browser"
+        if self.tts_provider == "gemini":
+            return "gemini" if self.has_key("gemini") else "browser"
         if self.tts_provider == "openai":
             return "openai" if self.has_key("openai") else "browser"
         if self.tts_provider == "dashscope":
             return "dashscope" if self.has_key("dashscope") else "browser"
         if self.has_key("openai"):
             return "openai"
+        if self.has_key("gemini"):
+            return "gemini"
         if self.has_key("dashscope"):
             return "dashscope"
         return "browser"
@@ -263,8 +276,10 @@ class JarvisConfig(BaseModel):
         if "model" in updates:
             val = _sanitize_env_value(str(updates["model"] or ""))
             alias_map = {
-                "gemini": "gemini-2.5-flash",
-                "gemini flash": "gemini-2.5-flash",
+                "gemini": "gemini-3.5-flash-lite",
+                "gemini lite": "gemini-3.5-flash-lite",
+                "gemini flash lite": "gemini-3.5-flash-lite",
+                "gemini flash": "gemini-3.6-flash",
                 "gemini pro": "gemini-2.5-pro",
                 "gpt mini": "gpt-4o-mini",
                 "gpt-mini": "gpt-4o-mini",
@@ -325,6 +340,11 @@ class JarvisConfig(BaseModel):
             val = _sanitize_env_value(str(updates["openai_tts_voice"]))
             self.openai_tts_voice = val
             env_changes["OPENAI_TTS_VOICE"] = val
+
+        if "gemini_tts_voice" in updates and updates["gemini_tts_voice"]:
+            val = _sanitize_env_value(str(updates["gemini_tts_voice"]))
+            self.gemini_tts_voice = val
+            env_changes["GEMINI_TTS_VOICE"] = val
 
         if "dashscope_tts_voice" in updates and updates["dashscope_tts_voice"]:
             val = _sanitize_env_value(str(updates["dashscope_tts_voice"]))
@@ -411,6 +431,7 @@ class JarvisConfig(BaseModel):
             "stt_provider": self.stt_provider,
             "active_stt_backend": self.active_stt_backend(),
             "openai_tts_voice": self.openai_tts_voice,
+            "gemini_tts_voice": self.gemini_tts_voice,
             "dashscope_tts_voice": self.dashscope_tts_voice,
             "wake_word": self.wake_word,
             "user_name": self.user_name,

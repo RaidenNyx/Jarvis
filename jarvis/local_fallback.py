@@ -208,16 +208,21 @@ async def handle_local_command(
         )
 
     # Notes
-    note_match = re.match(r"^(?:take a note|add (?:a )?note|note)\s*:?\s+(.+)$", raw, re.I)
+    note_match = re.match(
+        r"^(?:save|create|write|take|add)\s+(?:a\s+)?note(?:\s+(?:with(?:\s+the)?\s+content|saying|that|reading))?\s*:?\s+(.+)$|^note\s*:?\s+(.+)$",
+        raw,
+        re.I,
+    )
     if note_match:
-        content = note_match.group(1).strip()
-        item = services.add_note(content=content, title=content[:36])
-        return LocalCommandResult(
-            reply=f"Note saved: {item['content']}.",
-            tool_name="add_note",
-            tool_args={"content": content},
-            tool_output=item,
-        )
+        content = (note_match.group(1) or note_match.group(2) or "").strip()
+        if content:
+            item = services.add_note(content=content, title=content[:36])
+            return LocalCommandResult(
+                reply=f"Note saved: {item['content']}.",
+                tool_name="add_note",
+                tool_args={"content": content},
+                tool_output=item,
+            )
 
     if any(p in low for p in ("list notes", "show notes", "my notes")):
         items = services.list_notes()
@@ -311,6 +316,103 @@ async def handle_local_command(
                 reply=f"I couldn't reach the news feed right now ({exc}).",
                 tool_name="get_news",
                 tool_args={"topic": topic},
+                tool_output={"error": str(exc)},
+            )
+
+    # Music playback & controls (inbuilt YouTube / Spotify player)
+    ctrl_match = re.fullmatch(
+        r"(pause|resume|unpause|continue|stop|skip|next|previous|prev|mute|unmute)(?:\s+(?:the\s+)?(?:music|song|track|audio|playback|player))?",
+        low,
+    )
+    if ctrl_match:
+        cmd = ctrl_match.group(1).lower()
+        res = services.control_music(cmd)
+        return LocalCommandResult(
+            reply=f"Music player: {res['command'].replace('_', ' ')}, {user_name}.",
+            tool_name="control_music",
+            tool_args={"command": res["command"]},
+            tool_output=res,
+        )
+
+    play_match = re.match(r"^(play|put on|shuffle)\s+(.+)$", raw, re.I)
+    if play_match:
+        verb = play_match.group(1).lower()
+        req = play_match.group(2).strip().rstrip("?.!")
+        src = "auto"
+        src_match = re.search(r"\s+(?:on|from|via)\s+(youtube|spotify)\s*$", req, re.I)
+        if src_match:
+            src = src_match.group(1).lower()
+            req = req[: src_match.start()].strip()
+        shuffle = verb == "shuffle" or bool(re.search(r"\bshuffle(?:d)?\b", raw, re.I))
+        if req and req.lower() not in ("a game", "music"):
+            try:
+                res = await services.play_music(req, source=src, shuffle=shuffle)
+                if res.get("source") == "spotify":
+                    coll = res.get("collection")
+                    action_word = "Shuffling" if shuffle else "Playing"
+                    if coll == "liked_songs":
+                        reply_txt = f"{action_word} your Liked Songs from Spotify, {user_name}."
+                    elif coll == "playlist" and res.get("playlist_name"):
+                        reply_txt = f"{action_word} your {res['playlist_name']} playlist from Spotify, {user_name}."
+                    else:
+                        reply_txt = f"Looking up {req} on Spotify, {user_name}."
+                    return LocalCommandResult(
+                        reply=reply_txt,
+                        tool_name="play_music",
+                        tool_args={"query": req, "source": "spotify", "shuffle": shuffle},
+                        tool_output=res,
+                    )
+                tracks = res.get("tracks") or []
+                if tracks:
+                    return LocalCommandResult(
+                        reply=f"Playing {tracks[0]['title']} on YouTube, {user_name}.",
+                        tool_name="play_music",
+                        tool_args={"query": req, "source": "youtube"},
+                        tool_output=res,
+                    )
+                return LocalCommandResult(
+                    reply=f"I couldn't find a playable track for '{req}' on YouTube.",
+                    tool_name="play_music",
+                    tool_args={"query": req, "source": src},
+                    tool_output=res,
+                )
+            except Exception as exc:
+                return LocalCommandResult(
+                    reply=f"Music search is currently unavailable ({exc}).",
+                    tool_name="play_music",
+                    tool_args={"query": req, "source": src},
+                    tool_output={"error": str(exc)},
+                )
+
+    # Image search (zero API key via Wikipedia / Wikimedia Commons)
+    img_match = re.match(
+        r"^(?:show(?:\s+me)?(?:\s+(?:an?|some))?\s+(?:images?|pictures?|pics?|photos?|artwork|cover)(?:\s+of)?\s+|(?:images?|pictures?|pics?|photos?)\s+of\s+|find\s+(?:an?|some)\s+(?:images?|pictures?|pics?|photos?)\s+of\s+)(.+)$",
+        raw,
+        re.I,
+    )
+    if img_match:
+        query = img_match.group(1).strip().rstrip("?.!")
+        try:
+            res = await services.search_images(query, limit=4)
+            imgs = res.get("images") or []
+            if not imgs:
+                return LocalCommandResult(
+                    reply=f"I couldn't find images for '{query}'.",
+                    tool_name="search_images",
+                    tool_args={"query": query},
+                    tool_output=res,
+                )
+            return LocalCommandResult(
+                reply=f"Here are {len(imgs)} image(s) for {query}, {user_name}.",
+                tool_name="search_images",
+                tool_args={"query": query},
+                tool_output=res,
+            )
+        except Exception as exc:
+            return LocalCommandResult(
+                reply=f"Image search is currently unavailable ({exc}).",
+                tool_name="search_images",
+                tool_args={"query": query},
                 tool_output={"error": str(exc)},
             )
 

@@ -4,12 +4,40 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
+import io
+from typing import Any
+import wave
 
 import httpx
 from agentscope.credential import DashScopeCredential
 from agentscope.tts import DashScopeTTSModel
 
 from .config import JarvisConfig
+
+_GEMINI_TTS_CLIENTS: dict[str, Any] = {}
+
+
+def _pcm16_to_wav(pcm_bytes: bytes, sample_rate: int = 24000, channels: int = 1) -> bytes:
+    """Wrap raw 16-bit little-endian PCM bytes in a playable RIFF WAV container."""
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(channels)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm_bytes)
+    return buf.getvalue()
+
+
+def _get_gemini_tts_client(api_key: str) -> Any:
+    from google import genai
+
+    client = _GEMINI_TTS_CLIENTS.get(api_key)
+    if client is None:
+        if len(_GEMINI_TTS_CLIENTS) >= 4:
+            _GEMINI_TTS_CLIENTS.clear()
+        client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
+        _GEMINI_TTS_CLIENTS[api_key] = client
+    return client
 
 
 @dataclass
@@ -26,9 +54,52 @@ async def synthesize_speech(text: str, config: JarvisConfig) -> SynthesizedAudio
     clean_text = (text or "").strip()
     if not clean_text:
         return None
-    # Keep cloud TTS calls crisp and bounded
-    spoken = clean_text[:1500]
+    # Keep cloud TTS calls crisp and fast
+    spoken = clean_text[:900]
     backend = config.active_tts_backend()
+
+    if backend == "gemini" and config.gemini_api_key:
+        from google.genai import types
+
+        client = _get_gemini_tts_client(config.gemini_api_key.get_secret_value())
+        resp = await client.aio.models.generate_content(
+            model=config.gemini_tts_model,
+            contents=types.Content(
+                role="user",
+                parts=[
+                    types.Part(
+                        text=spoken,
+                        speech_metadata=types.SpeechMetadata(
+                            style="calm, articulate, composed British male AI butler assistant",
+                        ),
+                    ),
+                ],
+            ),
+            config=types.GenerateContentConfig(
+                response_modalities=["AUDIO"],
+                speech_config=types.SpeechConfig(
+                    voice_config=types.VoiceConfig(voice=config.gemini_tts_voice or "Charon"),
+                ),
+            ),
+        )
+        for cand in resp.candidates or []:
+            for part in (cand.content.parts if cand.content and cand.content.parts else []):
+                inline = getattr(part, "inline_data", None)
+                if inline and getattr(inline, "data", None):
+                    raw_data = inline.data
+                    audio_bytes = base64.b64decode(raw_data) if isinstance(raw_data, str) else bytes(raw_data)
+                    mime = str(getattr(inline, "mime_type", "") or "audio/wav").lower()
+                    if "pcm" in mime or "l16" in mime:
+                        audio_bytes = _pcm16_to_wav(audio_bytes)
+                        mime = "audio/wav"
+                    elif mime.startswith("audio/x-wav"):
+                        mime = "audio/wav"
+                    return SynthesizedAudio(
+                        audio_bytes=audio_bytes,
+                        media_type=mime.split(";")[0] or "audio/wav",
+                        backend="gemini",
+                    )
+        return None
 
     if backend == "openai" and config.openai_api_key:
         base_url = (config.openai_base_url or "https://api.openai.com/v1").rstrip("/")

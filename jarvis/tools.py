@@ -173,6 +173,83 @@ def parse_rss_headlines(rss_xml: str, limit: int = 5) -> list[dict[str, str]]:
     return items
 
 
+def parse_youtube_search_results(html_text: str, limit: int = 5) -> list[dict[str, str]]:
+    """Extract video metadata from YouTube search HTML (`ytInitialData`) without API keys."""
+    m = re.search(r"var ytInitialData = (\{.*?\});</script>", html_text)
+    if not m:
+        return []
+    try:
+        data = json.loads(m.group(1))
+    except json.JSONDecodeError:
+        return []
+    sections = (
+        data.get("contents", {})
+        .get("twoColumnSearchResultsRenderer", {})
+        .get("primaryContents", {})
+        .get("sectionListRenderer", {})
+        .get("contents", [])
+    )
+    hits: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for sec in sections:
+        for item in sec.get("itemSectionRenderer", {}).get("contents", []):
+            vr = item.get("videoRenderer")
+            if not isinstance(vr, dict):
+                continue
+            vid = str(vr.get("videoId") or "")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) or vid in seen:
+                continue
+            seen.add(vid)
+            title = "".join(str(x.get("text", "")) for x in (vr.get("title") or {}).get("runs", []))
+            channel = "".join(str(x.get("text", "")) for x in (vr.get("ownerText") or {}).get("runs", []))
+            duration = str((vr.get("lengthText") or {}).get("simpleText") or "")
+            thumbs = (vr.get("thumbnail") or {}).get("thumbnails") or []
+            thumb_url = str(thumbs[-1].get("url") or "") if thumbs else f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+            if thumb_url.startswith("//"):
+                thumb_url = "https:" + thumb_url
+            hits.append(
+                {
+                    "id": vid,
+                    "title": title[:120] or "YouTube Track",
+                    "channel": channel[:80] or "YouTube",
+                    "duration": duration,
+                    "thumbnail": thumb_url if thumb_url.startswith("https://") else "",
+                    "url": f"https://www.youtube.com/watch?v={vid}",
+                    "source": "youtube",
+                },
+            )
+            if len(hits) >= limit:
+                return hits
+    return hits
+
+
+def classify_music_query(query: str) -> tuple[str, str]:
+    """Classify a play_music query as ('liked_songs', 'Liked Songs'), ('playlist', name), or ('track', query)."""
+    raw = (query or "").strip()
+    low = re.sub(r"[\s?.!]+$", "", raw.lower())
+    low = re.sub(r"\s+(?:on|from|in|via)\s+spotify\b", "", low).strip()
+    low = re.sub(r"\bshuffle(?:d)?\b", "", low).strip()
+    low = re.sub(r"^(?:songs?|music|tracks?)\s+(?:from|in)\s+", "", low).strip()
+    low = re.sub(r"^(?:my|the)\s+", "", low).strip()
+    cleaned_no_pl = re.sub(r"\s+playlist$", "", low).strip()
+
+    if re.fullmatch(
+        r"(?:liked(?:\s+songs|\s+tracks|\s+music)?|saved(?:\s+songs|\s+tracks|\s+music)?|my\s+library|library|favou?rite(?:\s+songs|\s+tracks)?)",
+        cleaned_no_pl,
+    ):
+        return ("liked_songs", "Liked Songs")
+
+    # Explicit playlist wording: "my <name> playlist", "<name> playlist", "playlist <name>"
+    pl_match = re.match(r"^(?:playlist\s+(.+)|(.+?)\s+playlist)$", low)
+    if pl_match:
+        name = (pl_match.group(1) or pl_match.group(2) or "").strip()
+        name = re.sub(r"^(?:my|the|called|named)\s+", "", name).strip()
+        if name:
+            return ("playlist", name)
+
+    return ("track", raw)
+
+
 def _wmo_description(code: int) -> str:
     mapping = {
         0: "Clear sky",
@@ -291,6 +368,8 @@ class AssistantServices:
     def __init__(self, store: JarvisStore, timers: TimerManager) -> None:
         self.store = store
         self.timers = timers
+        self.youtube_api_key: Any = None
+        self._geo_cache: dict[str, tuple[float, float, str]] = {}
 
     def get_datetime(self) -> dict[str, Any]:
         """Get the current local date, time, weekday, and timezone."""
@@ -318,17 +397,27 @@ class AssistantServices:
         clean_city = (city or "").strip()
         if not clean_city:
             raise ValueError("Please provide a city name.")
+        cache_key = clean_city.lower()
         async with httpx.AsyncClient(timeout=8.0) as client:
-            geo_res = await client.get(
-                "https://geocoding-api.open-meteo.com/v1/search",
-                params={"name": clean_city, "count": 1, "language": "en", "format": "json"},
-            )
-            geo_res.raise_for_status()
-            results = geo_res.json().get("results") or []
-            if not results:
-                return {"error": f"Could not find location '{clean_city}'."}
-            place = results[0]
-            lat, lon = place["latitude"], place["longitude"]
+            cached = self._geo_cache.get(cache_key)
+            if cached is not None:
+                lat, lon, label = cached
+            else:
+                geo_res = await client.get(
+                    "https://geocoding-api.open-meteo.com/v1/search",
+                    params={"name": clean_city, "count": 1, "language": "en", "format": "json"},
+                )
+                geo_res.raise_for_status()
+                results = geo_res.json().get("results") or []
+                if not results:
+                    return {"error": f"Could not find location '{clean_city}'."}
+                place = results[0]
+                lat, lon = place["latitude"], place["longitude"]
+                label = ", ".join(
+                    part for part in (place.get("name"), place.get("admin1"), place.get("country")) if part
+                )
+                if len(self._geo_cache) < 64:
+                    self._geo_cache[cache_key] = (lat, lon, label)
             wx_res = await client.get(
                 "https://api.open-meteo.com/v1/forecast",
                 params={
@@ -341,9 +430,7 @@ class AssistantServices:
             wx_res.raise_for_status()
             curr = wx_res.json().get("current", {})
             return {
-                "location": ", ".join(
-                    part for part in (place.get("name"), place.get("admin1"), place.get("country")) if part
-                ),
+                "location": label,
                 "temperature_c": curr.get("temperature_2m"),
                 "feels_like_c": curr.get("apparent_temperature"),
                 "humidity_percent": curr.get("relative_humidity_2m"),
@@ -422,6 +509,218 @@ class AssistantServices:
             headlines = parse_rss_headlines(res.text, limit=max(1, min(int(limit), 10)))
         return {"topic": label, "headlines": headlines}
 
+    async def search_images(self, query: str, limit: int = 4) -> dict[str, Any]:
+        """Search real photos/cover art via Wikipedia & Wikimedia Commons (no API key required)."""
+        clean_q = (query or "").strip()
+        if not clean_q:
+            raise ValueError("Please provide an image search query.")
+        max_items = max(1, min(int(limit), 6))
+        hdrs = {"User-Agent": "JarvisAssistant/1.0 (https://github.com/RaidenNyx/Jarvis)"}
+        images: list[dict[str, str]] = []
+        seen_urls: set[str] = set()
+
+        def _add(title: str, url: str, source_url: str) -> None:
+            if not url or not url.startswith("https://"):
+                return
+            low_u = url.lower().split("?", 1)[0]
+            if low_u.endswith((".svg", ".tif", ".tiff", ".pdf", ".ogg", ".webm")):
+                return
+            if url in seen_urls or len(images) >= max_items:
+                return
+            seen_urls.add(url)
+            images.append({"title": title[:90], "url": url, "source_url": source_url})
+
+        async with httpx.AsyncClient(timeout=8.0, headers=hdrs, follow_redirects=True) as client:
+            # 1) Wikipedia PageImages with pilicense=any (includes official game/movie cover art & portraits)
+            try:
+                wiki = await client.get(
+                    "https://en.wikipedia.org/w/api.php",
+                    params={
+                        "action": "query",
+                        "generator": "search",
+                        "gsrsearch": clean_q,
+                        "gsrlimit": max_items + 3,
+                        "prop": "pageimages|info",
+                        "piprop": "thumbnail",
+                        "pilicense": "any",
+                        "pithumbsize": 640,
+                        "inprop": "url",
+                        "format": "json",
+                    },
+                )
+                if wiki.status_code == 200:
+                    pages = (wiki.json().get("query") or {}).get("pages") or {}
+                    for page in sorted(pages.values(), key=lambda x: x.get("index", 999)):
+                        thumb = (page.get("thumbnail") or {}).get("source") or ""
+                        if thumb:
+                            _add(
+                                str(page.get("title") or clean_q),
+                                thumb,
+                                str(page.get("fullurl") or ""),
+                            )
+            except Exception:
+                pass
+
+            # 2) Wikimedia Commons fallback for places, objects, landmarks, nature, science
+            if len(images) < max_items:
+                try:
+                    commons = await client.get(
+                        "https://commons.wikimedia.org/w/api.php",
+                        params={
+                            "action": "query",
+                            "generator": "search",
+                            "gsrsearch": clean_q,
+                            "gsrnamespace": 6,
+                            "gsrlimit": max_items + 4,
+                            "prop": "imageinfo",
+                            "iiprop": "url|mime|size",
+                            "iiurlwidth": 640,
+                            "format": "json",
+                        },
+                    )
+                    if commons.status_code == 200:
+                        pages = (commons.json().get("query") or {}).get("pages") or {}
+                        for page in sorted(pages.values(), key=lambda x: x.get("index", 999)):
+                            info = (page.get("imageinfo") or [{}])[0]
+                            mime = str(info.get("mime") or "").lower()
+                            if mime not in ("image/jpeg", "image/png", "image/webp"):
+                                continue
+                            thumb = str(info.get("thumburl") or info.get("url") or "")
+                            title = str(page.get("title") or clean_q).removeprefix("File:").rsplit(".", 1)[0]
+                            _add(title.replace("_", " "), thumb, str(info.get("descriptionurl") or ""))
+                except Exception:
+                    pass
+
+        return {"query": clean_q, "images": images}
+
+    async def play_music(self, query: str, source: str = "auto", shuffle: bool = False) -> dict[str, Any]:
+        """Search and queue a song, soundtrack, Liked Songs, or personal playlist in the inbuilt HUD player.
+
+        Args:
+            query: Song title, artist, album, 'liked songs' (Spotify saved tracks), or playlist name (e.g. 'my workout playlist').
+            source: 'auto', 'youtube', or 'spotify'.
+            shuffle: Set True to shuffle tracks from Liked Songs or a playlist.
+        """
+        clean_q = (query or "").strip()
+        if not clean_q:
+            raise ValueError("Please specify a song or artist to play.")
+        pref = (source or "auto").strip().lower()
+        if pref not in ("auto", "youtube", "spotify"):
+            pref = "auto"
+
+        collection, label = classify_music_query(clean_q)
+        want_shuffle = bool(shuffle) or bool(re.search(r"\bshuffle(?:d)?\b", clean_q, re.I))
+        route_spotify_collection = (
+            (collection == "liked_songs" and pref != "youtube")
+            or (collection == "playlist" and pref == "spotify")
+            or (collection == "playlist" and pref == "auto" and bool(re.search(r"\bmy\b", clean_q, re.I)))
+        )
+
+        # Spotify playback, Liked Songs, and playlists run directly with the user's OAuth PKCE token in the browser;
+        # return a Spotify request payload so the HUD calls /v1/me/tracks, /v1/me/playlists, or /v1/search.
+        if pref == "spotify" or route_spotify_collection:
+            return {
+                "action": "play",
+                "source": "spotify",
+                "requested_source": "spotify",
+                "collection": collection,
+                "playlist_name": label if collection == "playlist" else "",
+                "shuffle": want_shuffle,
+                "query": clean_q,
+                "tracks": [],
+            }
+
+        yt_key = getattr(self, "youtube_api_key", None)
+        yt_key_val = yt_key.get_secret_value() if hasattr(yt_key, "get_secret_value") else (str(yt_key) if yt_key else "")
+        tracks: list[dict[str, str]] = []
+
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+            if yt_key_val:
+                try:
+                    api_res = await client.get(
+                        "https://www.googleapis.com/youtube/v3/search",
+                        params={
+                            "part": "snippet",
+                            "type": "video",
+                            "videoEmbeddable": "true",
+                            "maxResults": 5,
+                            "q": clean_q,
+                            "key": yt_key_val,
+                        },
+                    )
+                    if api_res.status_code == 200:
+                        for item in api_res.json().get("items") or []:
+                            vid = str((item.get("id") or {}).get("videoId") or "")
+                            snip = item.get("snippet") or {}
+                            if not re.fullmatch(r"[A-Za-z0-9_-]{11}", vid):
+                                continue
+                            thumbs = snip.get("thumbnails") or {}
+                            thumb = str(
+                                (thumbs.get("high") or thumbs.get("medium") or thumbs.get("default") or {}).get("url")
+                                or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                            )
+                            tracks.append(
+                                {
+                                    "id": vid,
+                                    "title": html.unescape(str(snip.get("title") or "YouTube Track"))[:120],
+                                    "channel": html.unescape(str(snip.get("channelTitle") or "YouTube"))[:80],
+                                    "duration": "",
+                                    "thumbnail": thumb if thumb.startswith("https://") else "",
+                                    "url": f"https://www.youtube.com/watch?v={vid}",
+                                    "source": "youtube",
+                                },
+                            )
+                except Exception:
+                    pass
+
+            if not tracks:
+                try:
+                    yt_res = await client.get(
+                        "https://www.youtube.com/results",
+                        params={"search_query": clean_q},
+                        headers={
+                            "User-Agent": (
+                                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                            ),
+                            "Accept-Language": "en-US,en;q=0.9",
+                            "Cookie": "CONSENT=YES+cb.20210328-17-p0.en+FX+417",
+                        },
+                    )
+                    if yt_res.status_code == 200:
+                        tracks = parse_youtube_search_results(yt_res.text, limit=5)
+                except Exception:
+                    pass
+
+        return {
+            "action": "play",
+            "source": "youtube",
+            "requested_source": pref,
+            "collection": "track",
+            "playlist_name": "",
+            "shuffle": want_shuffle,
+            "query": clean_q,
+            "tracks": tracks,
+        }
+
+    def control_music(self, command: str) -> dict[str, Any]:
+        """Control the inbuilt music player ('pause', 'resume', 'stop', 'next', 'prev', 'mute', 'unmute')."""
+        cmd = (command or "").strip().lower().replace(" ", "_")
+        aliases = {
+            "play": "resume",
+            "continue": "resume",
+            "unpause": "resume",
+            "skip": "next",
+            "previous": "prev",
+            "back": "prev",
+            "close": "stop",
+        }
+        normalized = aliases.get(cmd, cmd)
+        allowed = {"pause", "resume", "stop", "next", "prev", "mute", "unmute"}
+        if normalized not in allowed:
+            raise ValueError(f"Unsupported music command '{command}'. Choose one of: {', '.join(sorted(allowed))}.")
+        return {"action": "control", "command": normalized}
+
     async def fetch_url(self, url: str) -> dict[str, Any]:
         """Fetch a public http(s) web page and extract readable text (SSRF-protected)."""
         safe_url = validate_public_url(url)
@@ -494,14 +793,19 @@ def build_toolkit(
     services: AssistantServices,
     workspace_dir: Path,
     mcp_config_path: Path | None = None,
+    *,
+    include_workspace_tools: bool = True,
 ) -> Toolkit:
-    """Build the AgentScope 2.0 Toolkit with Jarvis tools, coding builtins, and task tools."""
+    """Build the AgentScope 2.0 Toolkit with Jarvis tools, and optionally coding/task builtins."""
     tools = [
         JarvisTool(services.get_datetime, is_read_only=True, auto_allow=True),
         JarvisTool(services.get_system_stats, is_read_only=True, auto_allow=True),
         JarvisTool(services.calculate, is_read_only=True, auto_allow=True),
         JarvisTool(services.get_weather, is_read_only=True, auto_allow=True),
         JarvisTool(services.get_news, is_read_only=True, auto_allow=True),
+        JarvisTool(services.search_images, is_read_only=True, auto_allow=True),
+        JarvisTool(services.play_music, is_read_only=True, auto_allow=True),
+        JarvisTool(services.control_music, is_read_only=True, auto_allow=True),
         JarvisTool(services.web_search, is_read_only=True, auto_allow=True),
         JarvisTool(services.fetch_url, is_read_only=True, auto_allow=True),
         JarvisTool(services.remember_fact, is_read_only=False, is_concurrency_safe=False, auto_allow=True),
@@ -516,19 +820,24 @@ def build_toolkit(
         JarvisTool(services.start_timer, is_read_only=False, is_concurrency_safe=False, auto_allow=True),
         JarvisTool(services.list_timers, is_read_only=True, auto_allow=True),
         JarvisTool(services.cancel_timer, is_read_only=False, is_concurrency_safe=False, auto_allow=True),
-        # AgentScope 2.0 native task management (synced to HUD)
-        TaskCreate(),
-        TaskList(),
-        TaskGet(),
-        TaskUpdate(),
-        # AgentScope 2.0 native workspace tools (guarded by PermissionContext)
-        Read(),
-        Glob(),
-        Grep(),
-        Write(),
-        Edit(),
-        Bash(cwd=str(workspace_dir)),
     ]
+    if include_workspace_tools:
+        tools.extend(
+            [
+                # AgentScope 2.0 native task management (synced to HUD)
+                TaskCreate(),
+                TaskList(),
+                TaskGet(),
+                TaskUpdate(),
+                # AgentScope 2.0 native workspace tools (guarded by PermissionContext)
+                Read(),
+                Glob(),
+                Grep(),
+                Write(),
+                Edit(),
+                Bash(cwd=str(workspace_dir)),
+            ],
+        )
 
     # Note: MCP clients are loaded asynchronously when configured; mcp_config_path reserved
     _ = _read_mcp_manifest(mcp_config_path)

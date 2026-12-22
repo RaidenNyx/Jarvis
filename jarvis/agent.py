@@ -48,7 +48,9 @@ Workspace: {workspace_dir}
 
 Guidelines:
 - Speak naturally and concisely, as your replies may be read aloud via speech synthesis. Avoid heavy markdown walls when a crisp conversational answer works better; use concise structured points only when helpful for code, data, or steps.
-- Proactively use your tools when the user asks about time, weather, web information, calculations, system diagnostics, timers, reminders, notes, long-term memory, tasks, or files/commands in the workspace.
+- Proactively use your tools when the user asks about time, weather, news, images, music, web information, calculations, system diagnostics, timers, reminders, notes, long-term memory, tasks, or files/commands in the workspace.
+- When the user asks to see pictures, images, photos, artwork, or asks visually about a game, movie, place, person, or object, call `search_images` so the HUD displays them inline. Briefly describe what you found without reading raw URLs or markdown image syntax aloud.
+- When the user asks to play a song, music, soundtrack, OST, or artist, call `play_music` (`source="spotify"` if they mention Spotify, `"youtube"` if YouTube, otherwise `"auto"`). For the user's Liked Songs / saved tracks on Spotify, pass `query="liked songs"` and `source="spotify"`; for a personal Spotify playlist, pass e.g. `query="my <name> playlist"` and `source="spotify"` (set `shuffle=True` if asked to shuffle). For pause, resume, stop, next, previous, skip, mute, or unmute, call `control_music`. Keep spoken confirmation to one brief sentence without reading URLs.
 - Remember important personal preferences and facts using `remember_fact` when the user shares them.
 - For potentially destructive actions (editing files, writing files, running shell commands), explain briefly why you need permission so the user can approve or deny cleanly via voice or the HUD.
 - Never reveal API keys, tokens, or secrets.
@@ -79,6 +81,7 @@ class JarvisAgent:
         self.store = store or JarvisStore(config.data_dir)
         self.timers = timers or TimerManager()
         self.services = AssistantServices(self.store, self.timers)
+        self.services.youtube_api_key = self.config.youtube_api_key
         self.session_id = session_id or f"session-{uuid.uuid4().hex[:8]}"
 
         self.active_provider: str | None = None
@@ -88,6 +91,7 @@ class JarvisAgent:
             services=self.services,
             workspace_dir=self.config.workspace_dir,
             mcp_config_path=self.config.mcp_config_path,
+            include_workspace_tools=not self.config.compact_tools,
         )
         self._state: AgentState = self._new_state(self.session_id)
         self._pending_confirm_reply_id: str | None = None
@@ -127,6 +131,7 @@ class JarvisAgent:
         self.active_provider = provider_name
         self.active_model_name = model_name
         self._state.permission_context.mode = _permission_mode_enum(self.config.permission_mode)
+        self.services.youtube_api_key = self.config.youtube_api_key
 
         if model is None:
             self.agent = None
@@ -323,7 +328,7 @@ class JarvisAgent:
                     "Check API restrictions in Google AI Studio / Cloud Console.)"
                 )
             elif self.active_provider == "gemini" and "not_found" in low and "model" in low:
-                err_msg += " (Hint: Leave Model Override blank in Settings to use gemini-2.5-flash.)"
+                err_msg += " (Hint: Leave Model Override blank in Settings to use gemini-3.5-flash-lite.)"
             yield {
                 "type": "ERROR",
                 "message": err_msg,

@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=7" />
+  <link rel="stylesheet" href="/static/styles.css?v=14" />
 </head>
 <body>
   <div class="hud-backdrop" aria-hidden="true"></div>
@@ -54,100 +54,202 @@
       </nav>
     </header>
 
-    <!-- Whisper Corner Telemetry (desktop peripheral readouts, zero clutter) -->
-    <div id="mini-vitals" class="corner-telemetry" aria-hidden="true">
-      <div class="tele-row"><span>CPU</span><strong id="mini-cpu">--%</strong></div>
-      <div class="tele-row"><span>MEM</span><strong id="mini-mem">--%</strong></div>
-      <div class="tele-row"><span>DISK</span><strong id="mini-disk">--%</strong></div>
-      <button id="floating-timer" class="floating-timer" type="button" hidden></button>
+    <div class="hud-main">
+      <!-- Left Rail: Modern Telemetry Widget + Docked Music Player (desktop) -->
+      <aside id="left-rail" class="left-rail" aria-label="Telemetry and media">
+        <section id="mini-vitals" class="vitals-card" aria-label="System vitals">
+          <div class="vitals-card-head">
+            <span class="vitals-kicker">TELEMETRY</span>
+            <span class="vitals-dot" aria-hidden="true"></span>
+          </div>
+          <div class="vital-meter">
+            <div class="vital-row"><span>CPU</span><strong id="mini-cpu">--%</strong></div>
+            <div class="vital-track"><div id="bar-cpu" class="vital-fill"></div></div>
+          </div>
+          <div class="vital-meter">
+            <div class="vital-row"><span>MEM</span><strong id="mini-mem">--%</strong></div>
+            <div class="vital-track"><div id="bar-mem" class="vital-fill"></div></div>
+          </div>
+          <div class="vital-meter">
+            <div class="vital-row"><span>DISK</span><strong id="mini-disk">--%</strong></div>
+            <div class="vital-track"><div id="bar-disk" class="vital-fill"></div></div>
+          </div>
+          <button id="floating-timer" class="floating-timer" type="button" hidden></button>
+        </section>
+
+        <!-- Modern Inbuilt Music Player (YouTube IFrame API & Spotify Web Playback SDK / Embed) -->
+        <section id="music-player" class="music-player" aria-label="Music player" hidden>
+          <div class="music-top">
+            <div class="music-source-group">
+              <span id="music-source-badge" class="music-badge">YOUTUBE</span>
+              <span id="music-eq" class="music-eq" aria-hidden="true">
+                <i></i><i></i><i></i>
+              </span>
+            </div>
+            <div class="music-head-actions">
+              <button id="btn-music-video" class="mp-action-btn" type="button" title="Toggle video preview" aria-label="Toggle video preview">VID</button>
+              <a id="link-music-external" class="mp-action-btn" href="#" target="_blank" rel="noopener noreferrer" title="Open in source app" aria-label="Open track externally" hidden>
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+              </a>
+              <button id="btn-music-close" class="mp-action-btn danger" type="button" title="Close player" aria-label="Close music player">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="music-track-info">
+            <img id="music-thumb" class="music-thumb" alt="" hidden />
+            <div class="music-meta">
+              <div id="music-title" class="music-title">Ready to play</div>
+              <div id="music-artist" class="music-artist">Ask Jarvis to play a song</div>
+            </div>
+          </div>
+
+          <div id="music-embed-wrap" class="music-embed-wrap" hidden>
+            <div id="yt-player-host"></div>
+            <iframe
+              id="spotify-embed-frame"
+              class="spotify-embed"
+              title="Spotify player"
+              allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
+              loading="lazy"
+              hidden
+            ></iframe>
+          </div>
+
+          <div id="music-progress-section" class="music-progress-section">
+            <div id="music-progress-wrap" class="music-progress-wrap" role="progressbar" aria-label="Playback progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div id="music-progress-fill" class="music-progress-fill"></div>
+            </div>
+            <div class="music-times">
+              <span id="music-time-cur">0:00</span>
+              <span id="music-time-dur">0:00</span>
+            </div>
+          </div>
+
+          <div id="music-notice" class="music-notice" hidden>
+            <span id="music-notice-text"></span>
+            <button id="btn-music-notice-action" class="mini-chip" type="button" hidden></button>
+          </div>
+
+          <div class="music-controls">
+            <div class="music-transport">
+              <button id="btn-music-prev" class="music-ctrl" type="button" title="Previous track" aria-label="Previous track">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+              </button>
+              <button id="btn-music-play" class="music-ctrl music-play-main" type="button" title="Play or pause" aria-label="Play or pause">
+                <span id="icon-music-play" class="mp-icon">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+                </span>
+                <span id="icon-music-pause" class="mp-icon" hidden>
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+                </span>
+              </button>
+              <button id="btn-music-next" class="music-ctrl" type="button" title="Next track" aria-label="Next track">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/></svg>
+              </button>
+            </div>
+            <span id="music-status" class="music-status">IDLE</span>
+          </div>
+
+          <div class="music-volume-row">
+            <button id="btn-music-mute" class="music-vol-btn" type="button" title="Mute or unmute" aria-label="Toggle mute">
+              <span id="icon-vol-high" class="mp-icon">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+              </span>
+              <span id="icon-vol-muted" class="mp-icon" hidden>
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+              </span>
+            </button>
+            <input id="music-volume" class="hud-range vol-slider" type="range" min="0" max="100" step="1" value="80" aria-label="Music volume" />
+            <span id="music-volume-val" class="music-vol-val">80%</span>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Center Serene Holographic Stage -->
+      <main id="center-stage" class="hud-stage" aria-label="Jarvis voice core">
+        <div class="orb-hero">
+          <button id="orb-trigger" class="orb-button" type="button" aria-label="Tap to speak with Jarvis">
+            <canvas id="jarvis-orb" width="840" height="840"></canvas>
+          </button>
+
+          <div class="orb-status-wrap">
+            <div id="orb-state-label" class="orb-state">STANDBY</div>
+            <div id="orb-substatus" class="orb-substatus">Tap core or press Space to speak</div>
+          </div>
+        </div>
+
+        <!-- Main Stage: Dictation (while listening) & Requested Images (full transcript lives in ARCHIVE) -->
+        <div class="subtitle-zone" aria-live="polite">
+          <div id="interim-transcript" class="interim-line"></div>
+          <div id="live-media" class="live-media" aria-label="Related images" hidden></div>
+        </div>
+
+        <!-- Mobile dock slot: music-player.js moves #music-player here below 960px -->
+        <div id="mobile-player-slot" class="mobile-player-slot"></div>
+
+        <!-- Human-in-the-loop Tool Approval Overlay -->
+        <div id="confirm-bar" class="confirm-bar" role="alertdialog" aria-labelledby="confirm-title" hidden>
+          <div class="confirm-head">
+            <span class="confirm-tag">APPROVAL REQUIRED</span>
+            <span class="confirm-voice-hint">Say “approve” or “deny”</span>
+          </div>
+          <div id="confirm-title" class="confirm-body">Tool permission check pending…</div>
+          <pre id="confirm-details" class="confirm-code"></pre>
+          <div class="confirm-actions">
+            <button id="btn-confirm-approve" class="action-btn btn-approve" type="button">APPROVE</button>
+            <button id="btn-confirm-always" class="action-btn btn-secondary" type="button">ALWAYS ALLOW</button>
+            <button id="btn-confirm-deny" class="action-btn btn-deny" type="button">DENY</button>
+          </div>
+        </div>
+
+        <!-- Bottom Floating Controls -->
+        <div class="stage-bottom">
+          <div class="voice-dock" role="toolbar" aria-label="Voice controls">
+            <button id="btn-wake" class="dock-pill" type="button" title="Toggle continuous wake-word detection" aria-pressed="false">
+              <span class="dock-indicator"></span>
+              <span id="label-wake">WAKE</span>
+            </button>
+
+            <button id="btn-mic" class="mic-primary" type="button" title="Tap to speak (Space)" aria-pressed="false" aria-label="Toggle microphone">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.85">
+                <rect x="9" y="2" width="6" height="12" rx="3" />
+                <path d="M5 10a7 7 0 0 0 14 0" />
+                <line x1="12" y1="17" x2="12" y2="22" />
+                <line x1="8" y1="22" x2="16" y2="22" />
+              </svg>
+              <span id="label-mic" class="sr-only">LISTEN</span>
+            </button>
+
+            <button id="btn-tts" class="dock-pill is-active" type="button" title="Toggle spoken replies" aria-pressed="true">
+              <span>VOICE</span>
+            </button>
+
+            <button id="btn-interrupt" class="dock-pill dock-danger" type="button" title="Interrupt speech or active task (Esc)" hidden disabled>
+              <span>STOP</span>
+            </button>
+          </div>
+
+          <div id="welcome-panel" class="prompt-suggestions">
+            <button class="prompt-chip" type="button" data-prompt="Breaking news">Breaking news</button>
+            <button class="prompt-chip" type="button" data-prompt="Status report">Diagnostics</button>
+            <button class="prompt-chip" type="button" data-prompt="Weather in Bengaluru">Weather</button>
+            <button class="prompt-chip" type="button" data-prompt="What time is it?">Time</button>
+          </div>
+
+          <form id="form-chat" class="command-capsule" autocomplete="off">
+            <input id="input-command" class="command-input" type="text" placeholder="Ask J.A.R.V.I.S.…" aria-label="Command input" />
+            <button id="btn-send" class="send-arrow" type="submit" aria-label="Send command">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="5" y1="12" x2="19" y2="12" />
+                <polyline points="12 5 19 12 12 19" />
+              </svg>
+            </button>
+          </form>
+        </div>
+      </main>
     </div>
-
-    <!-- Center Serene Holographic Stage -->
-    <main id="center-stage" class="hud-stage" aria-label="Jarvis voice core">
-      <div class="orb-hero">
-        <button id="orb-trigger" class="orb-button" type="button" aria-label="Tap to speak with Jarvis">
-          <canvas id="jarvis-orb" width="840" height="840"></canvas>
-        </button>
-
-        <div class="orb-status-wrap">
-          <div id="orb-state-label" class="orb-state">STANDBY</div>
-          <div id="orb-substatus" class="orb-substatus">Tap core or press Space to speak</div>
-        </div>
-      </div>
-
-      <!-- Movie-style Floating Live Subtitle / Dictation -->
-      <div class="subtitle-zone" aria-live="polite">
-        <div id="interim-transcript" class="interim-line"></div>
-        <div id="live-subtitle" class="live-subtitle" hidden>
-          <p id="live-subtitle-text" class="subtitle-text"></p>
-          <button id="btn-open-transcript" class="subtitle-link" type="button" hidden>Open transcript →</button>
-        </div>
-      </div>
-
-      <!-- Human-in-the-loop Tool Approval Overlay -->
-      <div id="confirm-bar" class="confirm-bar" role="alertdialog" aria-labelledby="confirm-title" hidden>
-        <div class="confirm-head">
-          <span class="confirm-tag">APPROVAL REQUIRED</span>
-          <span class="confirm-voice-hint">Say “approve” or “deny”</span>
-        </div>
-        <div id="confirm-title" class="confirm-body">Tool permission check pending…</div>
-        <pre id="confirm-details" class="confirm-code"></pre>
-        <div class="confirm-actions">
-          <button id="btn-confirm-approve" class="action-btn btn-approve" type="button">APPROVE</button>
-          <button id="btn-confirm-always" class="action-btn btn-secondary" type="button">ALWAYS ALLOW</button>
-          <button id="btn-confirm-deny" class="action-btn btn-deny" type="button">DENY</button>
-        </div>
-      </div>
-
-      <!-- Bottom Floating Controls -->
-      <div class="stage-bottom">
-        <div class="voice-dock" role="toolbar" aria-label="Voice controls">
-          <button id="btn-wake" class="dock-pill" type="button" title="Toggle continuous wake-word detection" aria-pressed="false">
-            <span class="dock-indicator"></span>
-            <span id="label-wake">WAKE</span>
-          </button>
-
-          <button id="btn-mic" class="mic-primary" type="button" title="Tap to speak (Space)" aria-pressed="false" aria-label="Toggle microphone">
-            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.85">
-              <rect x="9" y="2" width="6" height="12" rx="3" />
-              <path d="M5 10a7 7 0 0 0 14 0" />
-              <line x1="12" y1="17" x2="12" y2="22" />
-              <line x1="8" y1="22" x2="16" y2="22" />
-            </svg>
-            <span id="label-mic" class="sr-only">LISTEN</span>
-          </button>
-
-          <button id="btn-tts" class="dock-pill is-active" type="button" title="Toggle spoken replies" aria-pressed="true">
-            <span>VOICE</span>
-          </button>
-
-          <button id="btn-sfx" class="dock-pill is-active" type="button" title="Toggle subtle chimes" aria-pressed="true">
-            <span>SFX</span>
-          </button>
-
-          <button id="btn-interrupt" class="dock-pill dock-danger" type="button" title="Interrupt speech or active task (Esc)" hidden disabled>
-            <span>STOP</span>
-          </button>
-        </div>
-
-        <div id="welcome-panel" class="prompt-suggestions">
-          <button class="prompt-chip" type="button" data-prompt="Breaking news">Breaking news</button>
-          <button class="prompt-chip" type="button" data-prompt="Status report">Diagnostics</button>
-          <button class="prompt-chip" type="button" data-prompt="Weather in Bengaluru">Weather</button>
-          <button class="prompt-chip" type="button" data-prompt="What time is it?">Time</button>
-        </div>
-
-        <form id="form-chat" class="command-capsule" autocomplete="off">
-          <input id="input-command" class="command-input" type="text" placeholder="Ask J.A.R.V.I.S.…" aria-label="Command input" />
-          <button id="btn-send" class="send-arrow" type="submit" aria-label="Send command">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="5" y1="12" x2="19" y2="12" />
-              <polyline points="12 5 19 12 12 19" />
-            </svg>
-          </button>
-        </form>
-      </div>
-    </main>
   </div>
 
   <!-- Shared Slide-over Backdrop -->
@@ -351,9 +453,10 @@
         <label class="field-label" for="cfg-model">Model Override (optional)</label>
         <input id="cfg-model" class="hud-input full-width" type="text" list="model-suggestions" placeholder="Leave blank for provider default" />
         <datalist id="model-suggestions">
-          <option value="gemini-2.5-flash"></option>
-          <option value="gemini-2.5-pro"></option>
-          <option value="gemini-2.0-flash"></option>
+          <option value="gemini-3.5-flash-lite"></option>
+          <option value="gemini-3.6-flash"></option>
+          <option value="gemini-3.8-flash"></option>
+          <option value="gemini-3.1-flash-lite"></option>
           <option value="gpt-4o-mini"></option>
           <option value="gpt-4o"></option>
           <option value="claude-sonnet-4-5"></option>
@@ -385,7 +488,8 @@
       <div class="field-group">
         <label class="field-label" for="cfg-tts">Speech Output (TTS) Backend</label>
         <select id="cfg-tts" class="hud-select full-width">
-          <option value="auto">Auto (OpenAI/DashScope if keyed, else Browser)</option>
+          <option value="auto">Auto (Gemini/OpenAI/DashScope if keyed, else Browser)</option>
+          <option value="gemini">Google Gemini TTS (Charon · calm male voice)</option>
           <option value="browser">Browser Speech Synthesis (free, local)</option>
           <option value="openai">OpenAI TTS (onyx default)</option>
           <option value="dashscope">DashScope Qwen TTS (AgentScope native)</option>
@@ -398,8 +502,9 @@
           <button id="btn-test-voice" class="mini-chip" type="button">TEST VOICE</button>
         </label>
         <select id="cfg-browser-voice" class="hud-select full-width">
-          <option value="">Auto · Best calm British voice</option>
+          <option value="">Auto · Best British male voice</option>
         </select>
+        <small id="cfg-voice-hint" class="field-hint"></small>
       </div>
 
       <div class="field-row">
@@ -424,6 +529,39 @@
         </div>
       </div>
 
+      <div class="divider"></div>
+
+      <div class="field-group">
+        <label class="field-label" for="cfg-music-source">Default Music Source</label>
+        <select id="cfg-music-source" class="hud-select full-width">
+          <option value="youtube">YouTube (works out of the box)</option>
+          <option value="spotify">Spotify (requires Spotify connect below)</option>
+        </select>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="cfg-spotify-client-id">
+          <span>Spotify Account (OAuth PKCE)</span>
+          <button id="btn-spotify-connect" class="mini-chip" type="button">CONNECT</button>
+        </label>
+        <input id="cfg-spotify-client-id" class="hud-input full-width" type="text" placeholder="Spotify App Client ID (public)" />
+        <small id="cfg-spotify-status" class="field-hint">Not connected. Add Redirect URI below in Spotify Developer Dashboard.</small>
+        <div class="copy-uri-row">
+          <code id="spotify-redirect-uri" class="uri-code"></code>
+          <button id="btn-copy-spotify-uri" class="mini-chip" type="button">COPY</button>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label">
+          <span>YouTube Account Access</span>
+          <button id="btn-youtube-link" class="mini-chip" type="button">LINK YOUTUBE</button>
+        </label>
+        <small id="cfg-youtube-status" class="field-hint">Embedded YouTube player works immediately; link Google/YouTube to grant playlist scope.</small>
+      </div>
+
+      <div class="divider"></div>
+
       <label class="check-row">
         <input id="cfg-auto-listen" type="checkbox" />
         <span>Auto-listen for follow-up after Jarvis finishes speaking</span>
@@ -444,7 +582,8 @@
 
   <div id="toast-stack" class="toast-stack" aria-live="assertive"></div>
 
-  <script type="module" src="/static/firebase-client.js?v=7"></script>
-  <script src="/static/app.js?v=7"></script>
+  <script type="module" src="/static/firebase-client.js?v=15"></script>
+  <script src="/static/music-player.js?v=15"></script>
+  <script src="/static/app.js?v=16"></script>
 </body>
 </html>

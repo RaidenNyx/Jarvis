@@ -29,6 +29,10 @@ async def test_local_commands(tmp_path: Path) -> None:
     r_note = await handle_local_command("note buy USB-C cable", services)
     assert r_note.tool_name == "add_note"
 
+    r_note2 = await handle_local_command("save a note with the content buy milk", services)
+    assert r_note2.tool_name == "add_note"
+    assert r_note2.tool_output["content"] == "buy milk"
+
     r_rem = await handle_local_command("remind me to deploy v2 in 10 minutes", services)
     assert r_rem.tool_name == "add_reminder"
 

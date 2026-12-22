@@ -253,6 +253,22 @@ window.JarvisCloud = {
     if (listeners[channel]) listeners[channel].push(fn);
   },
   signIn,
+  async linkYouTube() {
+    if (!enabled || !auth) return { ok: false, error: "Firebase auth is not configured." };
+    const provider = new GoogleAuthProvider();
+    provider.addScope("https://www.googleapis.com/auth/youtube.readonly");
+    try {
+      const result = await signInWithPopup(auth, provider);
+      const cred = GoogleAuthProvider.credentialFromResult(result);
+      return {
+        ok: true,
+        user: result.user?.email || result.user?.displayName || "YouTube linked",
+        hasToken: Boolean(cred?.accessToken),
+      };
+    } catch (err) {
+      return { ok: false, error: err?.message || "Could not link YouTube account." };
+    }
+  },
   async signOut() {
     if (!auth) return;
     await fbSignOut(auth);
