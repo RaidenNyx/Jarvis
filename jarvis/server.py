@@ -1,0 +1,569 @@
+"""Starlette real-time WebSocket and REST server for the Jarvis HUD."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.routing import Mount, Route, WebSocketRoute
+from starlette.staticfiles import StaticFiles
+from starlette.websockets import WebSocket, WebSocketDisconnect
+
+from .agent import JarvisAgent
+from .config import JarvisConfig
+from .store import JarvisStore
+from .telemetry import TimerManager, collect_system_telemetry
+from .tools import parse_due_timestamp
+from .voice import synthesize_speech, transcribe_audio
+
+WEB_DIR = Path(__file__).parent / "web"
+
+
+class JarvisHub:
+    """Manages active WebSocket HUD clients, background telemetry, and agent turns."""
+
+    def __init__(self, agent: JarvisAgent) -> None:
+        self.agent = agent
+        self.clients: set[WebSocket] = set()
+        self.active_task: asyncio.Task[None] | None = None
+        self.started_at = time.time()
+        self._bg_task: asyncio.Task[None] | None = None
+
+    async def start(self) -> None:
+        if self._bg_task is None:
+            self._bg_task = asyncio.create_task(self._watcher_loop())
+
+    async def stop(self) -> None:
+        if self.active_task and not self.active_task.done():
+            self.agent.request_interrupt()
+            self.active_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self.active_task
+        if self._bg_task:
+            self._bg_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._bg_task
+            self._bg_task = None
+
+    async def broadcast(self, payload: dict[str, Any]) -> None:
+        if not self.clients:
+            return
+        text = json.dumps(payload, ensure_ascii=False, default=str)
+        dead: list[WebSocket] = []
+        for ws in list(self.clients):
+            try:
+                await ws.send_text(text)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.clients.discard(ws)
+
+    def build_telemetry_payload(self) -> dict[str, Any]:
+        return {
+            "type": "telemetry",
+            "system": collect_system_telemetry(),
+            "timers": self.agent.timers.list_active(),
+            "tasks": self.agent.get_tasks(),
+            "counts": self.agent.store.counts(),
+            "server_uptime_seconds": int(time.time() - self.started_at),
+        }
+
+    def build_state_snapshot(self) -> dict[str, Any]:
+        return {
+            "type": "state_snapshot",
+            "status": self.agent.status_snapshot(),
+            "config": self.agent.config.public_dict(),
+            "telemetry": self.build_telemetry_payload(),
+            "memories": self.agent.store.list_memories(limit=30),
+            "notes": self.agent.store.list_notes(limit=30),
+            "reminders": self.agent.store.list_reminders(include_completed=True)[:30],
+        }
+
+    async def _watcher_loop(self) -> None:
+        tick = 0
+        while True:
+            try:
+                await asyncio.sleep(1.0)
+                tick += 1
+
+                for timer in self.agent.timers.pop_completed():
+                    await self.broadcast({"type": "timer_done", "timer": timer})
+
+                for reminder in self.agent.store.pop_due_reminders():
+                    await self.broadcast({"type": "reminder_due", "reminder": reminder})
+                    await self.broadcast(
+                        {
+                            "type": "data_sync",
+                            "reminders": self.agent.store.list_reminders(include_completed=True)[:30],
+                        },
+                    )
+
+                if self.clients and tick % 2 == 0:
+                    await self.broadcast(self.build_telemetry_payload())
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                continue
+
+    async def cancel_active_turn(self) -> None:
+        self.agent.request_interrupt()
+        if self.active_task and not self.active_task.done():
+            self.active_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self.active_task
+        self.active_task = None
+
+    async def launch_message_turn(self, text: str, source: str = "text") -> None:
+        await self.cancel_active_turn()
+
+        async def _run() -> None:
+            await self.broadcast({"type": "user_message", "text": text, "source": source})
+            try:
+                async for evt in self.agent.stream_message(text, source=source):
+                    await self.broadcast({"type": "agent_event", "event": evt})
+                await self.broadcast(self.build_telemetry_payload())
+                await self.broadcast(
+                    {
+                        "type": "data_sync",
+                        "memories": self.agent.store.list_memories(limit=30),
+                        "notes": self.agent.store.list_notes(limit=30),
+                        "reminders": self.agent.store.list_reminders(include_completed=True)[:30],
+                        "tasks": self.agent.get_tasks(),
+                    },
+                )
+            except asyncio.CancelledError:
+                await self.broadcast({"type": "agent_event", "event": {"type": "INTERRUPTED"}})
+            except Exception as exc:
+                await self.broadcast(
+                    {
+                        "type": "agent_event",
+                        "event": {"type": "ERROR", "message": f"{type(exc).__name__}: {exc}"},
+                    },
+                )
+
+        self.active_task = asyncio.create_task(_run())
+
+    async def launch_confirm_turn(self, reply_id: str, decisions: list[dict[str, Any]]) -> None:
+        await self.cancel_active_turn()
+
+        async def _run() -> None:
+            try:
+                async for evt in self.agent.stream_confirmation(reply_id, decisions):
+                    await self.broadcast({"type": "agent_event", "event": evt})
+                await self.broadcast(self.build_telemetry_payload())
+                await self.broadcast(
+                    {
+                        "type": "data_sync",
+                        "memories": self.agent.store.list_memories(limit=30),
+                        "notes": self.agent.store.list_notes(limit=30),
+                        "reminders": self.agent.store.list_reminders(include_completed=True)[:30],
+                        "tasks": self.agent.get_tasks(),
+                    },
+                )
+            except asyncio.CancelledError:
+                await self.broadcast({"type": "agent_event", "event": {"type": "INTERRUPTED"}})
+            except Exception as exc:
+                await self.broadcast(
+                    {
+                        "type": "agent_event",
+                        "event": {"type": "ERROR", "message": f"{type(exc).__name__}: {exc}"},
+                    },
+                )
+
+        self.active_task = asyncio.create_task(_run())
+
+
+def create_app(
+    config: JarvisConfig | None = None,
+    *,
+    store: JarvisStore | None = None,
+    timers: TimerManager | None = None,
+) -> Starlette:
+    """Create the configured Starlette ASGI application for Jarvis."""
+    cfg = config or JarvisConfig.from_env()
+    resolved_store = store or JarvisStore(cfg.data_dir)
+    resolved_timers = timers or TimerManager()
+    agent = JarvisAgent(cfg, store=resolved_store, timers=resolved_timers)
+    hub = JarvisHub(agent)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: Starlette):
+        await hub.start()
+        try:
+            yield
+        finally:
+            await hub.stop()
+
+    async def index(_request: Request) -> Response:
+        index_file = WEB_DIR / "index.html"
+        if not index_file.is_file():
+            return JSONResponse({"error": "HUD frontend assets missing."}, status_code=500)
+        return FileResponse(index_file)
+
+    async def favicon(_request: Request) -> Response:
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+            '<circle cx="16" cy="16" r="14" fill="#05090d" stroke="#38d9f5" stroke-width="2.5"/>'
+            '<circle cx="16" cy="16" r="5" fill="#38d9f5"/>'
+            "</svg>"
+        )
+        return Response(content=svg, media_type="image/svg+xml")
+
+    async def firebase_config(_request: Request) -> JSONResponse:
+        fb_path = cfg.workspace_dir / "firebase-applet-config.json"
+        if not fb_path.is_file():
+            fb_path = Path(__file__).resolve().parent.parent / "firebase-applet-config.json"
+        if not fb_path.is_file():
+            return JSONResponse({})
+        try:
+            raw = json.loads(fb_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return JSONResponse({})
+        allowed_keys = (
+            "apiKey",
+            "appId",
+            "authDomain",
+            "messagingSenderId",
+            "projectId",
+            "projectNumber",
+            "storageBucket",
+            "firestoreDatabaseId",
+            "version",
+        )
+        return JSONResponse({k: raw[k] for k in allowed_keys if k in raw})
+
+    async def health(_request: Request) -> JSONResponse:
+        return JSONResponse({"ok": True, "mode": agent.mode, "session_id": agent.session_id})
+
+    async def get_status(_request: Request) -> JSONResponse:
+        return JSONResponse(
+            {
+                **agent.status_snapshot(),
+                "config": cfg.public_dict(),
+                "server_uptime_seconds": int(time.time() - hub.started_at),
+            },
+        )
+
+    async def get_telemetry(_request: Request) -> JSONResponse:
+        return JSONResponse(hub.build_telemetry_payload())
+
+    # --- Config ---
+    async def get_config(_request: Request) -> JSONResponse:
+        return JSONResponse(cfg.public_dict())
+
+    async def update_config(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+        persist = bool(body.pop("persist", False))
+        try:
+            cfg.apply_updates(body, persist=persist)
+            agent.rebuild_agent()
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        payload = cfg.public_dict()
+        await hub.broadcast({"type": "config_updated", "config": payload, "status": agent.status_snapshot()})
+        return JSONResponse(payload)
+
+    # --- Memories ---
+    async def list_memories(request: Request) -> JSONResponse:
+        q = request.query_params.get("q")
+        return JSONResponse({"items": resolved_store.list_memories(query=q)})
+
+    async def create_memory(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+            item = resolved_store.add_memory(
+                fact=str(body.get("fact", "")),
+                category=str(body.get("category", "general")),
+            )
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        await hub.broadcast({"type": "data_sync", "memories": resolved_store.list_memories(limit=30)})
+        return JSONResponse(item, status_code=201)
+
+    async def delete_memory(request: Request) -> JSONResponse:
+        ok = resolved_store.delete_memory(request.path_params["item_id"])
+        await hub.broadcast({"type": "data_sync", "memories": resolved_store.list_memories(limit=30)})
+        return JSONResponse({"deleted": ok}, status_code=200 if ok else 404)
+
+    # --- Notes ---
+    async def list_notes(request: Request) -> JSONResponse:
+        q = request.query_params.get("q")
+        return JSONResponse({"items": resolved_store.list_notes(query=q)})
+
+    async def create_note(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+            content = str(body.get("content", ""))
+            title = str(body.get("title") or content[:36] or "Quick Note")
+            item = resolved_store.add_note(title=title, content=content)
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        await hub.broadcast({"type": "data_sync", "notes": resolved_store.list_notes(limit=30)})
+        return JSONResponse(item, status_code=201)
+
+    async def delete_note(request: Request) -> JSONResponse:
+        ok = resolved_store.delete_note(request.path_params["item_id"])
+        await hub.broadcast({"type": "data_sync", "notes": resolved_store.list_notes(limit=30)})
+        return JSONResponse({"deleted": ok}, status_code=200 if ok else 404)
+
+    # --- Reminders ---
+    async def list_reminders(_request: Request) -> JSONResponse:
+        return JSONResponse({"items": resolved_store.list_reminders(include_completed=True)})
+
+    async def create_reminder(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+            due_raw = body.get("due_at") or body.get("due")
+            parsed_due = parse_due_timestamp(str(due_raw)) if due_raw else None
+            item = resolved_store.add_reminder(text=str(body.get("text", "")), due_at=parsed_due)
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        await hub.broadcast(
+            {"type": "data_sync", "reminders": resolved_store.list_reminders(include_completed=True)[:30]},
+        )
+        return JSONResponse(item, status_code=201)
+
+    async def complete_reminder(request: Request) -> JSONResponse:
+        ok = resolved_store.complete_reminder(request.path_params["item_id"])
+        await hub.broadcast(
+            {"type": "data_sync", "reminders": resolved_store.list_reminders(include_completed=True)[:30]},
+        )
+        return JSONResponse({"completed": ok}, status_code=200 if ok else 404)
+
+    async def delete_reminder(request: Request) -> JSONResponse:
+        ok = resolved_store.delete_reminder(request.path_params["item_id"])
+        await hub.broadcast(
+            {"type": "data_sync", "reminders": resolved_store.list_reminders(include_completed=True)[:30]},
+        )
+        return JSONResponse({"deleted": ok}, status_code=200 if ok else 404)
+
+    # --- Timers ---
+    async def list_timers(_request: Request) -> JSONResponse:
+        return JSONResponse({"items": resolved_timers.list_active()})
+
+    async def create_timer(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+            item = resolved_timers.start(
+                duration_seconds=int(body.get("seconds", 60)),
+                label=str(body.get("label", "Timer")),
+            )
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        await hub.broadcast(hub.build_telemetry_payload())
+        return JSONResponse(item, status_code=201)
+
+    async def delete_timer(request: Request) -> JSONResponse:
+        ok = resolved_timers.cancel(request.path_params["item_id"])
+        await hub.broadcast(hub.build_telemetry_payload())
+        return JSONResponse({"cancelled": ok}, status_code=200 if ok else 404)
+
+    # --- Sessions ---
+    async def list_sessions(_request: Request) -> JSONResponse:
+        return JSONResponse({"items": resolved_store.list_sessions()})
+
+    async def new_session(_request: Request) -> JSONResponse:
+        await hub.cancel_active_turn()
+        sid = agent.reset_session()
+        await hub.broadcast(hub.build_state_snapshot())
+        return JSONResponse({"session_id": sid})
+
+    # --- Voice ---
+    async def voice_tts(request: Request) -> Response:
+        try:
+            body = await request.json()
+            text = str(body.get("text", "")).strip()
+        except Exception:
+            return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+        if not text:
+            return JSONResponse({"error": "Text is required."}, status_code=400)
+        try:
+            audio = await synthesize_speech(text, cfg)
+        except Exception as exc:
+            return JSONResponse({"mode": "browser", "warning": str(exc)})
+        if audio is None:
+            return JSONResponse({"mode": "browser"})
+        return Response(
+            content=audio.audio_bytes,
+            media_type=audio.media_type,
+            headers={"X-Jarvis-TTS-Backend": audio.backend},
+        )
+
+    async def voice_stt(request: Request) -> JSONResponse:
+        try:
+            form = await request.form()
+            upload = form.get("file")
+            if upload is None or not hasattr(upload, "read"):
+                return JSONResponse({"error": "Missing audio file upload."}, status_code=400)
+            audio_bytes = await upload.read()
+            result = await transcribe_audio(
+                audio_bytes=audio_bytes,
+                filename=getattr(upload, "filename", "speech.webm") or "speech.webm",
+                content_type=getattr(upload, "content_type", "audio/webm") or "audio/webm",
+                config=cfg,
+            )
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"error": f"Transcription failed: {exc}"}, status_code=502)
+        if result is None:
+            return JSONResponse({"mode": "browser", "text": ""})
+        return JSONResponse(result)
+
+    # --- WebSocket ---
+    async def ws_endpoint(websocket: WebSocket) -> None:
+        await websocket.accept()
+        hub.clients.add(websocket)
+        await websocket.send_text(json.dumps(hub.build_state_snapshot(), ensure_ascii=False, default=str))
+        try:
+            while True:
+                raw_msg = await websocket.receive_text()
+                try:
+                    msg = json.loads(raw_msg)
+                except json.JSONDecodeError:
+                    continue
+                msg_type = msg.get("type")
+                if msg_type == "ping":
+                    await websocket.send_text(json.dumps({"type": "pong"}))
+                elif msg_type == "message":
+                    text = str(msg.get("text", "")).strip()
+                    source = "voice" if msg.get("source") == "voice" else "text"
+                    if text:
+                        await hub.launch_message_turn(text, source=source)
+                elif msg_type == "confirm":
+                    reply_id = str(msg.get("reply_id", ""))
+                    decisions = msg.get("decisions", [])
+                    if reply_id and isinstance(decisions, list):
+                        await hub.launch_confirm_turn(reply_id, decisions)
+                elif msg_type == "interrupt":
+                    await hub.cancel_active_turn()
+                elif msg_type == "set_permission_mode":
+                    mode = str(msg.get("mode", "default"))
+                    applied = agent.set_permission_mode(mode)
+                    await hub.broadcast(
+                        {
+                            "type": "config_updated",
+                            "config": cfg.public_dict(),
+                            "status": agent.status_snapshot(),
+                            "permission_mode": applied,
+                        },
+                    )
+                elif msg_type == "new_session":
+                    await hub.cancel_active_turn()
+                    agent.reset_session()
+                    await hub.broadcast(hub.build_state_snapshot())
+                elif msg_type == "create_timer":
+                    try:
+                        resolved_timers.start(
+                            duration_seconds=int(msg.get("seconds", 60)),
+                            label=str(msg.get("label", "Timer")),
+                        )
+                        await hub.broadcast(hub.build_telemetry_payload())
+                    except Exception as exc:
+                        await websocket.send_text(json.dumps({"type": "error_toast", "message": str(exc)}))
+                elif msg_type == "delete_timer":
+                    resolved_timers.cancel(str(msg.get("id", "")))
+                    await hub.broadcast(hub.build_telemetry_payload())
+                elif msg_type == "create_reminder":
+                    try:
+                        due_raw = msg.get("due_at") or msg.get("due")
+                        parsed_due = parse_due_timestamp(str(due_raw)) if due_raw else None
+                        resolved_store.add_reminder(text=str(msg.get("text", "")), due_at=parsed_due)
+                        await hub.broadcast(
+                            {"type": "data_sync", "reminders": resolved_store.list_reminders(include_completed=True)[:30]},
+                        )
+                    except Exception as exc:
+                        await websocket.send_text(json.dumps({"type": "error_toast", "message": str(exc)}))
+                elif msg_type == "complete_reminder":
+                    resolved_store.complete_reminder(str(msg.get("id", "")))
+                    await hub.broadcast(
+                        {"type": "data_sync", "reminders": resolved_store.list_reminders(include_completed=True)[:30]},
+                    )
+                elif msg_type == "delete_reminder":
+                    resolved_store.delete_reminder(str(msg.get("id", "")))
+                    await hub.broadcast(
+                        {"type": "data_sync", "reminders": resolved_store.list_reminders(include_completed=True)[:30]},
+                    )
+                elif msg_type == "create_memory":
+                    try:
+                        resolved_store.add_memory(
+                            fact=str(msg.get("fact", "")),
+                            category=str(msg.get("category", "general")),
+                        )
+                        await hub.broadcast({"type": "data_sync", "memories": resolved_store.list_memories(limit=30)})
+                    except Exception as exc:
+                        await websocket.send_text(json.dumps({"type": "error_toast", "message": str(exc)}))
+                elif msg_type == "delete_memory":
+                    resolved_store.delete_memory(str(msg.get("id", "")))
+                    await hub.broadcast({"type": "data_sync", "memories": resolved_store.list_memories(limit=30)})
+                elif msg_type == "create_note":
+                    try:
+                        content = str(msg.get("content", ""))
+                        title = str(msg.get("title") or content[:36] or "Quick Note")
+                        resolved_store.add_note(title=title, content=content)
+                        await hub.broadcast({"type": "data_sync", "notes": resolved_store.list_notes(limit=30)})
+                    except Exception as exc:
+                        await websocket.send_text(json.dumps({"type": "error_toast", "message": str(exc)}))
+                elif msg_type == "delete_note":
+                    resolved_store.delete_note(str(msg.get("id", "")))
+                    await hub.broadcast({"type": "data_sync", "notes": resolved_store.list_notes(limit=30)})
+                elif msg_type == "update_config":
+                    updates = dict(msg.get("payload") or {})
+                    persist = bool(updates.pop("persist", False))
+                    try:
+                        cfg.apply_updates(updates, persist=persist)
+                        agent.rebuild_agent()
+                        pub = cfg.public_dict()
+                        await hub.broadcast({"type": "config_updated", "config": pub, "status": agent.status_snapshot()})
+                        await websocket.send_text(json.dumps({"type": "config_ack", "ok": True, "config": pub}))
+                    except Exception as exc:
+                        await websocket.send_text(json.dumps({"type": "config_ack", "ok": False, "error": str(exc)}))
+        except WebSocketDisconnect:
+            pass
+        finally:
+            hub.clients.discard(websocket)
+
+    routes = [
+        Route("/", index, methods=["GET"]),
+        Route("/favicon.ico", favicon, methods=["GET"]),
+        Route("/api/firebase-config", firebase_config, methods=["GET"]),
+        Route("/api/health", health, methods=["GET"]),
+        Route("/api/status", get_status, methods=["GET"]),
+        Route("/api/telemetry", get_telemetry, methods=["GET"]),
+        Route("/api/config", get_config, methods=["GET"]),
+        Route("/api/config", update_config, methods=["POST"]),
+        Route("/api/memory", list_memories, methods=["GET"]),
+        Route("/api/memory", create_memory, methods=["POST"]),
+        Route("/api/memory/{item_id}", delete_memory, methods=["DELETE"]),
+        Route("/api/notes", list_notes, methods=["GET"]),
+        Route("/api/notes", create_note, methods=["POST"]),
+        Route("/api/notes/{item_id}", delete_note, methods=["DELETE"]),
+        Route("/api/reminders", list_reminders, methods=["GET"]),
+        Route("/api/reminders", create_reminder, methods=["POST"]),
+        Route("/api/reminders/{item_id}/complete", complete_reminder, methods=["POST"]),
+        Route("/api/reminders/{item_id}", delete_reminder, methods=["DELETE"]),
+        Route("/api/timers", list_timers, methods=["GET"]),
+        Route("/api/timers", create_timer, methods=["POST"]),
+        Route("/api/timers/{item_id}", delete_timer, methods=["DELETE"]),
+        Route("/api/sessions", list_sessions, methods=["GET"]),
+        Route("/api/sessions/new", new_session, methods=["POST"]),
+        Route("/api/voice/tts", voice_tts, methods=["POST"]),
+        Route("/api/voice/stt", voice_stt, methods=["POST"]),
+        WebSocketRoute("/ws", ws_endpoint),
+        Mount("/static", app=StaticFiles(directory=str(WEB_DIR)), name="static"),
+    ]
+
+    app = Starlette(debug=False, routes=routes, lifespan=lifespan)
+    app.state.jarvis_hub = hub
+    app.state.jarvis_agent = agent
+    return app

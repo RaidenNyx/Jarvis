@@ -1,0 +1,402 @@
+"""Core JarvisAgent wrapping AgentScope 2.0 Agent, Toolkit, PermissionContext, and events."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from typing import Any, AsyncGenerator
+
+from agentscope.agent import Agent, ContextConfig, ModelConfig, ReActConfig
+from agentscope.event import (
+    AgentEvent,
+    ConfirmResult,
+    ModelCallEndEvent,
+    ModelCallStartEvent,
+    ReplyEndEvent,
+    ReplyStartEvent,
+    RequireUserConfirmEvent,
+    TextBlockDeltaEvent,
+    TextBlockEndEvent,
+    TextBlockStartEvent,
+    ToolCallEndEvent,
+    ToolCallStartEvent,
+    ToolResultEndEvent,
+    ToolResultStartEvent,
+    ToolResultTextDeltaEvent,
+    UserConfirmResultEvent,
+)
+from agentscope.message import TextBlock, ToolCallBlock, ToolResultState, UserMsg
+from agentscope.permission import (
+    AdditionalWorkingDirectory,
+    PermissionContext,
+    PermissionMode,
+)
+from agentscope.state import AgentState
+
+from .config import JarvisConfig
+from .local_fallback import handle_local_command
+from .providers import build_chat_model
+from .store import JarvisStore
+from .telemetry import TimerManager
+from .tools import AssistantServices, build_toolkit
+
+SYSTEM_PROMPT_TEMPLATE = """You are J.A.R.V.I.S. (Just A Rather Very Intelligent System), a calm, articulate, highly capable voice-enabled personal AI assistant built with AgentScope 2.0.
+
+User: {user_name}
+Workspace: {workspace_dir}
+
+Guidelines:
+- Speak naturally and concisely, as your replies may be read aloud via speech synthesis. Avoid heavy markdown walls when a crisp conversational answer works better; use concise structured points only when helpful for code, data, or steps.
+- Proactively use your tools when the user asks about time, weather, web information, calculations, system diagnostics, timers, reminders, notes, long-term memory, tasks, or files/commands in the workspace.
+- Remember important personal preferences and facts using `remember_fact` when the user shares them.
+- For potentially destructive actions (editing files, writing files, running shell commands), explain briefly why you need permission so the user can approve or deny cleanly via voice or the HUD.
+- Never reveal API keys, tokens, or secrets.
+"""
+
+
+def _permission_mode_enum(name: str) -> PermissionMode:
+    mapping = {
+        "default": PermissionMode.DEFAULT,
+        "accept_edits": PermissionMode.ACCEPT_EDITS,
+        "explore": PermissionMode.EXPLORE,
+        "bypass": PermissionMode.BYPASS,
+    }
+    return mapping.get(name.lower(), PermissionMode.DEFAULT)
+
+
+class JarvisAgent:
+    """High-level session controller combining AgentScope 2.0 with local voice/HUD tools."""
+
+    def __init__(
+        self,
+        config: JarvisConfig,
+        store: JarvisStore | None = None,
+        timers: TimerManager | None = None,
+        session_id: str | None = None,
+    ) -> None:
+        self.config = config
+        self.store = store or JarvisStore(config.data_dir)
+        self.timers = timers or TimerManager()
+        self.services = AssistantServices(self.store, self.timers)
+        self.session_id = session_id or f"session-{uuid.uuid4().hex[:8]}"
+
+        self.active_provider: str | None = None
+        self.active_model_name: str | None = None
+        self.agent: Agent | None = None
+        self.toolkit = build_toolkit(
+            services=self.services,
+            workspace_dir=self.config.workspace_dir,
+            mcp_config_path=self.config.mcp_config_path,
+        )
+        self._state: AgentState = self._new_state(self.session_id)
+        self._pending_confirm_reply_id: str | None = None
+        self._pending_tool_calls: dict[str, ToolCallBlock] = {}
+        self._active_lock = asyncio.Lock()
+        self._cancel_requested = False
+        self._local_history: list[dict[str, str]] = []
+
+        self.rebuild_agent()
+
+    def _new_state(self, session_id: str) -> AgentState:
+        perm_ctx = PermissionContext(
+            mode=_permission_mode_enum(self.config.permission_mode),
+            working_directories={
+                str(self.config.workspace_dir): AdditionalWorkingDirectory(
+                    path=str(self.config.workspace_dir),
+                    source="workspace",
+                ),
+            },
+        )
+        return AgentState(session_id=session_id, permission_context=perm_ctx)
+
+    def _build_system_prompt(self) -> str:
+        base = SYSTEM_PROMPT_TEMPLATE.format(
+            user_name=self.config.user_name,
+            workspace_dir=self.config.workspace_dir,
+        )
+        memories = self.store.list_memories(limit=12)
+        if memories:
+            lines = "\n".join(f"- [{m['category']}] {m['fact']}" for m in memories)
+            base += f"\nKnown facts about {self.config.user_name}:\n{lines}\n"
+        return base
+
+    def rebuild_agent(self) -> None:
+        """Instantiate or refresh the underlying AgentScope Agent from current config."""
+        model, provider_name, model_name = build_chat_model(self.config)
+        self.active_provider = provider_name
+        self.active_model_name = model_name
+        self._state.permission_context.mode = _permission_mode_enum(self.config.permission_mode)
+
+        if model is None:
+            self.agent = None
+            return
+
+        self.agent = Agent(
+            name="Jarvis",
+            system_prompt=self._build_system_prompt(),
+            model=model,
+            toolkit=self.toolkit,
+            state=self._state,
+            model_config=ModelConfig(max_retries=1),
+            context_config=ContextConfig(),
+            react_config=ReActConfig(max_iters=15, stop_on_reject=False),
+        )
+
+    @property
+    def mode(self) -> str:
+        return "llm" if self.agent is not None else "local"
+
+    def set_permission_mode(self, mode: str) -> str:
+        enum_mode = _permission_mode_enum(mode)
+        self.config.apply_updates({"permission_mode": enum_mode.value}, persist=False)
+        self._state.permission_context.mode = enum_mode
+        if self.agent is not None:
+            self.agent.state.permission_context.mode = enum_mode
+        return enum_mode.value
+
+    def reset_session(self) -> str:
+        self.session_id = f"session-{uuid.uuid4().hex[:8]}"
+        self._state = self._new_state(self.session_id)
+        self._pending_confirm_reply_id = None
+        self._pending_tool_calls.clear()
+        self._local_history.clear()
+        self.rebuild_agent()
+        return self.session_id
+
+    def request_interrupt(self) -> None:
+        self._cancel_requested = True
+
+    def get_tasks(self) -> list[dict[str, Any]]:
+        state = self.agent.state if self.agent is not None else self._state
+        return [t.model_dump(mode="json") for t in state.tasks_context.tasks]
+
+    def get_pending_confirmation(self) -> dict[str, Any] | None:
+        if not self._pending_confirm_reply_id or not self._pending_tool_calls:
+            return None
+        return {
+            "reply_id": self._pending_confirm_reply_id,
+            "tool_calls": [tc.model_dump(mode="json") for tc in self._pending_tool_calls.values()],
+        }
+
+    def save_session(self) -> None:
+        state = self.agent.state if self.agent is not None else self._state
+        payload = {
+            "session_id": self.session_id,
+            "mode": self.mode,
+            "provider": self.active_provider,
+            "model": self.active_model_name,
+            "state": state.model_dump(mode="json"),
+            "local_history": self._local_history[-50:],
+        }
+        try:
+            self.store.save_session(self.session_id, payload)
+        except Exception:
+            pass
+
+    def status_snapshot(self) -> dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "mode": self.mode,
+            "active_provider": self.active_provider,
+            "active_model": self.active_model_name,
+            "permission_mode": self._state.permission_context.mode.value,
+            "wake_word": self.config.wake_word,
+            "user_name": self.config.user_name,
+            "tts_backend": self.config.active_tts_backend(),
+            "stt_backend": self.config.active_stt_backend(),
+            "pending_confirm": self.get_pending_confirmation(),
+            "tasks": self.get_tasks(),
+            "counts": self.store.counts(),
+        }
+
+    async def stream_message(
+        self,
+        text: str,
+        *,
+        source: str = "text",
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        """Process a user message and yield normalized AgentEvent dictionaries."""
+        clean = (text or "").strip()
+        if not clean:
+            return
+
+        async with self._active_lock:
+            self._cancel_requested = False
+            self._pending_confirm_reply_id = None
+            self._pending_tool_calls.clear()
+
+            if self.agent is None:
+                async for evt in self._stream_local_fallback(clean, source=source):
+                    yield evt
+                return
+
+            # Refresh dynamic memory context in the system prompt before each turn
+            self.agent._system_prompt = self._build_system_prompt()
+            user_msg = UserMsg(
+                name=self.config.user_name,
+                content=[TextBlock(text=clean)],
+                metadata={"source": source},
+            )
+            async for evt in self._consume_agent_stream(user_msg):
+                yield evt
+
+    async def stream_confirmation(
+        self,
+        reply_id: str,
+        decisions: list[dict[str, Any]],
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        """Resume an AgentScope reply after the user approves or denies tool calls."""
+        if self.agent is None or not self._pending_confirm_reply_id:
+            return
+        if reply_id != self._pending_confirm_reply_id:
+            raise ValueError("Confirmation reply_id does not match the active pending request.")
+
+        confirm_results: list[ConfirmResult] = []
+        for decision in decisions:
+            tc_id = str(decision.get("tool_call_id", ""))
+            tc_block = self._pending_tool_calls.get(tc_id)
+            if tc_block is None:
+                continue
+            confirmed = bool(decision.get("confirmed", False))
+            rules = None
+            if confirmed and decision.get("allow_always") and tc_block.suggested_rules:
+                rules = tc_block.suggested_rules
+            confirm_results.append(
+                ConfirmResult(confirmed=confirmed, tool_call=tc_block, rules=rules),
+            )
+
+        if not confirm_results:
+            return
+
+        async with self._active_lock:
+            self._cancel_requested = False
+            self._pending_confirm_reply_id = None
+            self._pending_tool_calls.clear()
+            confirm_evt = UserConfirmResultEvent(
+                reply_id=reply_id,
+                confirm_results=confirm_results,
+            )
+            async for evt in self._consume_agent_stream(confirm_evt):
+                yield evt
+
+    async def _consume_agent_stream(
+        self,
+        inputs: UserMsg | UserConfirmResultEvent,
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        assert self.agent is not None
+        try:
+            async for evt in self.agent.reply_stream(inputs):
+                if self._cancel_requested:
+                    yield {"type": "INTERRUPTED", "reply_id": self.agent.state.reply_id}
+                    break
+                if isinstance(evt, RequireUserConfirmEvent):
+                    self._pending_confirm_reply_id = evt.reply_id
+                    self._pending_tool_calls = {tc.id: tc for tc in evt.tool_calls}
+                yield self._serialize_event(evt)
+        except asyncio.CancelledError:
+            yield {"type": "INTERRUPTED", "reply_id": self.agent.state.reply_id}
+            raise
+        except Exception as exc:
+            err_msg = f"{type(exc).__name__}: {exc}"
+            low = err_msg.lower()
+            if self.active_provider == "ollama" and (
+                "connect" in low or "refused" in low or "11434" in low
+            ):
+                err_msg += (
+                    " (Hint: Ollama requires a reachable Ollama server. "
+                    "A cloud-hosted Jarvis cannot reach http://127.0.0.1:11434 on your device — "
+                    "switch LLM Provider to Google Gemini, OpenAI, or Anthropic, or enter a public Ollama host.)"
+                )
+            elif self.active_provider == "gemini" and (
+                "api_key_invalid" in low or "api key not valid" in low
+            ):
+                err_msg += " (Hint: Verify your Gemini API key in Settings -> Google Gemini.)"
+            elif self.active_provider == "gemini" and "not_found" in low and "model" in low:
+                err_msg += " (Hint: Leave Model Override blank in Settings to use gemini-2.5-flash.)"
+            yield {
+                "type": "ERROR",
+                "message": err_msg,
+            }
+        finally:
+            self.save_session()
+
+    async def _stream_local_fallback(
+        self,
+        text: str,
+        *,
+        source: str,
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        reply_id = uuid.uuid4().hex
+        text_block_id = uuid.uuid4().hex
+        self._local_history.append({"role": "user", "text": text, "source": source})
+
+        yield ReplyStartEvent(
+            session_id=self.session_id,
+            reply_id=reply_id,
+            name="Jarvis",
+        ).model_dump(mode="json")
+
+        yield ModelCallStartEvent(
+            reply_id=reply_id,
+            model_name="local-command-router",
+        ).model_dump(mode="json")
+
+        result = await handle_local_command(text, self.services, user_name=self.config.user_name)
+
+        if result.tool_name:
+            tc_id = uuid.uuid4().hex[:12]
+            yield ToolCallStartEvent(
+                reply_id=reply_id,
+                tool_call_id=tc_id,
+                tool_call_name=result.tool_name,
+            ).model_dump(mode="json")
+            yield ToolCallEndEvent(
+                reply_id=reply_id,
+                tool_call_id=tc_id,
+            ).model_dump(mode="json")
+            yield ToolResultStartEvent(
+                reply_id=reply_id,
+                tool_call_id=tc_id,
+                tool_call_name=result.tool_name,
+            ).model_dump(mode="json")
+            output_str = json.dumps(result.tool_output, ensure_ascii=False, default=str)
+            yield ToolResultTextDeltaEvent(
+                reply_id=reply_id,
+                tool_call_id=tc_id,
+                delta=output_str,
+            ).model_dump(mode="json")
+            yield ToolResultEndEvent(
+                reply_id=reply_id,
+                tool_call_id=tc_id,
+                state=ToolResultState.SUCCESS,
+            ).model_dump(mode="json")
+
+        yield TextBlockStartEvent(reply_id=reply_id, block_id=text_block_id).model_dump(mode="json")
+        words = result.reply.split(" ")
+        chunk: list[str] = []
+        for idx, word in enumerate(words):
+            if self._cancel_requested:
+                yield {"type": "INTERRUPTED", "reply_id": reply_id}
+                return
+            chunk.append(word)
+            if len(chunk) >= 4 or idx == len(words) - 1:
+                suffix = " " if idx < len(words) - 1 else ""
+                yield TextBlockDeltaEvent(
+                    reply_id=reply_id,
+                    block_id=text_block_id,
+                    delta=" ".join(chunk) + suffix,
+                ).model_dump(mode="json")
+                chunk = []
+                await asyncio.sleep(0.015)
+
+        yield TextBlockEndEvent(reply_id=reply_id, block_id=text_block_id).model_dump(mode="json")
+        yield ModelCallEndEvent(reply_id=reply_id, input_tokens=0, output_tokens=len(words)).model_dump(mode="json")
+        yield ReplyEndEvent(session_id=self.session_id, reply_id=reply_id).model_dump(mode="json")
+
+        self._local_history.append({"role": "assistant", "text": result.reply, "source": "local"})
+        self.save_session()
+
+    @staticmethod
+    def _serialize_event(evt: AgentEvent) -> dict[str, Any]:
+        return evt.model_dump(mode="json")
