@@ -1,0 +1,259 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-label="J.A.R.V.I.S. — Voice-Enabled Personal AI Assistant HUD">
+  <defs>
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#03080e"/>
+      <stop offset="52%" stop-color="#050e17"/>
+      <stop offset="100%" stop-color="#03070c"/>
+    </linearGradient>
+    <radialGradient id="aurora-left" cx="22%" cy="50%" r="42%">
+      <stop offset="0%" stop-color="#38daf8" stop-opacity="0.28"/>
+      <stop offset="45%" stop-color="#0e4f68" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#040a11" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="aurora-right" cx="85%" cy="18%" r="40%">
+      <stop offset="0%" stop-color="#2de1a6" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#040a11" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="aurora-amber" cx="88%" cy="88%" r="32%">
+      <stop offset="0%" stop-color="#f2a93b" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#040a11" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="core-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#eefcff" stop-opacity="1"/>
+      <stop offset="28%" stop-color="#5ee7ff" stop-opacity="0.92"/>
+      <stop offset="62%" stop-color="#19a9cf" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#0b3a4f" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="border-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38daf8" stop-opacity="0.18"/>
+      <stop offset="30%" stop-color="#38daf8" stop-opacity="0.58"/>
+      <stop offset="65%" stop-color="#2de1a6" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#38daf8" stop-opacity="0.16"/>
+    </linearGradient>
+    <linearGradient id="title-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#eef8fc"/>
+      <stop offset="55%" stop-color="#a8f0ff"/>
+      <stop offset="100%" stop-color="#eef8fc"/>
+    </linearGradient>
+    <linearGradient id="scan-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#38daf8" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#38daf8" stop-opacity="0.075"/>
+      <stop offset="100%" stop-color="#38daf8" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="eq-grad" x1="0%" y1="100%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#1ca7c9"/>
+      <stop offset="65%" stop-color="#38daf8"/>
+      <stop offset="100%" stop-color="#2de1a6"/>
+    </linearGradient>
+    <pattern id="dot-grid" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="0.85" fill="#7ddaf0" fill-opacity="0.085"/>
+    </pattern>
+    <clipPath id="card-clip">
+      <rect x="2" y="2" width="1196" height="356" rx="20"/>
+    </clipPath>
+    <clipPath id="rule-clip">
+      <rect x="436" y="206" width="710" height="10"/>
+    </clipPath>
+    <filter id="glow-soft" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="5" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="glow-strong" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="11" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <style>
+      .ring-cw { transform-origin: 215px 180px; animation: spin-cw 28s linear infinite; }
+      .ring-ccw { transform-origin: 215px 180px; animation: spin-ccw 19s linear infinite; }
+      .ring-fast { transform-origin: 215px 180px; animation: spin-cw 11s linear infinite; }
+      .ring-slow { transform-origin: 215px 180px; animation: spin-ccw 44s linear infinite; }
+      .core-pulse { transform-origin: 215px 180px; animation: pulse 3.2s ease-in-out infinite; }
+      .halo-pulse { transform-origin: 215px 180px; animation: halo 4.2s ease-in-out infinite; }
+      .scanline { animation: scan 7s linear infinite; }
+      .led { animation: blink 2.2s ease-in-out infinite; }
+      .eq { transform-box: fill-box; transform-origin: bottom; animation: eq 1.4s ease-in-out infinite; }
+      .eq-1 { animation-delay: -0.10s; animation-duration: 1.05s; }
+      .eq-2 { animation-delay: -0.55s; animation-duration: 1.38s; }
+      .eq-3 { animation-delay: -0.92s; animation-duration: 0.94s; }
+      .eq-4 { animation-delay: -0.28s; animation-duration: 1.52s; }
+      .eq-5 { animation-delay: -0.74s; animation-duration: 1.12s; }
+      .eq-6 { animation-delay: -1.10s; animation-duration: 1.30s; }
+      .eq-7 { animation-delay: -0.40s; animation-duration: 1.00s; }
+      .eq-8 { animation-delay: -0.86s; animation-duration: 1.46s; }
+      .eq-9 { animation-delay: -0.16s; animation-duration: 1.20s; }
+      .eq-10 { animation-delay: -0.66s; animation-duration: 1.36s; }
+      .eq-11 { animation-delay: -1.04s; animation-duration: 0.96s; }
+      .eq-12 { animation-delay: -0.48s; animation-duration: 1.28s; }
+      .eq-13 { animation-delay: -0.82s; animation-duration: 1.16s; }
+      .eq-14 { animation-delay: -0.24s; animation-duration: 1.42s; }
+      .sweep-line { animation: sweep-x 4.6s ease-in-out infinite; }
+      .font-disp { font-family: 'SF Pro Display', 'Segoe UI', system-ui, -apple-system, sans-serif; }
+      .font-mono { font-family: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace; }
+
+      @keyframes spin-cw { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+      @keyframes spin-ccw { from { transform: rotate(360deg); } to { transform: rotate(0deg); } }
+      @keyframes pulse {
+        0%, 100% { transform: scale(1); opacity: 0.96; }
+        50% { transform: scale(1.09); opacity: 1; }
+      }
+      @keyframes halo {
+        0%, 100% { transform: scale(0.95); opacity: 0.28; }
+        50% { transform: scale(1.08); opacity: 0.52; }
+      }
+      @keyframes scan {
+        0% { transform: translateY(-90px); }
+        100% { transform: translateY(390px); }
+      }
+      @keyframes blink {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.32; }
+      }
+      @keyframes eq {
+        0%, 100% { transform: scaleY(0.18); opacity: 0.68; }
+        50% { transform: scaleY(1); opacity: 1; }
+      }
+      @keyframes sweep-x {
+        0% { transform: translateX(-160px); opacity: 0; }
+        18% { opacity: 1; }
+        82% { opacity: 1; }
+        100% { transform: translateX(710px); opacity: 0; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .ring-cw, .ring-ccw, .ring-fast, .ring-slow, .core-pulse, .halo-pulse, .scanline, .led, .eq, .sweep-line { animation: none; }
+      }
+    </style>
+  </defs>
+
+  <g clip-path="url(#card-clip)">
+    <!-- Backdrop -->
+    <rect x="0" y="0" width="1200" height="360" fill="url(#bg-grad)"/>
+    <rect x="0" y="0" width="1200" height="360" fill="url(#dot-grid)"/>
+    <rect x="0" y="0" width="1200" height="360" fill="url(#aurora-left)"/>
+    <rect x="0" y="0" width="1200" height="360" fill="url(#aurora-right)"/>
+    <rect x="0" y="0" width="1200" height="360" fill="url(#aurora-amber)"/>
+
+    <!-- Subtle horizontal scanline -->
+    <rect class="scanline" x="0" y="0" width="1200" height="72" fill="url(#scan-grad)"/>
+
+    <!-- Corner HUD reticles -->
+    <g stroke="#38daf8" stroke-opacity="0.45" stroke-width="1.5" fill="none">
+      <path d="M 24 44 L 24 24 L 44 24"/>
+      <path d="M 1156 24 L 1176 24 L 1176 44"/>
+      <path d="M 24 316 L 24 336 L 44 336"/>
+      <path d="M 1156 336 L 1176 336 L 1176 316"/>
+    </g>
+
+    <!-- Holographic Orb / Arc Reactor -->
+    <g>
+      <circle class="halo-pulse" cx="215" cy="180" r="118" fill="none" stroke="#38daf8" stroke-width="1" stroke-opacity="0.35"/>
+
+      <!-- Outer calibration ring -->
+      <g class="ring-slow">
+        <circle cx="215" cy="180" r="126" fill="none" stroke="#38daf8" stroke-width="1" stroke-opacity="0.18" stroke-dasharray="3 9"/>
+        <circle cx="215" cy="180" r="116" fill="none" stroke="#38daf8" stroke-width="1.4" stroke-opacity="0.32" stroke-dasharray="48 24 14 24"/>
+        <path d="M 215 54 L 215 64 M 215 296 L 215 306 M 89 180 L 99 180 M 331 180 L 341 180" stroke="#38daf8" stroke-opacity="0.65" stroke-width="1.6"/>
+        <path d="M 126 91 L 133 98 M 297 262 L 304 269 M 304 91 L 297 98 M 133 262 L 126 269" stroke="#38daf8" stroke-opacity="0.4" stroke-width="1.2"/>
+      </g>
+
+      <!-- Amber telemetry arc -->
+      <g class="ring-ccw">
+        <circle cx="215" cy="180" r="99" fill="none" stroke="#f2a93b" stroke-width="1.8" stroke-opacity="0.48" stroke-dasharray="38 118 16 140"/>
+        <circle cx="215" cy="180" r="92" fill="none" stroke="#7ce9ff" stroke-width="1" stroke-opacity="0.28" stroke-dasharray="2 7"/>
+      </g>
+
+      <!-- Segmented cyan reactor ring -->
+      <g class="ring-cw" filter="url(#glow-soft)">
+        <circle cx="215" cy="180" r="78" fill="none" stroke="#38daf8" stroke-width="3.2" stroke-opacity="0.72" stroke-dasharray="42 20 18 22 52 24"/>
+      </g>
+
+      <!-- Inner fast phase ring -->
+      <g class="ring-fast">
+        <circle cx="215" cy="180" r="59" fill="none" stroke="#2de1a6" stroke-width="1.8" stroke-opacity="0.62" stroke-dasharray="22 26 8 18"/>
+        <circle cx="215" cy="119" r="2.6" fill="#bdf4ff"/>
+        <circle cx="215" cy="241" r="2.2" fill="#2de1a6"/>
+      </g>
+
+      <!-- Core energy -->
+      <circle cx="215" cy="180" r="46" fill="none" stroke="#38daf8" stroke-width="1.1" stroke-opacity="0.5"/>
+      <circle class="core-pulse" cx="215" cy="180" r="44" fill="url(#core-glow)" filter="url(#glow-strong)"/>
+      <circle class="core-pulse" cx="215" cy="180" r="14" fill="#eefcff"/>
+      <circle cx="215" cy="180" r="6" fill="#ffffff"/>
+    </g>
+
+    <!-- Connector line between orb and title block -->
+    <g>
+      <line x1="364" y1="180" x2="404" y2="180" stroke="#38daf8" stroke-opacity="0.32" stroke-width="1"/>
+      <circle cx="364" cy="180" r="3" fill="#38daf8" fill-opacity="0.75"/>
+      <line x1="404" y1="62" x2="404" y2="298" stroke="#38daf8" stroke-opacity="0.16" stroke-width="1"/>
+    </g>
+
+    <!-- Right HUD Content -->
+    <g>
+      <!-- Status whisper row -->
+      <rect x="434" y="64" width="222" height="24" rx="12" fill="#091a28" fill-opacity="0.82" stroke="#38daf8" stroke-opacity="0.28" stroke-width="1"/>
+      <circle class="led" cx="449" cy="76" r="3.6" fill="#2de1a6" filter="url(#glow-soft)"/>
+      <text x="462" y="80" class="font-mono" font-size="10.5" font-weight="600" letter-spacing="1.7" fill="#9deee0">ONLINE · RELEASE v1.2.0</text>
+
+      <!-- Right micro-telemetry -->
+      <text x="1146" y="80" text-anchor="end" class="font-mono" font-size="10" letter-spacing="1.5" fill="#6f9bb0">CLOUD RUN · WS LIVE</text>
+
+      <!-- Main Title -->
+      <text x="432" y="154" class="font-disp" font-size="72" font-weight="700" letter-spacing="14" fill="url(#title-grad)" filter="url(#glow-soft)">J.A.R.V.I.S.</text>
+
+      <!-- Subtitle -->
+      <text x="436" y="189" class="font-mono" font-size="13.5" font-weight="500" letter-spacing="1.9" fill="#9ed8e8">VOICE-ENABLED PERSONAL AI ASSISTANT · HOLOGRAPHIC HUD</text>
+
+      <!-- Animated accent rule -->
+      <rect x="436" y="210" width="710" height="1.2" fill="#38daf8" fill-opacity="0.16"/>
+      <g clip-path="url(#rule-clip)">
+        <rect class="sweep-line" x="436" y="209.4" width="160" height="2.4" rx="1.2" fill="#38daf8" fill-opacity="0.85" filter="url(#glow-soft)"/>
+      </g>
+
+      <!-- Feature pills -->
+      <g class="font-mono" font-size="10.5" font-weight="500" letter-spacing="0.9">
+        <rect x="436" y="232" width="136" height="28" rx="14" fill="#091a28" fill-opacity="0.85" stroke="#38daf8" stroke-opacity="0.32"/>
+        <text x="504" y="250" text-anchor="middle" fill="#c2f1fc">AGENTSCOPE 2.0</text>
+
+        <rect x="584" y="232" width="160" height="28" rx="14" fill="#091a28" fill-opacity="0.85" stroke="#38daf8" stroke-opacity="0.32"/>
+        <text x="664" y="250" text-anchor="middle" fill="#c2f1fc">GEMINI 3.5 · CHARON</text>
+
+        <rect x="756" y="232" width="162" height="28" rx="14" fill="#091a28" fill-opacity="0.85" stroke="#2de1a6" stroke-opacity="0.32"/>
+        <text x="837" y="250" text-anchor="middle" fill="#b7f7e3">YOUTUBE &amp; SPOTIFY</text>
+
+        <rect x="930" y="232" width="138" height="28" rx="14" fill="#091a28" fill-opacity="0.85" stroke="#f2a93b" stroke-opacity="0.30"/>
+        <text x="999" y="250" text-anchor="middle" fill="#ffe0ad">FIRESTORE SYNC</text>
+      </g>
+
+      <!-- Bottom audio waveform + meta -->
+      <text x="436" y="294" class="font-mono" font-size="10" letter-spacing="1.6" fill="#6f9bb0">VOICE STREAM · ACTIVE</text>
+
+      <g transform="translate(612, 273)" fill="url(#eq-grad)">
+        <rect class="eq eq-1" x="0" y="0" width="4" height="24" rx="2"/>
+        <rect class="eq eq-2" x="8" y="0" width="4" height="24" rx="2"/>
+        <rect class="eq eq-3" x="16" y="0" width="4" height="24" rx="2"/>
+        <rect class="eq eq-4" x="24" y="0" width="4" height="24" rx="2"/>
+        <rect class="eq eq-5" x="32" y="0" width="4" height="24" rx="2"/>
+        <rect class="eq eq-6" x="40" y="0" width="4" height="24" rx="2"/>
+        <rect class="eq eq-7" x="48" y="0" width="4" height="24" rx="2"/>
+        <rect class="eq eq-8" x="56" y="0" width="4" height="24" rx="2"/>
+        <rect class="eq eq-9" x="64" y="0" width="4" height="24" rx="2"/>
+        <rect class="eq eq-10" x="72" y="0" width="4" height="24" rx="2"/>
+        <rect class="eq eq-11" x="80" y="0" width="4" height="24" rx="2"/>
+        <rect class="eq eq-12" x="88" y="0" width="4" height="24" rx="2"/>
+        <rect class="eq eq-13" x="96" y="0" width="4" height="24" rx="2"/>
+        <rect class="eq eq-14" x="104" y="0" width="4" height="24" rx="2"/>
+      </g>
+
+      <text x="1146" y="294" text-anchor="end" class="font-mono" font-size="10" letter-spacing="1.4" fill="#88bdd0">jarvis-hud.cloud.run</text>
+    </g>
+  </g>
+
+  <!-- Outer glass border -->
+  <rect x="2" y="2" width="1196" height="356" rx="20" fill="none" stroke="url(#border-grad)" stroke-width="1.5"/>
+</svg>
