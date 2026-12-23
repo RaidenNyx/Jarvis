@@ -1,0 +1,135 @@
+rules_version = '2';
+
+// Assumed Data Model:
+//   Collection memories (ID: auto) -> fields:
+//     ownerId: string (required, immutable, == request.auth.uid, 1..128 chars)
+//     fact: string (required, 1..2000 chars)
+//     category: string (required, 1..40 chars)
+//     createdAt: string (required, immutable, 1..64 chars)
+//   Collection notes (ID: auto) -> fields:
+//     ownerId: string (required, immutable, == request.auth.uid, 1..128 chars)
+//     title: string (required, 1..120 chars)
+//     content: string (required, 1..5000 chars)
+//     createdAt: string (required, immutable, 1..64 chars)
+//     updatedAt: string (required, 1..64 chars)
+//   Collection reminders (ID: auto) -> fields:
+//     ownerId: string (required, immutable, == request.auth.uid, 1..128 chars)
+//     text: string (required, 1..500 chars)
+//     dueAt: string (required, 0..64 chars; empty string when unset)
+//     completed: bool (required)
+//     notified: bool (required)
+//     createdAt: string (required, immutable, 1..64 chars)
+//
+// Access Matrix:
+//   Collection memories  -> get/list: owner only (resource.data.ownerId == request.auth.uid);
+//                           create: signed-in owner with valid schema;
+//                           update: owner only with valid schema & immutable ownerId/createdAt;
+//                           delete: owner only.
+//   Collection notes     -> get/list: owner only;
+//                           create: signed-in owner with valid schema;
+//                           update: owner only with valid schema & immutable ownerId/createdAt;
+//                           delete: owner only.
+//   Collection reminders -> get/list: owner only;
+//                           create: signed-in owner with valid schema (completed == false, notified == false);
+//                           update: owner only with valid schema & immutable ownerId/createdAt;
+//                           delete: owner only.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    function isNewDocOwner() {
+      return isAuthenticated() && request.resource.data.ownerId == request.auth.uid;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() >= 1 && val.size() <= maxLen;
+    }
+
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidMemory(data) {
+      return hasRequiredFields(['ownerId', 'fact', 'category', 'createdAt'])
+        && hasOnlyAllowedFields(['ownerId', 'fact', 'category', 'createdAt'])
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.fact, 2000)
+        && isNonEmptyString(data.category, 40)
+        && isNonEmptyString(data.createdAt, 64);
+    }
+
+    function isValidNote(data) {
+      return hasRequiredFields(['ownerId', 'title', 'content', 'createdAt', 'updatedAt'])
+        && hasOnlyAllowedFields(['ownerId', 'title', 'content', 'createdAt', 'updatedAt'])
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.title, 120)
+        && isNonEmptyString(data.content, 5000)
+        && isNonEmptyString(data.createdAt, 64)
+        && isNonEmptyString(data.updatedAt, 64);
+    }
+
+    function isValidReminder(data) {
+      return hasRequiredFields(['ownerId', 'text', 'dueAt', 'completed', 'notified', 'createdAt'])
+        && hasOnlyAllowedFields(['ownerId', 'text', 'dueAt', 'completed', 'notified', 'createdAt'])
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.text, 500)
+        && isBoundedString(data.dueAt, 64)
+        && data.completed is bool
+        && data.notified is bool
+        && isNonEmptyString(data.createdAt, 64);
+    }
+
+    match /memories/{memoryId} {
+      allow get, list: if isDocOwner();
+      allow create: if isNewDocOwner() && isValidMemory(request.resource.data);
+      allow update: if isDocOwner()
+        && isValidMemory(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+      allow delete: if isDocOwner();
+    }
+
+    match /notes/{noteId} {
+      allow get, list: if isDocOwner();
+      allow create: if isNewDocOwner() && isValidNote(request.resource.data);
+      allow update: if isDocOwner()
+        && isValidNote(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+      allow delete: if isDocOwner();
+    }
+
+    match /reminders/{reminderId} {
+      allow get, list: if isDocOwner();
+      allow create: if isNewDocOwner()
+        && isValidReminder(request.resource.data)
+        && request.resource.data.completed == false
+        && request.resource.data.notified == false;
+      allow update: if isDocOwner()
+        && isValidReminder(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt']);
+      allow delete: if isDocOwner();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

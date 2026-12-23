@@ -1,0 +1,510 @@
+"""Offline Local Command Mode router when no LLM API key is configured.
+
+Allows users to test voice commands, wake words, HUD reactivity, timers,
+reminders, notes, persistent memory, math, weather, search, and live system
+telemetry immediately out of the box without configuring an external LLM.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from .tools import AssistantServices
+
+
+@dataclass
+class LocalCommandResult:
+    """Structured output from handling a command locally without an LLM."""
+
+    reply: str
+    tool_name: str | None = None
+    tool_args: dict[str, Any] = field(default_factory=dict)
+    tool_output: Any = None
+
+
+def _parse_duration_seconds(text: str) -> tuple[int, str] | None:
+    pattern = re.compile(
+        r"(\d+)\s*(hour|hours|hr|hrs|h|minute|minutes|min|mins|m|second|seconds|sec|secs|s)\b",
+        re.I,
+    )
+    matches = list(pattern.finditer(text))
+    if not matches:
+        return None
+    total = 0
+    for m in matches:
+        val = int(m.group(1))
+        unit = m.group(2).lower()
+        if unit.startswith("h"):
+            total += val * 3600
+        elif unit.startswith("m"):
+            total += val * 60
+        else:
+            total += val
+    label = "Timer"
+    for_match = re.search(r"\b(?:for|called|named|labeled)\s+([a-zA-Z0-9\s_-]{2,40})$", text, re.I)
+    if for_match:
+        candidate = for_match.group(1).strip()
+        if not pattern.fullmatch(candidate):
+            label = candidate.title()
+    return (total, label) if total > 0 else None
+
+
+async def handle_local_command(
+    text: str,
+    services: AssistantServices,
+    user_name: str = "Sir",
+) -> LocalCommandResult:
+    """Route a voice or text utterance to local Jarvis tools without an LLM."""
+    raw = (text or "").strip()
+    low = raw.lower().rstrip("?.!")
+
+    # Greetings / identity
+    if re.fullmatch(r"(hi|hello|hey|good morning|good afternoon|good evening|yo|status report|wake up)(?:\s+jarvis)?", low):
+        stats = services.get_system_stats()
+        return LocalCommandResult(
+            reply=(
+                f"At your service, {user_name}. All core subsystems are online. "
+                f"CPU is at {stats['cpu_percent']}%, memory at {stats['memory_percent']}%, "
+                f"and I'm currently running in Local Command Mode. "
+                "Ask for time, weather, diagnostics, timers, reminders, notes, math, or add an API key in Settings for full AI reasoning."
+            ),
+            tool_name="get_system_stats",
+            tool_output=stats,
+        )
+
+    if any(p in low for p in ("help", "what can you do", "commands", "capabilities")):
+        return LocalCommandResult(
+            reply=(
+                "I'm currently in Local Command Mode. You can ask me: "
+                "'what time is it', 'system diagnostics', 'weather in Tokyo', "
+                "'calculate sqrt(144) + 18 * 2', 'set a 5 minute timer', "
+                "'remind me to review PRs in 20 minutes', 'list reminders', "
+                "'remember I prefer dark roast coffee', 'what do you remember', "
+                "'note buy USB-C cable', or 'search AgentScope 2.0'. "
+                "Open Settings to connect OpenAI, Anthropic, Gemini, DashScope, DeepSeek, or Ollama for full autonomous tool use."
+            ),
+        )
+
+    # Time / Date
+    if any(p in low for p in ("what time", "current time", "time is it", "what date", "today's date", "what day", "date today")):
+        dt = services.get_datetime()
+        return LocalCommandResult(
+            reply=f"It is {dt['time']} on {dt['date']}, {dt['timezone']}, {user_name}.",
+            tool_name="get_datetime",
+            tool_output=dt,
+        )
+
+    # System diagnostics
+    if any(p in low for p in ("system", "diagnostic", "cpu", "ram", "memory usage", "disk", "uptime", "vitals", "battery")):
+        if "remember" not in low and "what do you remember" not in low:
+            stats = services.get_system_stats()
+            batt_txt = (
+                f" Battery is at {stats['battery']['percent']}% ({'charging' if stats['battery']['plugged'] else 'discharging'})."
+                if stats.get("battery")
+                else ""
+            )
+            return LocalCommandResult(
+                reply=(
+                    f"System diagnostics for {stats['hostname']}: "
+                    f"CPU {stats['cpu_percent']}% across {stats['cpu_cores']} cores, "
+                    f"memory {stats['memory_used_gb']} of {stats['memory_total_gb']} GB ({stats['memory_percent']}%), "
+                    f"disk {stats['disk_percent']}% used, uptime {stats['uptime_human']}.{batt_txt}"
+                ),
+                tool_name="get_system_stats",
+                tool_output=stats,
+            )
+
+    # Timers
+    if "timer" in low:
+        if any(w in low for w in ("list", "show", "active", "status", "check")):
+            active = services.list_timers()
+            if not active:
+                return LocalCommandResult(
+                    reply="You have no active timers running.",
+                    tool_name="list_timers",
+                    tool_output=active,
+                )
+            desc = ", ".join(f"{t['label']} ({int(t['remaining_seconds'])}s left)" for t in active)
+            return LocalCommandResult(
+                reply=f"Active timers: {desc}.",
+                tool_name="list_timers",
+                tool_output=active,
+            )
+        parsed = _parse_duration_seconds(raw)
+        if parsed:
+            seconds, label = parsed
+            timer = services.start_timer(seconds, label=label)
+            return LocalCommandResult(
+                reply=f"Timer '{timer['label']}' set for {seconds} seconds, {user_name}. I will alert you when it completes.",
+                tool_name="start_timer",
+                tool_args={"seconds": seconds, "label": label},
+                tool_output=timer,
+            )
+
+    # Reminders
+    rem_match = re.match(r"^(?:remind me to|add (?:a )?reminder(?: to)?|set (?:a )?reminder(?: to)?)\s+(.+)$", raw, re.I)
+    if rem_match:
+        body = rem_match.group(1).strip().rstrip(".")
+        due_expr = ""
+        in_match = re.search(r"\b(in\s+\d+\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?))\s*$", body, re.I)
+        at_match = re.search(r"\bat\s+(\d{1,2}:\d{2}(?:\s*(?:am|pm))?)\s*$", body, re.I)
+        if in_match:
+            due_expr = in_match.group(1)
+            body = body[: in_match.start()].strip()
+        elif at_match:
+            due_expr = at_match.group(1)
+            body = body[: at_match.start()].strip()
+        item = services.add_reminder(text=body, due=due_expr)
+        when = f" due {due_expr}" if due_expr else ""
+        return LocalCommandResult(
+            reply=f"Reminder saved{when}: {item['text']}.",
+            tool_name="add_reminder",
+            tool_args={"text": body, "due": due_expr},
+            tool_output=item,
+        )
+
+    if any(p in low for p in ("list reminders", "show reminders", "my reminders", "pending reminders")):
+        items = services.list_reminders()
+        if not items:
+            return LocalCommandResult(
+                reply="You have no pending reminders.",
+                tool_name="list_reminders",
+                tool_output=items,
+            )
+        summary = "; ".join(f"{r['text']}" + (f" (due {r['due_at']})" if r["due_at"] else "") for r in items[:5])
+        return LocalCommandResult(
+            reply=f"You have {len(items)} pending reminder(s): {summary}.",
+            tool_name="list_reminders",
+            tool_output=items,
+        )
+
+    # Memory
+    mem_match = re.match(r"^(?:remember(?: that)?|memorize)\s+(.+)$", raw, re.I)
+    if mem_match:
+        fact = mem_match.group(1).strip().rstrip(".")
+        item = services.remember_fact(fact=fact, category="preference" if "prefer" in fact.lower() else "fact")
+        return LocalCommandResult(
+            reply=f"Committed to memory: {item['fact']}.",
+            tool_name="remember_fact",
+            tool_args={"fact": fact},
+            tool_output=item,
+        )
+
+    if any(p in low for p in ("what do you remember", "list memories", "show memories", "my memories", "recall")):
+        items = services.recall_memories()
+        if not items:
+            return LocalCommandResult(
+                reply="My long-term memory bank is currently empty.",
+                tool_name="recall_memories",
+                tool_output=items,
+            )
+        summary = "; ".join(m["fact"] for m in items[:5])
+        return LocalCommandResult(
+            reply=f"I have {len(items)} stored memory item(s): {summary}.",
+            tool_name="recall_memories",
+            tool_output=items,
+        )
+
+    # Notes
+    note_match = re.match(
+        r"^(?:save|create|write|take|add)\s+(?:a\s+)?note(?:\s+(?:with(?:\s+the)?\s+content|saying|that|reading))?\s*:?\s+(.+)$|^note\s*:?\s+(.+)$",
+        raw,
+        re.I,
+    )
+    if note_match:
+        content = (note_match.group(1) or note_match.group(2) or "").strip()
+        if content:
+            item = services.add_note(content=content, title=content[:36])
+            return LocalCommandResult(
+                reply=f"Note saved: {item['content']}.",
+                tool_name="add_note",
+                tool_args={"content": content},
+                tool_output=item,
+            )
+
+    if any(p in low for p in ("list notes", "show notes", "my notes")):
+        items = services.list_notes()
+        if not items:
+            return LocalCommandResult(
+                reply="You have no saved notes yet.",
+                tool_name="list_notes",
+                tool_output=items,
+            )
+        summary = "; ".join(n["content"] for n in items[:5])
+        return LocalCommandResult(
+            reply=f"You have {len(items)} note(s): {summary}.",
+            tool_name="list_notes",
+            tool_output=items,
+        )
+
+    # Calculator
+    calc_match = re.match(r"^(?:calculate|compute|eval|what is|what's)\s+([0-9+\-*/().,^\s×÷a-z]+)$", raw, re.I)
+    if calc_match and any(ch.isdigit() for ch in calc_match.group(1)):
+        expr = calc_match.group(1).strip().rstrip("?.!")
+        try:
+            res = services.calculate(expr)
+            return LocalCommandResult(
+                reply=f"{expr} equals {res['result']}.",
+                tool_name="calculate",
+                tool_args={"expression": expr},
+                tool_output=res,
+            )
+        except Exception:
+            pass
+
+    # Weather
+    wx_match = re.search(r"\bweather\s+(?:in|for|at)\s+([a-zA-Z\s,.-]{2,40})", raw, re.I)
+    if wx_match:
+        city = wx_match.group(1).strip().rstrip("?.!")
+        try:
+            wx = await services.get_weather(city)
+            if "error" in wx:
+                return LocalCommandResult(reply=wx["error"], tool_name="get_weather", tool_args={"city": city}, tool_output=wx)
+            return LocalCommandResult(
+                reply=(
+                    f"Weather in {wx['location']}: {wx['condition']}, "
+                    f"{wx['temperature_c']}°C (feels like {wx['feels_like_c']}°C), "
+                    f"humidity {wx['humidity_percent']}%, wind {wx['wind_kmh']} km/h."
+                ),
+                tool_name="get_weather",
+                tool_args={"city": city},
+                tool_output=wx,
+            )
+        except Exception as exc:
+            return LocalCommandResult(
+                reply=f"I couldn't reach the weather service right now ({exc}).",
+                tool_name="get_weather",
+                tool_args={"city": city},
+                tool_output={"error": str(exc)},
+            )
+
+    # Breaking news / live headlines (zero API key via Google News RSS)
+    if re.search(r"\b(breaking news|latest news|top headlines|headlines|news today|world news|tech news|sports news|business news|india news|science news|health news|entertainment news|news about|news on|the news|any news)\b", low) or low == "news":
+        topic = ""
+        about_match = re.search(r"\bnews\s+(?:about|on|for)\s+([a-zA-Z0-9\s,.-]{2,40})", raw, re.I)
+        if about_match:
+            topic = about_match.group(1).strip().rstrip("?.!")
+        else:
+            for key in ("world", "tech", "technology", "business", "sports", "science", "health", "entertainment", "india"):
+                if re.search(rf"\b{key}\s+news\b", low):
+                    topic = key
+                    break
+        try:
+            news = await services.get_news(topic=topic, limit=5)
+            headlines = news.get("headlines") or []
+            if not headlines:
+                return LocalCommandResult(
+                    reply=f"I couldn't find live headlines for {news.get('topic', 'right now')}.",
+                    tool_name="get_news",
+                    tool_args={"topic": topic},
+                    tool_output=news,
+                )
+            lines = [
+                f"{idx}. {h['title']}" + (f" ({h['source']})" if h.get("source") else "")
+                for idx, h in enumerate(headlines, start=1)
+            ]
+            return LocalCommandResult(
+                reply=f"Here are the latest {news['topic']}, {user_name}:\n" + "\n".join(lines),
+                tool_name="get_news",
+                tool_args={"topic": topic},
+                tool_output=news,
+            )
+        except Exception as exc:
+            return LocalCommandResult(
+                reply=f"I couldn't reach the news feed right now ({exc}).",
+                tool_name="get_news",
+                tool_args={"topic": topic},
+                tool_output={"error": str(exc)},
+            )
+
+    # Open websites or apps ("open youtube", "open youtube and search lo-fi", "launch spotify", "open calculator")
+    open_match = re.match(r"^(?:open|launch|go to|start)\s+(.+)$", raw, re.I)
+    if open_match:
+        body = open_match.group(1).strip().rstrip("?.!")
+        # Avoid intercepting "start a timer ..." or "start a reminder ..."
+        if not re.search(r"\b(timer|reminder|note|session)\b", body, re.I):
+            search_q = ""
+            and_search = re.match(r"^(.+?)\s+(?:and\s+)?(?:search(?:\s+for)?|find)\s+(.+)$", body, re.I)
+            if and_search:
+                body = and_search.group(1).strip()
+                search_q = and_search.group(2).strip()
+            body_clean = re.sub(
+                r"\s+(?:in\s+(?:the\s+)?browser|on\s+(?:the\s+)?browser|website|site)$",
+                "",
+                body,
+                flags=re.I,
+            ).strip()
+            from .tools import SITE_SHORTCUTS, lookup_app_entry
+
+            is_explicit_app = bool(re.search(r"\b(?:app|application|on\s+(?:my\s+)?(?:pc|computer|laptop|phone|mobile))\b", body, re.I))
+            is_domain = bool(re.search(r"^(?:https?://)?[a-z0-9-]+(?:\.[a-z0-9-]+)+\b", body_clean, re.I))
+            app_hit = lookup_app_entry(body)
+            site_key = body_clean.lower()
+
+            if is_explicit_app or (app_hit and not is_domain and not search_q and site_key not in ("google", "gmail", "reddit", "github", "wikipedia", "wiki", "amazon", "flipkart")):
+                if app_hit and site_key in SITE_SHORTCUTS and re.search(r"\b(?:website|site|browser)\b", body, re.I):
+                    try:
+                        res = services.open_website(body_clean, search=search_q)
+                        return LocalCommandResult(
+                            reply=f"Opening {res['label']} in your browser, {user_name}.",
+                            tool_name="open_website",
+                            tool_args={"target": body_clean, "search": search_q},
+                            tool_output=res,
+                        )
+                    except ValueError:
+                        pass
+                res = services.open_app(body)
+                return LocalCommandResult(
+                    reply=res["note"],
+                    tool_name="open_app",
+                    tool_args={"app_name": body},
+                    tool_output=res,
+                )
+
+            if site_key in SITE_SHORTCUTS or is_domain:
+                try:
+                    res = services.open_website(body_clean, search=search_q)
+                    extra = f" for '{search_q}'" if search_q else ""
+                    return LocalCommandResult(
+                        reply=f"Opening {res['label']}{extra}, {user_name}.",
+                        tool_name="open_website",
+                        tool_args={"target": body_clean, "search": search_q},
+                        tool_output=res,
+                    )
+                except ValueError as exc:
+                    return LocalCommandResult(reply=str(exc))
+
+    # Music playback & controls (inbuilt YouTube / Spotify player)
+    ctrl_match = re.fullmatch(
+        r"(pause|resume|unpause|continue|stop|skip|next|previous|prev|mute|unmute)(?:\s+(?:the\s+)?(?:music|song|track|audio|playback|player))?",
+        low,
+    )
+    if ctrl_match:
+        cmd = ctrl_match.group(1).lower()
+        res = services.control_music(cmd)
+        return LocalCommandResult(
+            reply=f"Music player: {res['command'].replace('_', ' ')}, {user_name}.",
+            tool_name="control_music",
+            tool_args={"command": res["command"]},
+            tool_output=res,
+        )
+
+    play_match = re.match(r"^(play|put on|shuffle)\s+(.+)$", raw, re.I)
+    if play_match:
+        verb = play_match.group(1).lower()
+        req = play_match.group(2).strip().rstrip("?.!")
+        src = "auto"
+        src_match = re.search(r"\s+(?:on|from|via)\s+(youtube|spotify)\s*$", req, re.I)
+        if src_match:
+            src = src_match.group(1).lower()
+            req = req[: src_match.start()].strip()
+        shuffle = verb == "shuffle" or bool(re.search(r"\bshuffle(?:d)?\b", raw, re.I))
+        if req and req.lower() not in ("a game", "music"):
+            try:
+                res = await services.play_music(req, source=src, shuffle=shuffle)
+                if res.get("source") == "spotify":
+                    coll = res.get("collection")
+                    action_word = "Shuffling" if shuffle else "Playing"
+                    if coll == "liked_songs":
+                        reply_txt = f"{action_word} your Liked Songs from Spotify, {user_name}."
+                    elif coll == "playlist" and res.get("playlist_name"):
+                        reply_txt = f"{action_word} your {res['playlist_name']} playlist from Spotify, {user_name}."
+                    else:
+                        reply_txt = f"Looking up {req} on Spotify, {user_name}."
+                    return LocalCommandResult(
+                        reply=reply_txt,
+                        tool_name="play_music",
+                        tool_args={"query": req, "source": "spotify", "shuffle": shuffle},
+                        tool_output=res,
+                    )
+                tracks = res.get("tracks") or []
+                if tracks:
+                    return LocalCommandResult(
+                        reply=f"Playing {tracks[0]['title']} on YouTube, {user_name}.",
+                        tool_name="play_music",
+                        tool_args={"query": req, "source": "youtube"},
+                        tool_output=res,
+                    )
+                return LocalCommandResult(
+                    reply=f"I couldn't find a playable track for '{req}' on YouTube.",
+                    tool_name="play_music",
+                    tool_args={"query": req, "source": src},
+                    tool_output=res,
+                )
+            except Exception as exc:
+                return LocalCommandResult(
+                    reply=f"Music search is currently unavailable ({exc}).",
+                    tool_name="play_music",
+                    tool_args={"query": req, "source": src},
+                    tool_output={"error": str(exc)},
+                )
+
+    # Image search (zero API key via Wikipedia / Wikimedia Commons)
+    img_match = re.match(
+        r"^(?:show(?:\s+me)?(?:\s+(?:an?|some))?\s+(?:images?|pictures?|pics?|photos?|artwork|cover)(?:\s+of)?\s+|(?:images?|pictures?|pics?|photos?)\s+of\s+|find\s+(?:an?|some)\s+(?:images?|pictures?|pics?|photos?)\s+of\s+)(.+)$",
+        raw,
+        re.I,
+    )
+    if img_match:
+        query = img_match.group(1).strip().rstrip("?.!")
+        try:
+            res = await services.search_images(query, limit=4)
+            imgs = res.get("images") or []
+            if not imgs:
+                return LocalCommandResult(
+                    reply=f"I couldn't find images for '{query}'.",
+                    tool_name="search_images",
+                    tool_args={"query": query},
+                    tool_output=res,
+                )
+            return LocalCommandResult(
+                reply=f"Here are {len(imgs)} image(s) for {query}, {user_name}.",
+                tool_name="search_images",
+                tool_args={"query": query},
+                tool_output=res,
+            )
+        except Exception as exc:
+            return LocalCommandResult(
+                reply=f"Image search is currently unavailable ({exc}).",
+                tool_name="search_images",
+                tool_args={"query": query},
+                tool_output={"error": str(exc)},
+            )
+
+    # Web search
+    search_match = re.match(r"^(?:search(?: for)?|look up|google)\s+(.+)$", raw, re.I)
+    if search_match:
+        query = search_match.group(1).strip().rstrip("?.!")
+        try:
+            res = await services.web_search(query)
+            if not res["results"]:
+                return LocalCommandResult(
+                    reply=f"No instant results found for '{query}'. Add an LLM API key in Settings for deeper research.",
+                    tool_name="web_search",
+                    tool_args={"query": query},
+                    tool_output=res,
+                )
+            top = res["results"][0]
+            return LocalCommandResult(
+                reply=f"Top result for '{query}': {top['snippet']}",
+                tool_name="web_search",
+                tool_args={"query": query},
+                tool_output=res,
+            )
+        except Exception as exc:
+            return LocalCommandResult(
+                reply=f"Web search is currently unreachable ({exc}).",
+                tool_name="web_search",
+                tool_args={"query": query},
+                tool_output={"error": str(exc)},
+            )
+
+    return LocalCommandResult(
+        reply=(
+            f"I heard \"{raw}\", {user_name}. I'm running in Local Command Mode without an LLM API key right now, "
+            "so I handle direct commands like time, weather in <city>, system diagnostics, math, timers, reminders, notes, memory, and web search. "
+            "Configure a provider in Settings (OpenAI, Anthropic, Gemini, DashScope, DeepSeek, or Ollama) to unlock full AgentScope 2.0 conversation and coding tools."
+        ),
+    )

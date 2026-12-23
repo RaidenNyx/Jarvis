@@ -1,0 +1,2554 @@
+/* J.A.R.V.I.S. — Voice-Enabled Holographic HUD Frontend */
+(() => {
+  "use strict";
+
+  const CIRCUMFERENCE = 2 * Math.PI * 32; // r=32 SVG gauge
+
+  const state = {
+    ws: null,
+    wsConnected: false,
+    reconnectTimer: null,
+    hudState: "idle", // idle | listening | thinking | acting | speaking | confirm | error
+    statusNote: "Click orb or press Space to speak",
+    config: {},
+    timers: [],
+    memories: [],
+    notes: [],
+    reminders: [],
+    tasks: [],
+    activityCount: 0,
+    pendingConfirm: null,
+
+    // Voice controls
+    ttsEnabled: true,
+    sfxEnabled: false,
+    wakeWordEnabled: false,
+    autoListenAfterSpeak: false,
+    micActive: false,
+    speechRate: Number(localStorage.getItem("jarvis_speech_rate") || 0.96),
+    speechPitch: Number(localStorage.getItem("jarvis_speech_pitch") || 0.86),
+    selectedVoiceName: localStorage.getItem("jarvis_voice_name") || "",
+    wakeWord: "jarvis",
+    wakeArmed: false,
+    wakeArmTimer: null,
+
+    // Recognition / Audio
+    recognition: null,
+    micStream: null,
+    audioCtx: null,
+    analyser: null,
+    fftData: null,
+    currentAudio: null,
+    isSpeaking: false,
+
+    // Active reply streaming state
+    activeReplyId: null,
+    activeAssistantNode: null,
+    activeTextEl: null,
+    activeTextBuffer: "",
+    spokenLen: 0,
+    speechQueue: [],
+    speechQueueActive: false,
+    activeTools: new Map(), // tool_call_id -> { details, summary, body, name, input, output }
+    turnInitiatedHere: false,
+    syncedToolIds: new Set(),
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  // DOM refs
+  const elClock = $("hud-clock");
+  const elDate = $("hud-date");
+  const elConnDot = $("conn-dot");
+  const elModeLabel = $("mode-label");
+  const elPermSelect = $("select-permission-mode");
+  const elOrbCanvas = $("jarvis-orb");
+  const elOrbTrigger = $("orb-trigger");
+  const elOrbState = $("orb-state-label");
+  const elOrbSub = $("orb-substatus");
+  const elInterim = $("interim-transcript");
+  const elBtnMic = $("btn-mic");
+  const elLabelMic = $("label-mic");
+  const elBtnWake = $("btn-wake");
+  const elLabelWake = $("label-wake");
+  const elBtnTts = $("btn-tts");
+  const elBtnInterrupt = $("btn-interrupt");
+  const elConfirmBar = $("confirm-bar");
+  const elConfirmTitle = $("confirm-title");
+  const elConfirmDetails = $("confirm-details");
+  const elTranscript = $("transcript-feed");
+  const elWelcome = $("welcome-panel");
+  const elInputCmd = $("input-command");
+  const elTimersList = $("timers-list");
+  const elRemindersList = $("reminders-list");
+  const elTasksList = $("tasks-list");
+  const elMemoryList = $("memory-list");
+  const elNotesList = $("notes-list");
+  const elActivityList = $("activity-list");
+  const elDrawerBackdrop = $("drawer-backdrop");
+  const elSystemsDrawer = $("drawer-systems");
+  const elConsoleDrawer = $("drawer-console");
+  const elSettingsDrawer = $("settings-drawer");
+  const elLiveMedia = $("live-media");
+  const elFloatingTimer = $("floating-timer");
+  const elCfgFeedback = $("cfg-feedback");
+  const elToastStack = $("toast-stack");
+
+  // ------------------------------------------------------------------
+  // Utilities
+  // ------------------------------------------------------------------
+  function timeLabel() {
+    return new Date().toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  function formatDuration(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+    return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  }
+
+  function formatUptime(sec) {
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    if (d > 0) return `${d}d ${h}h`;
+    if (h > 0) return `${h}h ${m}m`;
+    return `${m}m`;
+  }
+
+  function toast(message, kind = "info") {
+    const el = document.createElement("div");
+    el.className = `toast ${kind === "warn" ? "warn" : ""}`;
+    el.textContent = message;
+    elToastStack.appendChild(el);
+    setTimeout(() => el.remove(), 4800);
+  }
+
+  function setHudState(nextState, note = "") {
+    state.hudState = nextState;
+    if (note) state.statusNote = note;
+
+    const labels = {
+      idle: "STANDBY",
+      listening: "LISTENING",
+      thinking: "PROCESSING",
+      acting: "EXECUTING",
+      speaking: "SPEAKING",
+      confirm: "AWAITING APPROVAL",
+      error: "ALERT",
+    };
+    elOrbState.textContent = labels[nextState] || nextState.toUpperCase();
+    elOrbState.className = `orb-state ${nextState}`;
+    elOrbSub.textContent = state.statusNote;
+
+    const busy = nextState === "thinking" || nextState === "acting" || nextState === "speaking" || state.isSpeaking;
+    elBtnInterrupt.disabled = !busy;
+    elBtnInterrupt.hidden = !busy;
+  }
+
+  function addActivity(text, cls = "") {
+    if (state.activityCount === 0) elActivityList.innerHTML = "";
+    state.activityCount += 1;
+    $("count-activity").textContent = String(state.activityCount);
+    const row = document.createElement("div");
+    row.className = `log-line ${cls}`;
+    row.textContent = `[${timeLabel()}] ${text}`;
+    elActivityList.prepend(row);
+    while (elActivityList.children.length > 80) {
+      elActivityList.lastElementChild.remove();
+    }
+  }
+
+  // Subtle Web Audio UI Chimes
+  function ensureAudioCtx() {
+    if (!state.audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) state.audioCtx = new AC();
+    }
+    if (state.audioCtx && state.audioCtx.state === "suspended") {
+      state.audioCtx.resume().catch(() => {});
+    }
+    return state.audioCtx;
+  }
+
+  function playChime(kind = "wake") {
+    if (!state.sfxEnabled) return;
+    const ctx = ensureAudioCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const tones = {
+      wake: [[587.33, 0, 0.08], [880, 0.07, 0.14]],
+      confirm: [[523.25, 0, 0.09], [659.25, 0.09, 0.12]],
+      alert: [[740, 0, 0.12], [987.77, 0.12, 0.16], [1174.66, 0.26, 0.22]],
+      stop: [[320, 0, 0.09]],
+    }[kind] || [[660, 0, 0.08]];
+
+    for (const [freq, offset, dur] of tones) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + offset);
+      gain.gain.setValueAtTime(0.0001, now + offset);
+      gain.gain.exponentialRampToValueAtTime(0.045, now + offset + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + offset);
+      osc.stop(now + offset + dur + 0.02);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Live Clock & Local Timer Tick
+  // ------------------------------------------------------------------
+  function updateClock() {
+    const now = new Date();
+    elClock.textContent = now.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    elDate.textContent = now.toLocaleDateString([], { weekday: "short", month: "short", day: "2-digit" }).toUpperCase();
+  }
+  updateClock();
+  setInterval(updateClock, 1000);
+  setInterval(renderTimers, 250);
+
+  // ------------------------------------------------------------------
+  // Articulated Holographic J.A.R.V.I.S. Optical Core Canvas (60fps)
+  // ------------------------------------------------------------------
+  const orbCtx = elOrbCanvas.getContext("2d");
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const ORB_SIZE = 420;
+  elOrbCanvas.width = ORB_SIZE * dpr;
+  elOrbCanvas.height = ORB_SIZE * dpr;
+  orbCtx.scale(dpr, dpr);
+
+  let orbPhase = 0;
+  let orbLevel = 0;
+
+  function statePalette(s) {
+    switch (s) {
+      case "listening": return [45, 225, 166];
+      case "acting":    return [140, 238, 255];
+      case "confirm":   return [242, 169, 59];
+      case "error":     return [239, 99, 99];
+      default:          return [41, 211, 245];
+    }
+  }
+
+  function sampleAudioLevel() {
+    if (state.analyser && state.fftData && (state.micActive || state.wakeWordEnabled)) {
+      state.analyser.getByteFrequencyData(state.fftData);
+      let sum = 0;
+      const n = Math.min(state.fftData.length, 48);
+      for (let i = 0; i < n; i++) sum += state.fftData[i];
+      return Math.min(1, sum / (n * 180));
+    }
+    if (state.isSpeaking || state.hudState === "speaking") {
+      return 0.36 + 0.3 * Math.abs(Math.sin(orbPhase * 4.5)) * Math.abs(Math.cos(orbPhase * 2.0));
+    }
+    if (state.hudState === "thinking" || state.hudState === "acting") {
+      return 0.24 + 0.14 * Math.sin(orbPhase * 3.6);
+    }
+    if (state.hudState === "confirm") {
+      return 0.26 + 0.16 * Math.sin(orbPhase * 4.0);
+    }
+    return 0.05 + 0.035 * Math.sin(orbPhase * 1.25);
+  }
+
+  function drawOrb() {
+    const cx = ORB_SIZE / 2;
+    const cy = ORB_SIZE / 2;
+    const speed =
+      state.hudState === "thinking" || state.hudState === "acting" ? 0.028 :
+      state.hudState === "speaking" ? 0.022 :
+      state.hudState === "listening" ? 0.018 : 0.0085;
+    orbPhase += speed;
+
+    const targetLevel = sampleAudioLevel();
+    orbLevel += (targetLevel - orbLevel) * 0.16;
+
+    const [r, g, b] = statePalette(state.hudState);
+    const col = (a) => `rgba(${r}, ${g}, ${b}, ${a})`;
+    const amber = (a) => `rgba(242, 169, 59, ${a})`;
+
+    orbCtx.clearRect(0, 0, ORB_SIZE, ORB_SIZE);
+
+    // 1. Deep volumetric optical halo
+    const haloGrad = orbCtx.createRadialGradient(cx, cy, 18, cx, cy, 196 + orbLevel * 12);
+    haloGrad.addColorStop(0, col(0.2 + orbLevel * 0.22));
+    haloGrad.addColorStop(0.38, col(0.08 + orbLevel * 0.06));
+    haloGrad.addColorStop(0.68, amber(0.018));
+    haloGrad.addColorStop(1, "rgba(0,0,0,0)");
+    orbCtx.fillStyle = haloGrad;
+    orbCtx.beginPath();
+    orbCtx.arc(cx, cy, 206, 0, Math.PI * 2);
+    orbCtx.fill();
+
+    // 2. Outer calibrated hairline coordinate ring + degree ticks
+    orbCtx.save();
+    orbCtx.translate(cx, cy);
+    orbCtx.strokeStyle = col(0.14);
+    orbCtx.lineWidth = 1;
+    orbCtx.beginPath();
+    orbCtx.arc(0, 0, 186, 0, Math.PI * 2);
+    orbCtx.stroke();
+
+    // Cardinal reticle hairlines
+    for (let k = 0; k < 4; k++) {
+      const ang = (k * Math.PI) / 2;
+      orbCtx.strokeStyle = col(0.26);
+      orbCtx.beginPath();
+      orbCtx.moveTo(Math.cos(ang) * 176, Math.sin(ang) * 176);
+      orbCtx.lineTo(Math.cos(ang) * 196, Math.sin(ang) * 196);
+      orbCtx.stroke();
+    }
+
+    // Slow-drifting 120-tick dial
+    orbCtx.rotate(orbPhase * 0.14);
+    for (let i = 0; i < 120; i++) {
+      const ang = (i / 120) * Math.PI * 2;
+      const major = i % 10 === 0;
+      const mid = i % 5 === 0;
+      const r0 = major ? 166 : mid ? 170 : 173;
+      const r1 = major ? 178 : 176;
+      orbCtx.strokeStyle = major ? col(0.46) : col(mid ? 0.24 : 0.11);
+      orbCtx.lineWidth = major ? 1.3 : 0.85;
+      orbCtx.beginPath();
+      orbCtx.moveTo(Math.cos(ang) * r0, Math.sin(ang) * r0);
+      orbCtx.lineTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
+      orbCtx.stroke();
+    }
+    orbCtx.restore();
+
+    // 3. Processing / Executing radar sweep arcs
+    if (state.hudState === "thinking" || state.hudState === "acting" || state.hudState === "confirm") {
+      orbCtx.save();
+      orbCtx.translate(cx, cy);
+      orbCtx.rotate(orbPhase * 2.2);
+      orbCtx.strokeStyle = state.hudState === "confirm" ? amber(0.55) : col(0.55);
+      orbCtx.lineWidth = 1.8;
+      orbCtx.beginPath();
+      orbCtx.arc(0, 0, 158, -0.55, 0.55);
+      orbCtx.stroke();
+      orbCtx.beginPath();
+      orbCtx.arc(0, 0, 158, Math.PI - 0.35, Math.PI + 0.35);
+      orbCtx.stroke();
+      orbCtx.restore();
+    }
+
+    // 4. Fluid 72-bar acoustic waveform halo
+    const barCount = 72;
+    const baseR = 122;
+    for (let i = 0; i < barCount; i++) {
+      const ang = (i / barCount) * Math.PI * 2 - Math.PI / 2;
+      let amp = 0;
+      if (state.analyser && state.fftData && state.micActive) {
+        const bin = Math.floor((i / barCount) * 44);
+        amp = (state.fftData[bin] || 0) / 255;
+      } else if (state.hudState === "speaking") {
+        amp = 0.25 + 0.75 * Math.abs(Math.sin(i * 0.48 + orbPhase * 5.4) * Math.cos(i * 0.21 - orbPhase * 3.1));
+      } else if (state.hudState === "listening") {
+        amp = 0.16 + 0.42 * Math.abs(Math.sin(i * 0.32 + orbPhase * 3.8));
+      } else if (state.hudState === "thinking" || state.hudState === "acting") {
+        amp = 0.14 + 0.34 * Math.pow(0.5 + 0.5 * Math.sin(i * 0.28 - orbPhase * 4.2), 2);
+      } else if (state.hudState === "confirm") {
+        amp = 0.12 + 0.18 * Math.abs(Math.sin(orbPhase * 3 + i * 0.18));
+      } else {
+        amp = 0.04 + 0.05 * Math.sin(i * 0.35 + orbPhase * 1.4);
+      }
+      const len = 3 + amp * (22 + orbLevel * 20);
+      orbCtx.strokeStyle = col(0.24 + amp * 0.6);
+      orbCtx.lineWidth = 1.9;
+      orbCtx.lineCap = "round";
+      orbCtx.beginPath();
+      orbCtx.moveTo(cx + Math.cos(ang) * baseR, cy + Math.sin(ang) * baseR);
+      orbCtx.lineTo(cx + Math.cos(ang) * (baseR + len), cy + Math.sin(ang) * (baseR + len));
+      orbCtx.stroke();
+    }
+
+    // 5. Counter-rotating beveled gimbal arcs
+    orbCtx.save();
+    orbCtx.translate(cx, cy);
+    orbCtx.rotate(-orbPhase * 0.58);
+    orbCtx.strokeStyle = col(0.62);
+    orbCtx.lineWidth = 2.6;
+    for (let k = 0; k < 3; k++) {
+      const start = k * ((Math.PI * 2) / 3) + 0.22;
+      orbCtx.beginPath();
+      orbCtx.arc(0, 0, 108, start, start + 1.28);
+      orbCtx.stroke();
+    }
+    orbCtx.restore();
+
+    orbCtx.save();
+    orbCtx.translate(cx, cy);
+    orbCtx.rotate(orbPhase * 0.78);
+    orbCtx.strokeStyle = state.hudState === "confirm" ? amber(0.7) : amber(0.32);
+    orbCtx.lineWidth = 1.1;
+    for (let k = 0; k < 4; k++) {
+      const start = k * (Math.PI / 2) + 0.15;
+      orbCtx.beginPath();
+      orbCtx.arc(0, 0, 96, start, start + 0.75);
+      orbCtx.stroke();
+    }
+    orbCtx.restore();
+
+    // 6. Segmented precision iris ring (tightens/expands with amplitude)
+    const irisR = 78 + orbLevel * 10;
+    orbCtx.save();
+    orbCtx.translate(cx, cy);
+    orbCtx.rotate(-orbPhase * 0.95);
+    orbCtx.strokeStyle = col(0.38);
+    orbCtx.lineWidth = 1.4;
+    orbCtx.setLineDash([12, 7, 3, 7]);
+    orbCtx.beginPath();
+    orbCtx.arc(0, 0, irisR, 0, Math.PI * 2);
+    orbCtx.stroke();
+    orbCtx.setLineDash([]);
+    orbCtx.restore();
+
+    // 7. Inner hairline optical aperture ring
+    orbCtx.strokeStyle = col(0.24);
+    orbCtx.lineWidth = 1;
+    orbCtx.beginPath();
+    orbCtx.arc(cx, cy, 62 + orbLevel * 6, 0, Math.PI * 2);
+    orbCtx.stroke();
+
+    // 8. Luminous crystalline plasma core
+    const coreR = 40 + orbLevel * 14;
+    const coreGrad = orbCtx.createRadialGradient(cx, cy, 3, cx, cy, coreR + 12);
+    coreGrad.addColorStop(0, "rgba(240, 253, 255, 0.95)");
+    coreGrad.addColorStop(0.28, col(0.78));
+    coreGrad.addColorStop(0.62, col(0.2));
+    coreGrad.addColorStop(1, col(0.01));
+    orbCtx.fillStyle = coreGrad;
+    orbCtx.beginPath();
+    orbCtx.arc(cx, cy, coreR + 12, 0, Math.PI * 2);
+    orbCtx.fill();
+
+    orbCtx.strokeStyle = col(0.85);
+    orbCtx.lineWidth = 1.4;
+    orbCtx.beginPath();
+    orbCtx.arc(cx, cy, coreR - 4, 0, Math.PI * 2);
+    orbCtx.stroke();
+
+    // Optical pinhole center
+    orbCtx.fillStyle = "rgba(255, 255, 255, 0.94)";
+    orbCtx.beginPath();
+    orbCtx.arc(cx, cy, 4 + orbLevel * 2.5, 0, Math.PI * 2);
+    orbCtx.fill();
+
+    requestAnimationFrame(drawOrb);
+  }
+  requestAnimationFrame(drawOrb);
+
+  // ------------------------------------------------------------------
+  // Web Speech STT + Wake Word + Mic Analyser (desktop & mobile safe)
+  // ------------------------------------------------------------------
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+  let speechUnlocked = false;
+  state.lastInterim = "";
+  state.gotFinalInTurn = false;
+
+  const SILENT_WAV = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+  function unlockSpeechSynthesis() {
+    if (speechUnlocked) return;
+    speechUnlocked = true;
+    if ("speechSynthesis" in window) {
+      try {
+        const prime = new SpeechSynthesisUtterance(" ");
+        prime.volume = 0;
+        prime.rate = 2;
+        window.speechSynthesis.speak(prime);
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      const audio = state.sharedAudio || new Audio();
+      state.sharedAudio = audio;
+      audio.src = SILENT_WAV;
+      audio.volume = 0.01;
+      const p = audio.play();
+      if (p && typeof p.then === "function") {
+        p.then(() => { audio.pause(); audio.volume = 1; }).catch(() => { audio.volume = 1; });
+      } else {
+        audio.volume = 1;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  function scoreBritishVoice(v) {
+    const name = (v.name || "").toLowerCase();
+    const uri = (v.voiceURI || "").toLowerCase();
+    const id = `${name} ${uri}`;
+    const lang = (v.lang || "").toLowerCase();
+    if (!lang.startsWith("en")) return -1000;
+
+    // Known female voices across Chrome, Android Google TTS, Samsung, Edge, and iOS/macOS
+    const femalePattern = /(female|samantha|serena|kate|libby|sonia|hazel|susan|martha|karen|moira|tessa|fiona|victoria|zira|jenny|aria|ava|emma|neerja|heera|veena|lekha|natasha|siri|en-gb-x-gba|en-gb-x-gbc|en-gb-x-fis|#female|en-in-x-ahp|en-in-x-cxx|en-in-x-ena|en-in-x-enc|en-us-x-sfg|en-us-x-tpf|en-us-x-tpc|en-us-x-iob|en-us-x-iod|en-au-x-aua|en-au-x-auc|en-au-x-afh)/;
+    const maleIds = [
+      // UK male (highest priority)
+      "ryan online",
+      "thomas online",
+      "microsoft ryan",
+      "microsoft thomas",
+      "microsoft george",
+      "google uk english male",
+      "arthur",
+      "oliver",
+      "malcolm",
+      "daniel (enhanced)",
+      "daniel (premium)",
+      "daniel",
+      "en-gb-x-gbd", // Android UK Male D
+      "en-gb-x-rjs", // Android UK Male B
+      "en-gb-x-gbb", // Android UK Male
+      // AU / IE / IN / US male fallbacks (always preferred over any female voice)
+      "en-au-x-aub",
+      "en-au-x-aud",
+      "en-in-x-end",
+      "en-in-x-ene",
+      "rishi",
+      "prabhat",
+      "neeraj",
+      "en-us-x-iom",
+      "en-us-x-iol",
+      "en-us-x-tpd",
+      "en-us-x-iog",
+      "google us english male",
+      "microsoft david",
+      "microsoft mark",
+      "microsoft guy",
+      "microsoft christopher",
+      "microsoft eric",
+      "microsoft andrew",
+      "microsoft brian",
+      "gordon",
+      "russell",
+      "alex",
+      "aaron",
+      "fred",
+    ];
+
+    let score = 0;
+    let isKnownMale = false;
+    const isExplicitFemale = id.includes("#female");
+    if (!isExplicitFemale) {
+      for (let i = 0; i < maleIds.length; i++) {
+        if (id.includes(maleIds[i])) {
+          isKnownMale = true;
+          score += 180 - Math.min(i * 2, 40);
+          break;
+        }
+      }
+      if (!isKnownMale && /(\bmale\b|#male|\b(george|alfie|harry|james|marcus|guy|william|lee|evan|nathan|bruce)\b)/.test(id)) {
+        isKnownMale = true;
+        score += 120;
+      }
+    }
+
+    // Explicitly avoid female voices — even a non-UK male voice beats a UK female voice.
+    if (isExplicitFemale || (!isKnownMale && femalePattern.test(id))) {
+      score -= 250;
+    } else if (!isKnownMale && name.trim() === "google us english") {
+      // Desktop Chrome's plain "Google US English" is female.
+      score -= 120;
+    }
+
+    if (lang.startsWith("en-gb")) score += 45;
+    else if (lang.startsWith("en-au") || lang.startsWith("en-ie") || lang.startsWith("en-nz")) score += 22;
+    else if (lang.startsWith("en-in")) score += 16;
+    else score += 8;
+
+    if (id.includes("natural") || id.includes("neural") || id.includes("enhanced") || id.includes("premium") || id.includes("network")) {
+      score += 14;
+    }
+    return score;
+  }
+
+  function pickBestBritishVoice(voices) {
+    if (!voices || !voices.length) return null;
+    if (state.selectedVoiceName) {
+      const exact = voices.find((v) => v.name === state.selectedVoiceName);
+      if (exact) return exact;
+    }
+    let best = null;
+    let bestScore = -9999;
+    for (const v of voices) {
+      const s = scoreBritishVoice(v);
+      if (s > bestScore) {
+        bestScore = s;
+        best = v;
+      }
+    }
+    return best;
+  }
+
+  function loadVoices() {
+    if (!("speechSynthesis" in window)) return;
+    const voices = window.speechSynthesis.getVoices();
+    const sel = $("cfg-browser-voice");
+    const hint = $("cfg-voice-hint");
+    const prev = state.selectedVoiceName || sel.value;
+    const recommended = pickBestBritishVoice(voices);
+    const autoLabel = recommended
+      ? `Auto · ${recommended.name} (${recommended.lang})`
+      : "Auto · Best British male voice";
+    sel.innerHTML = "";
+    const autoOpt = document.createElement("option");
+    autoOpt.value = "";
+    autoOpt.textContent = autoLabel;
+    sel.appendChild(autoOpt);
+
+    const english = voices
+      .filter((v) => (v.lang || "").toLowerCase().startsWith("en"))
+      .sort((a, b) => scoreBritishVoice(b) - scoreBritishVoice(a));
+    for (const v of english) {
+      const opt = document.createElement("option");
+      opt.value = v.name;
+      opt.textContent = `${v.name} (${v.lang})`;
+      sel.appendChild(opt);
+    }
+    sel.value = prev && [...sel.options].some((o) => o.value === prev) ? prev : "";
+
+    if (hint) {
+      if (voices.length && recommended && scoreBritishVoice(recommended) < 0) {
+        hint.textContent = "Your browser only exposes female/default voices right now — install an English (UK) male voice in your phone's Text-to-Speech settings and refresh.";
+      } else if (recommended) {
+        hint.textContent = `Active Auto voice: ${recommended.name} (${recommended.lang}).`;
+      } else {
+        hint.textContent = "";
+      }
+    }
+  }
+  if ("speechSynthesis" in window) {
+    loadVoices();
+    window.speechSynthesis.onvoiceschanged = loadVoices;
+  }
+
+  async function initMicAnalyser() {
+    // On mobile browsers (Android Chrome / iOS Safari), holding a getUserMedia stream
+    // simultaneously with SpeechRecognition locks exclusive mic hardware and breaks STT.
+    if (isMobile || state.micStream || !navigator.mediaDevices?.getUserMedia) return;
+    try {
+      const ctx = ensureAudioCtx();
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      state.micStream = stream;
+      if (ctx) {
+        const src = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 128;
+        analyser.smoothingTimeConstant = 0.72;
+        src.connect(analyser);
+        state.analyser = analyser;
+        state.fftData = new Uint8Array(analyser.frequencyBinCount);
+      }
+    } catch {
+      // SpeechRecognition can still function without analyser; fail gracefully
+    }
+  }
+
+  function preferredRecLang() {
+    const lang = (navigator.language || "").trim();
+    if (lang.toLowerCase().startsWith("en")) return lang;
+    return "en-US";
+  }
+
+  function ensureRecognition() {
+    if (!SpeechRec) {
+      const msg = isMobile
+        ? "Voice input isn't supported in this mobile browser/webview. Open https://jarvis-hud.cloud.run in Chrome (Android) or Safari (iOS), or type below."
+        : "Browser SpeechRecognition unavailable — use Chrome/Edge or text input.";
+      toast(msg, "warn");
+      setHudState("error", "Voice input unavailable in this browser");
+      return null;
+    }
+    if (state.recognition) return state.recognition;
+
+    const rec = new SpeechRec();
+    rec.continuous = !isMobile;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+    rec.lang = preferredRecLang();
+
+    rec.onstart = () => {
+      state.gotFinalInTurn = false;
+      state.lastInterim = "";
+      addActivity(`Mic active (${rec.lang})`, "evt-ok");
+    };
+
+    rec.onresult = (event) => {
+      let interim = "";
+      let finalChunk = "";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const res = event.results[i];
+        const t = res[0]?.transcript || "";
+        if (res.isFinal) finalChunk += t;
+        else interim += t;
+      }
+
+      if (interim.trim()) {
+        state.lastInterim = interim.trim();
+        // Barge-in when speaking
+        if (state.isSpeaking && state.lastInterim.length > 2) {
+          stopSpeaking();
+        }
+        if (state.micActive || state.wakeArmed) {
+          elInterim.textContent = `“${state.lastInterim}”`;
+        }
+      }
+
+      if (finalChunk.trim()) {
+        state.gotFinalInTurn = true;
+        state.lastInterim = "";
+        handleRecognizedPhrase(finalChunk.trim());
+      }
+    };
+
+    rec.onerror = (event) => {
+      if (event.error === "aborted") return;
+      if (event.error === "no-speech") {
+        if (isMobile && state.micActive && !state.wakeWordEnabled) {
+          state.micActive = false;
+          syncVoiceButtons();
+          setHudState("idle", "No speech detected — tap the orb to try again");
+        }
+        return;
+      }
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        toast("Microphone permission blocked. Allow mic access for this site in browser settings.", "warn");
+        state.micActive = false;
+        state.wakeWordEnabled = false;
+        syncVoiceButtons();
+        setHudState("error", "Microphone blocked — allow mic permission or type");
+        return;
+      }
+      if (event.error === "audio-capture") {
+        toast("No microphone detected or another app is using it.", "warn");
+        state.micActive = false;
+        state.wakeWordEnabled = false;
+        syncVoiceButtons();
+        setHudState("error", "Microphone unavailable");
+        return;
+      }
+      if (event.error === "network") {
+        toast("Voice recognition network error. Check connection or type your command.", "warn");
+        state.micActive = false;
+        syncVoiceButtons();
+        setHudState("error", "Speech service unreachable");
+        return;
+      }
+      addActivity(`Voice recognition error: ${event.error}`, "evt-warn");
+      toast(`Voice error: ${event.error}`, "warn");
+    };
+
+    rec.onend = () => {
+      // Mobile browsers sometimes end recognition before emitting isFinal.
+      if (state.micActive && !state.gotFinalInTurn && state.lastInterim) {
+        const captured = state.lastInterim;
+        state.lastInterim = "";
+        state.gotFinalInTurn = true;
+        handleRecognizedPhrase(captured);
+        return;
+      }
+      if (state.micActive && isMobile && !state.wakeWordEnabled) {
+        state.micActive = false;
+        elInterim.textContent = "";
+        syncVoiceButtons();
+        if (state.hudState === "listening") {
+          setHudState("idle", "Tap orb to speak");
+        }
+        return;
+      }
+      if (state.micActive || state.wakeWordEnabled) {
+        setTimeout(() => {
+          try {
+            rec.start();
+          } catch {
+            // already started
+          }
+        }, isMobile ? 400 : 250);
+      }
+    };
+
+    state.recognition = rec;
+    return rec;
+  }
+
+  function handleRecognizedPhrase(phrase) {
+    const low = phrase.toLowerCase().trim();
+    elInterim.textContent = "";
+
+    // Hands-free voice confirmation when an approval dialog is open
+    if (state.pendingConfirm) {
+      if (/\b(approve|confirm|yes|allow|go ahead|proceed)\b/.test(low)) {
+        const allowAlways = /\balways\b/.test(low);
+        submitConfirmation(true, allowAlways);
+        return;
+      }
+      if (/\b(deny|cancel|no|reject|stop|don'?t)\b/.test(low)) {
+        submitConfirmation(false, false);
+        return;
+      }
+    }
+
+    // Direct push-to-talk / active mic mode
+    if (state.micActive) {
+      state.micActive = false;
+      if (!state.wakeWordEnabled) stopRecognition();
+      syncVoiceButtons();
+      sendUserMessage(phrase, "voice");
+      return;
+    }
+
+    // Wake word mode
+    if (state.wakeWordEnabled) {
+      const wake = (state.wakeWord || "jarvis").toLowerCase();
+      const wakeRegex = new RegExp(`(?:hey\\s+|ok\\s+|okay\\s+)?\\b${wake.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b[,\\s]*(.*)$`, "i");
+      const m = phrase.match(wakeRegex);
+      if (m) {
+        if (!isMobile) playChime("wake");
+        const remainder = (m[1] || "").trim();
+        if (remainder.length > 1) {
+          state.wakeArmed = false;
+          clearTimeout(state.wakeArmTimer);
+          sendUserMessage(remainder, "voice");
+        } else {
+          state.wakeArmed = true;
+          setHudState("listening", "Wake word detected — go ahead…");
+          clearTimeout(state.wakeArmTimer);
+          state.wakeArmTimer = setTimeout(() => {
+            state.wakeArmed = false;
+            if (state.hudState === "listening" && !state.micActive) {
+              setHudState("idle", `Monitoring for “Hey ${state.wakeWord}”`);
+            }
+          }, 8000);
+        }
+        return;
+      }
+      if (state.wakeArmed) {
+        state.wakeArmed = false;
+        clearTimeout(state.wakeArmTimer);
+        sendUserMessage(phrase, "voice");
+      }
+    }
+  }
+
+  function startRecognition() {
+    const rec = ensureRecognition();
+    if (!rec) return false;
+    rec.continuous = !isMobile;
+    rec.lang = preferredRecLang();
+    if (!isMobile) initMicAnalyser();
+    try {
+      rec.start();
+      return true;
+    } catch (err) {
+      const name = err?.name || "";
+      if (name === "InvalidStateError") {
+        // Already running; treat as active
+        return true;
+      }
+      toast(`Could not start microphone (${err?.message || name}).`, "warn");
+      addActivity(`Mic start failed: ${err?.message || name}`, "evt-err");
+      setHudState("error", "Mic failed to start — tap to retry");
+      return false;
+    }
+  }
+
+  function stopRecognition() {
+    if (state.recognition) {
+      try {
+        state.recognition.stop();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  function toggleMic() {
+    unlockSpeechSynthesis();
+    if (!isMobile) ensureAudioCtx();
+    if (state.isSpeaking) {
+      stopSpeaking();
+    }
+    if (state.micActive) {
+      const captured = state.lastInterim;
+      state.micActive = false;
+      state.lastInterim = "";
+      elInterim.textContent = "";
+      if (!state.wakeWordEnabled) stopRecognition();
+      syncVoiceButtons();
+      if (captured) {
+        sendUserMessage(captured, "voice");
+      } else {
+        setHudState("idle", state.wakeWordEnabled ? `Monitoring for “Hey ${state.wakeWord}”` : (isMobile ? "Tap orb to speak" : "Click orb or press Space to speak"));
+      }
+      return;
+    }
+    state.gotFinalInTurn = false;
+    state.lastInterim = "";
+    if (!startRecognition()) return;
+    if (!isMobile) playChime("wake");
+    state.micActive = true;
+    syncVoiceButtons();
+    setHudState("listening", isMobile ? "Listening — speak now, then pause or tap again" : "Listening — speak your command");
+  }
+
+  function toggleWakeWord() {
+    unlockSpeechSynthesis();
+    if (!isMobile) ensureAudioCtx();
+    state.wakeWordEnabled = !state.wakeWordEnabled;
+    if (state.wakeWordEnabled) {
+      if (isMobile) {
+        toast("Mobile browsers pause continuous wake-word listening; tap the orb for most reliable voice input.", "warn");
+      }
+      if (!startRecognition()) {
+        state.wakeWordEnabled = false;
+        syncVoiceButtons();
+        return;
+      }
+      if (!isMobile) playChime("wake");
+      setHudState("idle", `Monitoring for “Hey ${state.wakeWord}”`);
+      addActivity(`Wake-word listening armed (${state.wakeWord})`, "evt-ok");
+    } else {
+      state.wakeArmed = false;
+      if (!state.micActive) stopRecognition();
+      setHudState("idle", isMobile ? "Tap orb to speak" : "Click orb or press Space to speak");
+    }
+    syncVoiceButtons();
+  }
+
+  function syncVoiceButtons() {
+    elBtnMic.classList.toggle("is-listening", state.micActive);
+    elBtnMic.setAttribute("aria-pressed", String(state.micActive));
+    elLabelMic.textContent = state.micActive ? "LISTENING" : "LISTEN";
+
+    elBtnWake.classList.toggle("is-active", state.wakeWordEnabled);
+    elBtnWake.setAttribute("aria-pressed", String(state.wakeWordEnabled));
+    elLabelWake.textContent = state.wakeWordEnabled ? "WAKE ON" : "WAKE";
+
+    elBtnTts.classList.toggle("is-active", state.ttsEnabled);
+    elBtnTts.setAttribute("aria-pressed", String(state.ttsEnabled));
+  }
+
+  // ------------------------------------------------------------------
+  // Speech Output (Cloud TTS via API -> Browser SpeechSynthesis fallback)
+  // ------------------------------------------------------------------
+  function cleanForSpeech(text) {
+    return (text || "")
+      .replace(/```[\s\S]*?```/g, "code block omitted.")
+      .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/https?:\/\/\S+/g, "")
+      .replace(/[#*_`>]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function stopSpeaking() {
+    if (state.currentAudio) {
+      state.currentAudio.pause();
+      state.currentAudio = null;
+    }
+    state.speechQueue = [];
+    state.speechQueueActive = false;
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    state.isSpeaking = false;
+    if (state.hudState === "speaking") {
+      setHudState("idle", state.wakeWordEnabled ? `Monitoring for “Hey ${state.wakeWord}”` : "Click orb or press Space to speak");
+    }
+  }
+
+  function makeBrowserUtterance(text) {
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.rate = state.speechRate;
+    utter.pitch = state.speechPitch;
+    const voices = window.speechSynthesis.getVoices();
+    const chosen = pickBestBritishVoice(voices);
+    if (chosen) {
+      utter.voice = chosen;
+      utter.lang = chosen.lang;
+    } else {
+      utter.lang = "en-GB";
+    }
+    return utter;
+  }
+
+  function pumpSpeechQueue() {
+    if (!("speechSynthesis" in window) || state.speechQueueActive) return;
+    const next = state.speechQueue.shift();
+    if (!next) {
+      state.isSpeaking = false;
+      if (state.activeReplyId === null) onFinishSpeaking();
+      return;
+    }
+    state.speechQueueActive = true;
+    const utter = makeBrowserUtterance(next);
+    utter.onstart = () => {
+      state.isSpeaking = true;
+      setHudState("speaking", "Speaking reply… (Esc or speak to interrupt)");
+    };
+    const done = () => {
+      state.speechQueueActive = false;
+      pumpSpeechQueue();
+    };
+    utter.onend = done;
+    utter.onerror = done;
+    window.speechSynthesis.speak(utter);
+  }
+
+  function enqueueBrowserSpeech(chunk) {
+    if (!state.ttsEnabled || !("speechSynthesis" in window)) return;
+    const clean = cleanForSpeech(chunk);
+    if (!clean) return;
+    if (!state.speechQueueActive && !state.speechQueue.length) {
+      window.speechSynthesis.cancel();
+    }
+    state.speechQueue.push(clean);
+    pumpSpeechQueue();
+  }
+
+  function flushSpeechChunks(final = false) {
+    if (!state.ttsEnabled || (state.config.active_tts_backend || "browser") !== "browser") return false;
+    const buf = state.activeTextBuffer;
+    let queuedAny = false;
+    while (state.spokenLen < buf.length) {
+      const rest = buf.slice(state.spokenLen);
+      const match = rest.match(/([.!?]+)\s+/);
+      if (match && match.index !== undefined) {
+        const end = match.index + match[0].length;
+        const candidate = rest.slice(0, end).trim();
+        if (candidate.length >= 24 && !/(?:^|\s)(?:dr|mr|mrs|ms|st|vs)\.$|j\.a\.r\.v\.i\.s\.$/i.test(candidate)) {
+          state.spokenLen += end;
+          enqueueBrowserSpeech(candidate);
+          queuedAny = true;
+          continue;
+        }
+      }
+      break;
+    }
+    if (final && state.spokenLen < buf.length) {
+      const tail = buf.slice(state.spokenLen).trim();
+      state.spokenLen = buf.length;
+      if (tail) {
+        enqueueBrowserSpeech(tail);
+        queuedAny = true;
+      }
+    }
+    return queuedAny;
+  }
+
+  function speakWithBrowser(text) {
+    if (!("speechSynthesis" in window)) return;
+    stopSpeaking();
+    const utter = makeBrowserUtterance(text);
+    utter.onstart = () => {
+      state.isSpeaking = true;
+      setHudState("speaking", "Speaking reply… (Esc or speak to interrupt)");
+    };
+    utter.onend = () => {
+      state.isSpeaking = false;
+      onFinishSpeaking();
+    };
+    utter.onerror = () => {
+      state.isSpeaking = false;
+      onFinishSpeaking();
+    };
+    window.speechSynthesis.speak(utter);
+  }
+
+  function onFinishSpeaking() {
+    if (state.pendingConfirm) {
+      setHudState("confirm", "Awaiting approval — say “approve” or “deny”");
+      return;
+    }
+    const startedMusic = Boolean(window.JarvisMusic?.flushPending?.());
+    if (!startedMusic && state.autoListenAfterSpeak && SpeechRec) {
+      state.micActive = true;
+      startRecognition();
+      syncVoiceButtons();
+      setHudState("listening", "Listening for follow-up…");
+      return;
+    }
+    setHudState("idle", state.wakeWordEnabled ? `Monitoring for “Hey ${state.wakeWord}”` : "Click orb or press Space to speak");
+  }
+
+  async function speakText(text) {
+    if (!state.ttsEnabled) {
+      onFinishSpeaking();
+      return;
+    }
+    const clean = cleanForSpeech(text);
+    if (!clean) {
+      onFinishSpeaking();
+      return;
+    }
+
+    const backend = state.config.active_tts_backend || "browser";
+    if (backend === "browser") {
+      speakWithBrowser(clean);
+      return;
+    }
+
+    try {
+      state.isSpeaking = true;
+      setHudState("speaking", `Synthesizing voice (${backend})…`);
+      const res = await fetch("/api/voice/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: clean }),
+      });
+      const ct = res.headers.get("content-type") || "";
+      if (ct.includes("audio/")) {
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const audio = state.sharedAudio || new Audio();
+        state.sharedAudio = audio;
+        audio.pause();
+        audio.src = url;
+        audio.volume = 1;
+        state.currentAudio = audio;
+        audio.onplaying = () => {
+          state.isSpeaking = true;
+          setHudState("speaking", `Speaking (${backend})… (Esc or tap to interrupt)`);
+        };
+        audio.onended = () => {
+          URL.revokeObjectURL(url);
+          state.currentAudio = null;
+          state.isSpeaking = false;
+          onFinishSpeaking();
+        };
+        audio.onerror = () => {
+          URL.revokeObjectURL(url);
+          state.currentAudio = null;
+          state.isSpeaking = false;
+          speakWithBrowser(clean);
+        };
+        await audio.play();
+        return;
+      }
+      try {
+        const data = await res.json();
+        if (data?.warning) {
+          addActivity(`Cloud TTS fallback (${backend}): ${data.warning}`, "evt-warn");
+        }
+      } catch {
+        // ignore
+      }
+      speakWithBrowser(clean);
+    } catch (err) {
+      addActivity(`Cloud TTS unavailable (${backend}): ${err?.message || err}`, "evt-warn");
+      speakWithBrowser(clean);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // WebSocket Connection & AgentScope Event Handling
+  // ------------------------------------------------------------------
+  function connectWS() {
+    clearTimeout(state.reconnectTimer);
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${location.host}/ws`);
+    state.ws = ws;
+
+    ws.onopen = () => {
+      state.wsConnected = true;
+      elConnDot.className = "status-led online";
+      addActivity("WebSocket link established", "evt-ok");
+    };
+
+    ws.onmessage = (e) => {
+      let msg;
+      try {
+        msg = JSON.parse(e.data);
+      } catch {
+        return;
+      }
+      handleServerMessage(msg);
+    };
+
+    ws.onclose = () => {
+      state.wsConnected = false;
+      elConnDot.className = "status-led offline";
+      elModeLabel.textContent = "RECONNECTING";
+      state.reconnectTimer = setTimeout(connectWS, 2000);
+    };
+
+    ws.onerror = () => {
+      elConnDot.className = "status-led offline";
+    };
+  }
+
+  function wsSend(payload) {
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      state.ws.send(JSON.stringify(payload));
+      return true;
+    }
+    toast("Not connected to Jarvis server yet.", "warn");
+    return false;
+  }
+
+  function handleServerMessage(msg) {
+    switch (msg.type) {
+      case "state_snapshot":
+        applyConfigUI(msg.config);
+        applyTelemetry(msg.telemetry);
+        if (!window.JarvisCloud?.isSignedIn?.()) {
+          state.memories = msg.memories || [];
+          state.notes = msg.notes || [];
+          state.reminders = msg.reminders || [];
+        }
+        state.tasks = msg.status?.tasks || [];
+        renderAllLists();
+        if (msg.status?.pending_confirm) {
+          showConfirmation(msg.status.pending_confirm);
+        } else {
+          hideConfirmation();
+        }
+        break;
+
+      case "telemetry":
+        applyTelemetry(msg);
+        break;
+
+      case "data_sync":
+        if (!window.JarvisCloud?.isSignedIn?.()) {
+          if (Array.isArray(msg.memories)) state.memories = msg.memories;
+          if (Array.isArray(msg.notes)) state.notes = msg.notes;
+          if (Array.isArray(msg.reminders)) state.reminders = msg.reminders;
+        }
+        if (Array.isArray(msg.tasks)) state.tasks = msg.tasks;
+        renderAllLists();
+        break;
+
+      case "config_updated":
+        applyConfigUI(msg.config);
+        addActivity(`Config updated · mode=${msg.config?.mode}`, "evt-ok");
+        break;
+
+      case "user_message":
+        appendUserMessage(msg.text, msg.source || "text");
+        break;
+
+      case "agent_event":
+        handleAgentEvent(msg.event || {});
+        break;
+
+      case "timer_done":
+        playChime("alert");
+        toast(`Timer complete: ${msg.timer?.label || "Timer"}`, "warn");
+        addActivity(`Timer completed: ${msg.timer?.label || "Timer"}`, "evt-warn");
+        speakText(`Timer complete: ${msg.timer?.label || "Timer"}.`);
+        break;
+
+      case "reminder_due":
+        playChime("alert");
+        toast(`Reminder due: ${msg.reminder?.text || ""}`, "warn");
+        addActivity(`Reminder due: ${msg.reminder?.text || ""}`, "evt-warn");
+        speakText(`Reminder: ${msg.reminder?.text || ""}.`);
+        fetch("/api/reminders").then((r) => r.json()).then((d) => {
+          state.reminders = d.items || [];
+          renderReminders();
+        }).catch(() => {});
+        break;
+
+      case "error_toast":
+        toast(msg.message || "Operation failed.", "warn");
+        addActivity(msg.message || "Operation failed.", "evt-err");
+        break;
+
+      case "config_ack":
+        if (msg.ok) {
+          applyConfigUI(msg.config);
+          $("cfg-api-key").value = "";
+          elCfgFeedback.className = "cfg-feedback";
+          elCfgFeedback.textContent = `Applied (${msg.config.mode === "llm" ? `${msg.config.active_provider} · ${msg.config.active_model}` : "Local Command Mode"}).`;
+        } else {
+          elCfgFeedback.className = "cfg-feedback err";
+          elCfgFeedback.textContent = msg.error || "Failed to update configuration.";
+        }
+        break;
+    }
+  }
+
+  function isSafeHttpsUrl(raw) {
+    try {
+      const u = new URL(String(raw || ""));
+      return u.protocol === "https:";
+    } catch {
+      return false;
+    }
+  }
+
+  const SAFE_APP_SCHEMES = new Set([
+    "https:",
+    "spotify:",
+    "vnd.youtube:",
+    "whatsapp:",
+    "vscode:",
+    "tg:",
+    "discord:",
+    "slack:",
+    "notion:",
+    "instagram:",
+    "zoommtg:",
+    "steam:",
+    "mailto:",
+    "tel:",
+    "sms:",
+  ]);
+
+  function isSafeLaunchUrl(raw) {
+    try {
+      const u = new URL(String(raw || ""));
+      return SAFE_APP_SCHEMES.has(u.protocol);
+    } catch {
+      return false;
+    }
+  }
+
+  function showLaunchToast(message, actions = []) {
+    const el = document.createElement("div");
+    el.className = "toast toast-launch";
+    const textEl = document.createElement("span");
+    textEl.textContent = message;
+    el.appendChild(textEl);
+
+    const valid = actions.filter((a) => a && a.url && isSafeLaunchUrl(a.url));
+    if (valid.length) {
+      const row = document.createElement("div");
+      row.className = "toast-actions";
+      for (const act of valid) {
+        const link = document.createElement("a");
+        link.className = `toast-action-link${act.secondary ? " secondary" : ""}`;
+        link.href = act.url;
+        if (act.url.startsWith("https:")) {
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+        }
+        link.textContent = act.label;
+        row.appendChild(link);
+      }
+      el.appendChild(row);
+    }
+    elToastStack.appendChild(el);
+    setTimeout(() => el.remove(), 11000);
+  }
+
+  function handleOpenWebsite(payload) {
+    const url = String(payload?.url || "");
+    if (!isSafeHttpsUrl(url)) return;
+    const label = String(payload?.label || "Website");
+    let opened = false;
+    try {
+      opened = Boolean(window.open(url, "_blank", "noopener,noreferrer"));
+    } catch {
+      opened = false;
+    }
+    showLaunchToast(
+      opened ? `Opened ${label} in a new tab.` : `Popup blocked — tap below to open ${label}.`,
+      [{ label: `OPEN ${label.toUpperCase()} ↗`, url }],
+    );
+  }
+
+  function handleOpenApp(payload) {
+    const appLabel = String(payload?.app || "App");
+    if (payload?.local_launched) {
+      toast(`Launched ${appLabel} on your computer.`);
+      return;
+    }
+    const actions = [];
+    if (payload?.scheme_url && isSafeLaunchUrl(payload.scheme_url)) {
+      actions.push({ label: `OPEN ${appLabel.toUpperCase()} APP`, url: payload.scheme_url });
+    }
+    if (payload?.web_url && isSafeHttpsUrl(payload.web_url)) {
+      actions.push({
+        label: actions.length ? "OPEN WEB ↗" : `OPEN ${appLabel.toUpperCase()} ↗`,
+        url: payload.web_url,
+        secondary: actions.length > 0,
+      });
+    }
+    showLaunchToast(
+      payload?.note || (actions.length ? `Tap to open ${appLabel}.` : `Cannot launch ${appLabel} remotely.`),
+      actions,
+    );
+  }
+
+  function extractMarkdownImages(text) {
+    const found = [];
+    const seen = new Set();
+    const re = /!\[([^\]]*)\]\((https:\/\/[^)\s]+)\)/g;
+    let m;
+    while ((m = re.exec(String(text || ""))) !== null) {
+      const url = m[2];
+      if (!isSafeHttpsUrl(url) || seen.has(url)) continue;
+      seen.add(url);
+      found.push({ title: (m[1] || "Image").slice(0, 90), url, source_url: url });
+      if (found.length >= 6) break;
+    }
+    return found;
+  }
+
+  function stripMarkdownImages(text) {
+    return String(text || "").replace(/!\[[^\]]*\]\(https:\/\/[^)\s]+\)/g, "").trim();
+  }
+
+  function clearLiveMedia() {
+    if (!elLiveMedia) return;
+    elLiveMedia.innerHTML = "";
+    elLiveMedia.hidden = true;
+  }
+
+  function appendMediaCards(container, images) {
+    if (!container || !Array.isArray(images) || !images.length) return false;
+    const seen = new Set([...container.querySelectorAll("img")].map((img) => img.src));
+    let added = 0;
+    for (const img of images.slice(0, 6)) {
+      const url = String(img?.url || "");
+      if (!isSafeHttpsUrl(url) || seen.has(url)) continue;
+      seen.add(url);
+      const link = document.createElement("a");
+      link.className = "media-card";
+      const target = img?.source_url && isSafeHttpsUrl(img.source_url) ? img.source_url : url;
+      link.href = target;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      const elImg = document.createElement("img");
+      elImg.src = url;
+      elImg.alt = String(img?.title || "Image");
+      elImg.loading = "lazy";
+      elImg.referrerPolicy = "no-referrer";
+      elImg.onerror = () => link.remove();
+      const cap = document.createElement("span");
+      cap.className = "media-caption";
+      cap.textContent = String(img?.title || "Image");
+      link.append(elImg, cap);
+      container.appendChild(link);
+      added += 1;
+    }
+    return added > 0;
+  }
+
+  function showReplyMedia(images) {
+    if (!Array.isArray(images) || !images.length) return;
+    if (elLiveMedia && appendMediaCards(elLiveMedia, images)) {
+      elLiveMedia.hidden = false;
+    }
+    if (state.activeAssistantNode) {
+      let gallery = state.activeAssistantNode.querySelector(".msg-media");
+      if (!gallery) {
+        gallery = document.createElement("div");
+        gallery.className = "msg-media";
+        state.activeAssistantNode.appendChild(gallery);
+      }
+      appendMediaCards(gallery, images);
+      scrollTranscript();
+    }
+  }
+
+  function handleAgentEvent(evt) {
+    switch (evt.type) {
+      case "REPLY_START":
+        state.activeReplyId = evt.reply_id;
+        state.activeTextBuffer = "";
+        state.spokenLen = 0;
+        state.speechQueue = [];
+        state.speechQueueActive = false;
+        state.activeTools.clear();
+        clearLiveMedia();
+        state.activeAssistantNode = createAssistantNode();
+        state.activeTextEl = state.activeAssistantNode.querySelector(".msg-text");
+        setHudState("thinking", "Analyzing request…");
+        break;
+
+      case "MODEL_CALL_START":
+        addActivity(`Model call: ${evt.model_name || "agent"}`);
+        break;
+
+      case "MODEL_CALL_END":
+        addActivity(`Model finished (${evt.input_tokens || 0} in / ${evt.output_tokens || 0} out)`, "evt-ok");
+        break;
+
+      case "TEXT_BLOCK_DELTA": {
+        if (!state.activeTextEl) {
+          state.activeAssistantNode = createAssistantNode();
+          state.activeTextEl = state.activeAssistantNode.querySelector(".msg-text");
+        }
+        state.activeTextBuffer += evt.delta || "";
+        const displayBuf = stripMarkdownImages(state.activeTextBuffer);
+        state.activeTextEl.textContent = displayBuf;
+        const mdImgs = extractMarkdownImages(state.activeTextBuffer);
+        if (mdImgs.length) showReplyMedia(mdImgs);
+        scrollTranscript();
+        flushSpeechChunks(false);
+        break;
+      }
+
+      case "TOOL_CALL_START": {
+        setHudState("acting", `Running ${evt.tool_call_name}…`);
+        addActivity(`Tool call → ${evt.tool_call_name}`, "evt-tool");
+        if (!state.activeAssistantNode) {
+          state.activeAssistantNode = createAssistantNode();
+          state.activeTextEl = state.activeAssistantNode.querySelector(".msg-text");
+        }
+        const details = document.createElement("details");
+        details.className = "msg-tool-details";
+        const summary = document.createElement("summary");
+        summary.innerHTML = `<span>${escapeHtml(evt.tool_call_name)}</span><span class="tool-run">RUNNING</span>`;
+        const body = document.createElement("pre");
+        body.className = "msg-tool-body";
+        details.append(summary, body);
+        state.activeAssistantNode.insertBefore(details, state.activeTextEl);
+        state.activeTools.set(evt.tool_call_id, { details, summary, body, name: evt.tool_call_name, input: "", output: "" });
+        scrollTranscript();
+        break;
+      }
+
+      case "TOOL_CALL_DELTA": {
+        const tc = state.activeTools.get(evt.tool_call_id);
+        if (tc) {
+          tc.input += evt.delta || "";
+          tc.body.textContent = `ARGS:\n${tc.input}`;
+        }
+        break;
+      }
+
+      case "TOOL_RESULT_TEXT_DELTA": {
+        const tc = state.activeTools.get(evt.tool_call_id);
+        if (tc) {
+          tc.output += evt.delta || "";
+          const prefix = tc.input ? `ARGS:\n${tc.input}\n\nRESULT:\n` : "";
+          tc.body.textContent = `${prefix}${tc.output}`;
+        }
+        break;
+      }
+
+      case "TOOL_RESULT_END": {
+        const tc = state.activeTools.get(evt.tool_call_id);
+        if (tc) {
+          const ok = evt.state === "success";
+          tc.summary.innerHTML = `<span>${escapeHtml(tc.name)}</span><span class="${ok ? "tool-ok" : "tool-err"}">${escapeHtml(String(evt.state || "done").toUpperCase())}</span>`;
+          if (ok && tc.name === "search_images" && tc.output) {
+            try {
+              const parsed = JSON.parse(tc.output);
+              if (Array.isArray(parsed?.images) && parsed.images.length) {
+                showReplyMedia(parsed.images);
+              }
+            } catch {
+              // ignore non-JSON tool output
+            }
+          } else if (ok && tc.name === "play_music" && tc.output) {
+            try {
+              const parsed = JSON.parse(tc.output);
+              if (parsed?.action === "play" && window.JarvisMusic) {
+                if (state.ttsEnabled && !state.pendingConfirm) {
+                  window.JarvisMusic.queuePlay(parsed);
+                } else {
+                  window.JarvisMusic.playNow(parsed);
+                }
+              }
+            } catch {
+              // ignore non-JSON tool output
+            }
+          } else if (ok && tc.name === "control_music" && tc.output) {
+            try {
+              const parsed = JSON.parse(tc.output);
+              if (parsed?.action === "control" && parsed?.command) {
+                window.JarvisMusic?.control(parsed.command);
+              }
+            } catch {
+              // ignore non-JSON tool output
+            }
+          } else if (ok && (tc.name === "open_website" || tc.name === "open_app") && tc.output && state.turnInitiatedHere) {
+            try {
+              const parsed = JSON.parse(tc.output);
+              if (tc.name === "open_website" && parsed?.url) {
+                handleOpenWebsite(parsed);
+              } else if (tc.name === "open_app" && parsed?.action === "open_app") {
+                handleOpenApp(parsed);
+              }
+            } catch {
+              // ignore non-JSON tool output
+            }
+          } else if (
+            ok &&
+            (tc.name === "add_note" || tc.name === "add_reminder" || tc.name === "remember_fact") &&
+            tc.output &&
+            state.turnInitiatedHere &&
+            window.JarvisCloud?.isSignedIn?.() &&
+            !state.syncedToolIds.has(evt.tool_call_id)
+          ) {
+            state.syncedToolIds.add(evt.tool_call_id);
+            try {
+              const parsed = JSON.parse(tc.output);
+              if (tc.name === "add_note" && parsed?.content) {
+                window.JarvisCloud.addNote(parsed.title || "Quick Note", parsed.content)
+                  .then(() => addActivity(`Saved note to cloud: ${parsed.title || "Quick Note"}`, "evt-ok"))
+                  .catch((err) => toast(`Could not save note to cloud: ${err.message || err}`, "warn"));
+              } else if (tc.name === "add_reminder" && parsed?.text) {
+                window.JarvisCloud.addReminder(parsed.text, parsed.due_at || "")
+                  .then(() => addActivity(`Saved reminder to cloud: ${parsed.text}`, "evt-ok"))
+                  .catch((err) => toast(`Could not save reminder to cloud: ${err.message || err}`, "warn"));
+              } else if (tc.name === "remember_fact" && parsed?.fact) {
+                window.JarvisCloud.addMemory(parsed.fact, parsed.category || "fact")
+                  .then(() => addActivity("Saved memory to cloud", "evt-ok"))
+                  .catch((err) => toast(`Could not save memory to cloud: ${err.message || err}`, "warn"));
+              }
+            } catch {
+              // ignore non-JSON tool output
+            }
+          }
+        }
+        setHudState("thinking", "Synthesizing answer…");
+        break;
+      }
+
+      case "REQUIRE_USER_CONFIRM":
+        playChime("confirm");
+        showConfirmation({ reply_id: evt.reply_id, tool_calls: evt.tool_calls || [] });
+        addActivity("Tool confirmation required", "evt-warn");
+        speakText(
+          `Permission required to execute ${(evt.tool_calls || []).map((t) => t.name).join(", ")}. Say approve or deny.`,
+        );
+        break;
+
+      case "REPLY_END": {
+        const finalSpeech = state.activeTextBuffer.trim();
+        const finalImgs = extractMarkdownImages(finalSpeech);
+        if (finalImgs.length) showReplyMedia(finalImgs);
+        const isBrowserTts = (state.config.active_tts_backend || "browser") === "browser";
+        const alreadyStarted = state.spokenLen > 0;
+        if (!state.pendingConfirm && isBrowserTts && state.ttsEnabled && finalSpeech) {
+          flushSpeechChunks(true);
+        }
+        state.activeReplyId = null;
+        state.activeAssistantNode = null;
+        state.activeTextEl = null;
+        state.activeTextBuffer = "";
+        state.spokenLen = 0;
+        state.turnInitiatedHere = false;
+        if (!state.pendingConfirm) {
+          if (isBrowserTts) {
+            if (!state.ttsEnabled || (!finalSpeech && !alreadyStarted) || (!state.speechQueueActive && !state.speechQueue.length)) {
+              onFinishSpeaking();
+            }
+          } else if (finalSpeech) {
+            speakText(finalSpeech);
+          } else {
+            onFinishSpeaking();
+          }
+        }
+        break;
+      }
+
+      case "INTERRUPTED":
+        state.turnInitiatedHere = false;
+        stopSpeaking();
+        hideConfirmation();
+        playChime("stop");
+        addActivity("Reply interrupted by user", "evt-warn");
+        setHudState("idle", "Interrupted — ready");
+        break;
+
+      case "ERROR":
+        state.turnInitiatedHere = false;
+        window.JarvisMusic?.flushPending?.();
+        addActivity(`Error: ${evt.message || "Unknown error"}`, "evt-err");
+        appendSystemNote(`Error: ${evt.message || "Unknown error"}`);
+        setHudState("error", "An error occurred — check telemetry log");
+        break;
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str).replace(/[&<>"']/g, (ch) => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    }[ch]));
+  }
+
+  // ------------------------------------------------------------------
+  // Confirmation Bar
+  // ------------------------------------------------------------------
+  function showConfirmation(payload) {
+    state.pendingConfirm = payload;
+    const tcs = payload.tool_calls || [];
+    elConfirmTitle.textContent = `Jarvis requests permission to run ${tcs.map((t) => t.name).join(", ")}`;
+    elConfirmDetails.textContent = tcs.map((t) => `${t.name}(${t.input || "{}"})`).join("\n");
+    elConfirmBar.hidden = false;
+    setHudState("confirm", "Awaiting approval — say “approve” or “deny”");
+  }
+
+  function hideConfirmation() {
+    state.pendingConfirm = null;
+    elConfirmBar.hidden = true;
+  }
+
+  function submitConfirmation(confirmed, allowAlways = false) {
+    if (!state.pendingConfirm) return;
+    const pending = state.pendingConfirm;
+    hideConfirmation();
+    wsSend({
+      type: "confirm",
+      reply_id: pending.reply_id,
+      decisions: (pending.tool_calls || []).map((tc) => ({
+        tool_call_id: tc.id,
+        confirmed,
+        allow_always: allowAlways,
+      })),
+    });
+    setHudState(confirmed ? "acting" : "idle", confirmed ? "Permission granted — continuing" : "Action denied");
+    addActivity(confirmed ? "Tool execution approved" : "Tool execution denied", confirmed ? "evt-ok" : "evt-warn");
+  }
+
+  // ------------------------------------------------------------------
+  // Transcript Rendering
+  // ------------------------------------------------------------------
+  function scrollTranscript() {
+    elTranscript.scrollTop = elTranscript.scrollHeight;
+  }
+
+  function removeWelcome() {
+    if (elWelcome) elWelcome.hidden = true;
+    const hint = elTranscript.querySelector(".empty-hint");
+    if (hint) hint.remove();
+  }
+
+  function appendUserMessage(text, source = "text") {
+    removeWelcome();
+    const wrap = document.createElement("div");
+    wrap.className = "msg-entry";
+    const tag = source === "voice" ? "YOU · VOICE" : "YOU";
+    wrap.innerHTML = `<div class="msg-header"><span class="msg-role-user">${tag}</span><span class="msg-time">${timeLabel()}</span></div><div class="msg-text"></div>`;
+    wrap.querySelector(".msg-text").textContent = text;
+    elTranscript.appendChild(wrap);
+    scrollTranscript();
+  }
+
+  function createAssistantNode() {
+    removeWelcome();
+    const wrap = document.createElement("div");
+    wrap.className = "msg-entry";
+    wrap.innerHTML = `<div class="msg-header"><span class="msg-role-assistant">JARVIS</span><span class="msg-time">${timeLabel()}</span></div><div class="msg-text"></div>`;
+    elTranscript.appendChild(wrap);
+    scrollTranscript();
+    return wrap;
+  }
+
+  function appendSystemNote(text, { preserveWelcome = false } = {}) {
+    if (!preserveWelcome) removeWelcome();
+    const wrap = document.createElement("div");
+    wrap.className = "msg-entry";
+    wrap.innerHTML = `<div class="msg-header"><span class="msg-role-system">SYSTEM</span><span class="msg-time">${timeLabel()}</span></div><div class="msg-text"></div>`;
+    wrap.querySelector(".msg-text").textContent = text;
+    elTranscript.appendChild(wrap);
+    scrollTranscript();
+  }
+
+  function sendUserMessage(rawText, source = "text") {
+    const text = (rawText || "").trim();
+    if (!text) return;
+
+    // Handy slash commands
+    if (text === "/clear") {
+      wsSend({ type: "new_session" });
+      elTranscript.innerHTML = "";
+      clearLiveMedia();
+      if (elWelcome) elWelcome.hidden = false;
+      appendSystemNote("Started a fresh session.", { preserveWelcome: true });
+      return;
+    }
+    if (text === "/help") {
+      appendSystemNote(
+        "Voice: click orb or press Space. Wake word: toggle WAKE. Interrupt: Esc. Slash commands: /clear, /help, /settings.",
+      );
+      return;
+    }
+    if (text === "/settings") {
+      openSettings();
+      return;
+    }
+
+    stopSpeaking();
+    unlockSpeechSynthesis();
+    state.turnInitiatedHere = Boolean(wsSend({ type: "message", text, source }));
+  }
+
+  // ------------------------------------------------------------------
+  // Telemetry & Side Panels
+  // ------------------------------------------------------------------
+  function setGauge(arcId, valId, pct) {
+    const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+    const arc = $(arcId);
+    const val = $(valId);
+    arc.style.strokeDashoffset = String(CIRCUMFERENCE * (1 - clamped / 100));
+    arc.classList.toggle("warn", clamped >= 75 && clamped < 90);
+    arc.classList.toggle("crit", clamped >= 90);
+    val.textContent = String(Math.round(clamped));
+  }
+
+  function applyTelemetry(payload) {
+    if (!payload) return;
+    const sys = payload.system;
+    if (sys) {
+      $("host-badge").textContent = (sys.hostname || "HOST").toUpperCase();
+      setGauge("gauge-cpu", "val-cpu", sys.cpu_percent);
+      setGauge("gauge-mem", "val-mem", sys.memory_percent);
+      setGauge("gauge-disk", "val-disk", sys.disk_percent);
+      $("mini-cpu").textContent = `${Math.round(sys.cpu_percent || 0)}%`;
+      $("mini-mem").textContent = `${Math.round(sys.memory_percent || 0)}%`;
+      $("mini-disk").textContent = `${Math.round(sys.disk_percent || 0)}%`;
+      const setBar = (id, pct) => {
+        const el = $(id);
+        if (!el) return;
+        const c = Math.max(0, Math.min(100, Number(pct) || 0));
+        el.style.width = `${c.toFixed(1)}%`;
+        el.classList.toggle("warn", c >= 75 && c < 90);
+        el.classList.toggle("crit", c >= 90);
+      };
+      setBar("bar-cpu", sys.cpu_percent);
+      setBar("bar-mem", sys.memory_percent);
+      setBar("bar-disk", sys.disk_percent);
+      $("spec-os").textContent = (sys.os || "--").replace(/^Linux\s+/, "Linux ");
+      $("spec-uptime").textContent = formatUptime(sys.uptime_seconds || 0);
+      $("spec-ram").textContent = `${sys.memory_used_gb}/${sys.memory_total_gb}G`;
+      $("spec-procs").textContent = String(sys.process_count ?? "--");
+      $("spec-load").textContent = Array.isArray(sys.load_avg) && sys.load_avg.length ? String(sys.load_avg[0]) : "--";
+    }
+    if (Array.isArray(payload.timers)) {
+      state.timers = payload.timers;
+      renderTimers();
+    }
+    if (Array.isArray(payload.tasks)) {
+      state.tasks = payload.tasks;
+      renderTasks();
+    }
+  }
+
+  function updateDrawerBadges() {
+    const sysCount = state.timers.length + state.reminders.filter((r) => !r.completed).length;
+    const sysBadge = $("badge-systems");
+    if (sysBadge) {
+      sysBadge.textContent = String(sysCount);
+      sysBadge.hidden = sysCount === 0;
+    }
+    const arcCount = state.tasks.length + state.memories.length + state.notes.length;
+    const arcBadge = $("badge-console");
+    if (arcBadge) {
+      arcBadge.textContent = String(arcCount);
+      arcBadge.hidden = arcCount === 0;
+    }
+  }
+
+  function renderTimers() {
+    if (!state.timers.length) {
+      elTimersList.innerHTML = '<p class="empty-hint">No active timers</p>';
+      elFloatingTimer.hidden = true;
+      updateDrawerBadges();
+      return;
+    }
+    const nowMs = Date.now();
+    const soonest = state.timers[0];
+    if (soonest) {
+      elFloatingTimer.hidden = false;
+      elFloatingTimer.textContent = `⏱ ${soonest.label} · ${formatDuration(Math.max(0, (soonest.ends_at_ms - nowMs) / 1000))}`;
+    }
+    updateDrawerBadges();
+    elTimersList.innerHTML = "";
+    for (const t of state.timers) {
+      const rem = Math.max(0, (t.ends_at_ms - nowMs) / 1000);
+      const pct = t.duration_seconds > 0 ? Math.max(0, Math.min(100, (rem / t.duration_seconds) * 100)) : 0;
+      const row = document.createElement("div");
+      row.className = "data-row";
+      row.innerHTML = `
+        <div class="data-row-top">
+          <span class="data-row-text">${escapeHtml(t.label)}</span>
+          <span class="timer-remaining">${formatDuration(rem)}</span>
+          <button class="row-btn danger" type="button" title="Cancel timer">×</button>
+        </div>
+        <div class="timer-bar"><div class="timer-bar-fill" style="width:${pct.toFixed(1)}%"></div></div>
+      `;
+      row.querySelector("button").addEventListener("click", () => {
+        if (!wsSend({ type: "delete_timer", id: t.id })) {
+          fetch(`/api/timers/${encodeURIComponent(t.id)}`, { method: "DELETE" }).catch(() => {});
+        }
+      });
+      elTimersList.appendChild(row);
+    }
+  }
+
+  function renderReminders() {
+    const active = state.reminders.filter((r) => !r.completed);
+    $("count-reminders").textContent = String(active.length);
+    if (!state.reminders.length) {
+      elRemindersList.innerHTML = '<p class="empty-hint">All clear — no pending reminders</p>';
+      return;
+    }
+    elRemindersList.innerHTML = "";
+    for (const r of state.reminders) {
+      const row = document.createElement("div");
+      row.className = `data-row ${r.completed ? "completed" : ""}`;
+      const dueStr = r.due_at ? new Date(r.due_at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "No due time";
+      row.innerHTML = `
+        <div class="data-row-top">
+          <span class="data-row-text">${escapeHtml(r.text)}</span>
+          <div class="row-actions">
+            ${r.completed ? "" : '<button class="row-btn ok" type="button" title="Complete">✓</button>'}
+            <button class="row-btn danger" type="button" title="Delete">×</button>
+          </div>
+        </div>
+        <div class="data-row-meta"><span>${escapeHtml(dueStr)}</span></div>
+      `;
+      const okBtn = row.querySelector(".ok");
+      if (okBtn) {
+        okBtn.addEventListener("click", () => {
+          if (window.JarvisCloud?.isSignedIn?.()) {
+            window.JarvisCloud.completeReminder(r.id).catch((err) => toast(err.message, "warn"));
+            return;
+          }
+          if (!wsSend({ type: "complete_reminder", id: r.id })) {
+            fetch(`/api/reminders/${encodeURIComponent(r.id)}/complete`, { method: "POST" }).catch(() => {});
+          }
+        });
+      }
+      row.querySelector(".danger").addEventListener("click", () => {
+        if (window.JarvisCloud?.isSignedIn?.()) {
+          window.JarvisCloud.deleteReminder(r.id).catch((err) => toast(err.message, "warn"));
+          return;
+        }
+        if (!wsSend({ type: "delete_reminder", id: r.id })) {
+          fetch(`/api/reminders/${encodeURIComponent(r.id)}`, { method: "DELETE" }).catch(() => {});
+        }
+      });
+      elRemindersList.appendChild(row);
+    }
+  }
+
+  function renderTasks() {
+    $("count-tasks").textContent = String(state.tasks.length);
+    if (!state.tasks.length) {
+      elTasksList.innerHTML = '<p class="empty-hint">AgentScope tasks appear here during multi-step work.</p>';
+      return;
+    }
+    elTasksList.innerHTML = "";
+    for (const task of state.tasks) {
+      const row = document.createElement("div");
+      row.className = `data-row ${task.state === "completed" ? "completed" : ""}`;
+      row.innerHTML = `
+        <div class="data-row-top">
+          <span class="data-row-text">${escapeHtml(task.subject)}</span>
+          <span class="task-state ${escapeHtml(task.state)}">${escapeHtml(String(task.state).replace("_", " "))}</span>
+        </div>
+        ${task.description ? `<div class="data-row-meta"><span>${escapeHtml(task.description.slice(0, 120))}</span></div>` : ""}
+      `;
+      elTasksList.appendChild(row);
+    }
+  }
+
+  function renderMemories() {
+    $("count-memory").textContent = String(state.memories.length);
+    if (!state.memories.length) {
+      elMemoryList.innerHTML = '<p class="empty-hint">Nothing stored yet. Tell Jarvis “Remember…”</p>';
+      return;
+    }
+    elMemoryList.innerHTML = "";
+    for (const m of state.memories) {
+      const row = document.createElement("div");
+      row.className = "data-row";
+      row.innerHTML = `
+        <div class="data-row-top">
+          <span class="data-row-text">${escapeHtml(m.fact)}</span>
+          <button class="row-btn danger" type="button" title="Forget">×</button>
+        </div>
+        <div class="data-row-meta"><span>${escapeHtml((m.category || "general").toUpperCase())}</span></div>
+      `;
+      row.querySelector("button").addEventListener("click", () => {
+        if (window.JarvisCloud?.isSignedIn?.()) {
+          window.JarvisCloud.deleteMemory(m.id).catch((err) => toast(err.message, "warn"));
+          return;
+        }
+        if (!wsSend({ type: "delete_memory", id: m.id })) {
+          fetch(`/api/memory/${encodeURIComponent(m.id)}`, { method: "DELETE" }).catch(() => {});
+        }
+      });
+      elMemoryList.appendChild(row);
+    }
+  }
+
+  function renderNotes() {
+    $("count-notes").textContent = String(state.notes.length);
+    if (!state.notes.length) {
+      elNotesList.innerHTML = '<p class="empty-hint">No notes saved yet.</p>';
+      return;
+    }
+    elNotesList.innerHTML = "";
+    for (const n of state.notes) {
+      const row = document.createElement("div");
+      row.className = "data-row";
+      row.innerHTML = `
+        <div class="data-row-top">
+          <span class="data-row-text">${escapeHtml(n.content)}</span>
+          <button class="row-btn danger" type="button" title="Delete">×</button>
+        </div>
+        <div class="data-row-meta"><span>${escapeHtml(n.title || "Note")}</span></div>
+      `;
+      row.querySelector("button").addEventListener("click", () => {
+        if (window.JarvisCloud?.isSignedIn?.()) {
+          window.JarvisCloud.deleteNote(n.id).catch((err) => toast(err.message, "warn"));
+          return;
+        }
+        if (!wsSend({ type: "delete_note", id: n.id })) {
+          fetch(`/api/notes/${encodeURIComponent(n.id)}`, { method: "DELETE" }).catch(() => {});
+        }
+      });
+      elNotesList.appendChild(row);
+    }
+  }
+
+  function renderAllLists() {
+    renderTimers();
+    renderReminders();
+    renderTasks();
+    renderMemories();
+    renderNotes();
+    updateDrawerBadges();
+  }
+
+  function applyConfigUI(cfg) {
+    if (!cfg) return;
+    state.config = cfg;
+    if (cfg.mode === "llm" && cfg.active_provider) {
+      elModeLabel.textContent = `${cfg.active_provider.toUpperCase()}`;
+    } else {
+      elModeLabel.textContent = "LOCAL";
+    }
+    elPermSelect.value = cfg.permission_mode || "default";
+    state.wakeWord = (cfg.wake_word || "jarvis").toLowerCase();
+    $("spec-voice").textContent = (cfg.active_tts_backend || "browser").toUpperCase();
+    syncVoiceButtons();
+
+    // Sync settings fields
+    $("cfg-provider").value = cfg.provider || "auto";
+    $("cfg-model").value = cfg.model || "";
+    $("cfg-openai-base").value = cfg.openai_base_url || "";
+    const ollamaHost = cfg.ollama_host || "";
+    $("cfg-ollama-host").value = ollamaHost.replace(/\/$/, "") === "http://127.0.0.1:11434" ? "" : ollamaHost;
+    $("cfg-tts").value = cfg.tts_provider || "auto";
+    $("cfg-wake-word").value = cfg.wake_word || "jarvis";
+    $("cfg-user-name").value = cfg.user_name || "Sir";
+    const configured = Object.entries(cfg.configured_providers || {})
+      .filter(([, ok]) => ok)
+      .map(([k]) => k);
+    $("cfg-key-status").textContent = configured.length
+      ? `Configured: ${configured.join(", ")}`
+      : "No API keys configured yet (running Local Command Mode).";
+    syncModelPlaceholder();
+  }
+
+  function syncModelPlaceholder() {
+    const provider = $("cfg-provider").value;
+    const defaults = state.config.default_models || {
+      openai: "gpt-4o-mini",
+      anthropic: "claude-sonnet-4-5",
+      gemini: "gemini-3.5-flash-lite",
+      dashscope: "qwen-plus",
+      deepseek: "deepseek-chat",
+      ollama: "qwen2.5:7b",
+    };
+    const modelInput = $("cfg-model");
+    if (defaults[provider]) {
+      modelInput.placeholder = `Default: ${defaults[provider]}`;
+    } else {
+      modelInput.placeholder = "Leave blank for provider default";
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Slide-over Drawer Manager
+  // ------------------------------------------------------------------
+  function closeAllDrawers() {
+    elSystemsDrawer.hidden = true;
+    elConsoleDrawer.hidden = true;
+    elSettingsDrawer.hidden = true;
+    elDrawerBackdrop.hidden = true;
+    $("btn-drawer-systems").setAttribute("aria-expanded", "false");
+    $("btn-drawer-console").setAttribute("aria-expanded", "false");
+    $("btn-settings").setAttribute("aria-expanded", "false");
+  }
+
+  function openDrawer(kind) {
+    closeAllDrawers();
+    elDrawerBackdrop.hidden = false;
+    if (kind === "systems") {
+      elSystemsDrawer.hidden = false;
+      $("btn-drawer-systems").setAttribute("aria-expanded", "true");
+    } else if (kind === "console") {
+      elConsoleDrawer.hidden = false;
+      $("btn-drawer-console").setAttribute("aria-expanded", "true");
+    } else if (kind === "settings") {
+      elSettingsDrawer.hidden = false;
+      $("btn-settings").setAttribute("aria-expanded", "true");
+      elCfgFeedback.textContent = "";
+      $("cfg-api-key").value = "";
+      window.JarvisMusic?.updateSettingsUI?.();
+    }
+  }
+
+  function openSettings() {
+    openDrawer("settings");
+  }
+
+  function closeSettings() {
+    closeAllDrawers();
+  }
+
+  // ------------------------------------------------------------------
+  // Wire Event Listeners
+  // ------------------------------------------------------------------
+  elOrbTrigger.addEventListener("click", toggleMic);
+  elBtnMic.addEventListener("click", toggleMic);
+  elBtnWake.addEventListener("click", toggleWakeWord);
+
+  $("btn-drawer-systems").addEventListener("click", () => openDrawer("systems"));
+  $("btn-close-systems").addEventListener("click", closeAllDrawers);
+  $("btn-drawer-console").addEventListener("click", () => openDrawer("console"));
+  $("btn-close-console").addEventListener("click", closeAllDrawers);
+  elFloatingTimer.addEventListener("click", () => openDrawer("systems"));
+  elDrawerBackdrop.addEventListener("click", closeAllDrawers);
+
+  elBtnTts.addEventListener("click", () => {
+    state.ttsEnabled = !state.ttsEnabled;
+    if (!state.ttsEnabled) stopSpeaking();
+    syncVoiceButtons();
+  });
+
+  elBtnInterrupt.addEventListener("click", () => {
+    stopSpeaking();
+    wsSend({ type: "interrupt" });
+  });
+
+  elPermSelect.addEventListener("change", () => {
+    wsSend({ type: "set_permission_mode", mode: elPermSelect.value });
+  });
+
+  $("btn-new-session").addEventListener("click", () => {
+    stopSpeaking();
+    wsSend({ type: "new_session" });
+    elTranscript.innerHTML = "";
+    clearLiveMedia();
+    if (elWelcome) elWelcome.hidden = false;
+    appendSystemNote("New session initialized.", { preserveWelcome: true });
+  });
+
+  $("btn-settings").addEventListener("click", openSettings);
+  $("btn-close-settings").addEventListener("click", closeSettings);
+
+  $("btn-confirm-approve").addEventListener("click", () => submitConfirmation(true, false));
+  $("btn-confirm-always").addEventListener("click", () => submitConfirmation(true, true));
+  $("btn-confirm-deny").addEventListener("click", () => submitConfirmation(false, false));
+
+  $("form-chat").addEventListener("submit", (e) => {
+    e.preventDefault();
+    unlockSpeechSynthesis();
+    const val = elInputCmd.value.trim();
+    if (!val) return;
+    elInputCmd.value = "";
+    sendUserMessage(val, "text");
+  });
+
+  document.addEventListener("click", (e) => {
+    const chip = e.target.closest(".prompt-chip");
+    if (chip && chip.dataset.prompt) {
+      unlockSpeechSynthesis();
+      sendUserMessage(chip.dataset.prompt, "text");
+    }
+  });
+
+  // Quick timers
+  $("btn-timer-1m").addEventListener("click", () => {
+    playChime("wake");
+    if (!wsSend({ type: "create_timer", seconds: 60, label: "1m Timer" })) {
+      fetch("/api/timers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ seconds: 60, label: "1m Timer" }),
+      }).catch(() => {});
+    }
+  });
+  $("btn-timer-5m").addEventListener("click", () => {
+    playChime("wake");
+    if (!wsSend({ type: "create_timer", seconds: 300, label: "5m Timer" })) {
+      fetch("/api/timers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ seconds: 300, label: "5m Timer" }),
+      }).catch(() => {});
+    }
+  });
+
+  // Forms for reminders, memory, notes
+  $("form-reminder").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = $("input-reminder-text").value.trim();
+    const due = $("input-reminder-due").value.trim();
+    if (!text) return;
+    $("input-reminder-text").value = "";
+    $("input-reminder-due").value = "";
+    if (window.JarvisCloud?.isSignedIn?.()) {
+      try {
+        await window.JarvisCloud.addReminder(text, due);
+      } catch (err) {
+        toast(err.message, "warn");
+      }
+      return;
+    }
+    if (!wsSend({ type: "create_reminder", text, due })) {
+      fetch("/api/reminders", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, due }),
+      }).catch(() => {});
+    }
+  });
+
+  $("form-memory").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fact = $("input-memory-fact").value.trim();
+    if (!fact) return;
+    $("input-memory-fact").value = "";
+    if (window.JarvisCloud?.isSignedIn?.()) {
+      try {
+        await window.JarvisCloud.addMemory(fact, "fact");
+      } catch (err) {
+        toast(err.message, "warn");
+      }
+      return;
+    }
+    if (!wsSend({ type: "create_memory", fact, category: "fact" })) {
+      fetch("/api/memory", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fact, category: "fact" }),
+      }).catch(() => {});
+    }
+  });
+
+  $("form-note").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const content = $("input-note-content").value.trim();
+    if (!content) return;
+    $("input-note-content").value = "";
+    const title = content.slice(0, 32);
+    if (window.JarvisCloud?.isSignedIn?.()) {
+      try {
+        await window.JarvisCloud.addNote(title, content);
+      } catch (err) {
+        toast(err.message, "warn");
+      }
+      return;
+    }
+    if (!wsSend({ type: "create_note", title, content })) {
+      fetch("/api/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title, content }),
+      }).catch(() => {});
+    }
+  });
+
+  // Right-rail tabs
+  const tabs = document.querySelectorAll(".tab-btn");
+  tabs.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      tabs.forEach((t) => {
+        t.classList.remove("is-active");
+        t.setAttribute("aria-selected", "false");
+      });
+      document.querySelectorAll(".tab-pane").forEach((p) => {
+        p.classList.remove("is-active");
+        p.hidden = true;
+      });
+      btn.classList.add("is-active");
+      btn.setAttribute("aria-selected", "true");
+      const target = $(btn.getAttribute("aria-controls"));
+      if (target) {
+        target.classList.add("is-active");
+        target.hidden = false;
+      }
+    });
+  });
+
+  // Settings form
+  const syncRangePct = (el) => {
+    if (!el) return;
+    const min = Number(el.min || 0);
+    const max = Number(el.max || 100);
+    const pct = max > min ? ((Number(el.value) - min) / (max - min)) * 100 : 0;
+    el.style.setProperty("--pct", `${Math.max(0, Math.min(100, pct)).toFixed(1)}%`);
+  };
+  const elSpeechRate = $("cfg-speech-rate");
+  const elSpeechPitch = $("cfg-speech-pitch");
+  elSpeechRate.value = String(state.speechRate);
+  syncRangePct(elSpeechRate);
+  $("val-speech-rate").textContent = `${state.speechRate.toFixed(2)}x`;
+  elSpeechPitch.value = String(state.speechPitch);
+  syncRangePct(elSpeechPitch);
+  $("val-speech-pitch").textContent = state.speechPitch.toFixed(2);
+
+  elSpeechRate.addEventListener("input", (e) => {
+    state.speechRate = Number(e.target.value);
+    syncRangePct(e.target);
+    $("val-speech-rate").textContent = `${state.speechRate.toFixed(2)}x`;
+    localStorage.setItem("jarvis_speech_rate", String(state.speechRate));
+  });
+  elSpeechPitch.addEventListener("input", (e) => {
+    state.speechPitch = Number(e.target.value);
+    syncRangePct(e.target);
+    $("val-speech-pitch").textContent = state.speechPitch.toFixed(2);
+    localStorage.setItem("jarvis_speech_pitch", String(state.speechPitch));
+  });
+  $("cfg-browser-voice").addEventListener("change", (e) => {
+    state.selectedVoiceName = e.target.value;
+    localStorage.setItem("jarvis_voice_name", state.selectedVoiceName);
+  });
+  $("btn-test-voice").addEventListener("click", () => {
+    unlockSpeechSynthesis();
+    speakWithBrowser(`Good day, ${state.config.user_name || "Sir"}. All core systems are online and awaiting your command.`);
+  });
+  $("cfg-provider").addEventListener("change", () => {
+    $("cfg-model").value = "";
+    syncModelPlaceholder();
+  });
+  $("cfg-auto-listen").addEventListener("change", (e) => {
+    state.autoListenAfterSpeak = e.target.checked;
+  });
+
+  const elBtnYtLink = $("btn-youtube-link");
+  const elYtStatus = $("cfg-youtube-status");
+  if (elBtnYtLink) {
+    elBtnYtLink.addEventListener("click", async () => {
+      if (!window.JarvisCloud?.linkYouTube) {
+        if (elYtStatus) elYtStatus.textContent = "Google auth client is still loading — try again in a moment.";
+        return;
+      }
+      elBtnYtLink.disabled = true;
+      try {
+        const res = await window.JarvisCloud.linkYouTube();
+        if (res?.ok) {
+          if (elYtStatus) {
+            elYtStatus.textContent = res.hasToken
+              ? `YouTube linked: ${res.user} (playlist read scope granted).`
+              : `Linked Google account: ${res.user}.`;
+          }
+          elBtnYtLink.textContent = "LINKED";
+          toast("YouTube account linked.");
+        } else {
+          if (elYtStatus) elYtStatus.textContent = res?.error || "Could not link YouTube account.";
+          toast(res?.error || "Could not link YouTube account.", "warn");
+        }
+      } finally {
+        elBtnYtLink.disabled = false;
+      }
+    });
+  }
+
+  $("form-settings").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    elCfgFeedback.textContent = "Applying…";
+    elCfgFeedback.className = "cfg-feedback";
+
+    const payload = {
+      provider: $("cfg-provider").value,
+      model: $("cfg-model").value.trim(),
+      api_key: $("cfg-api-key").value.trim(),
+      api_key_provider: $("cfg-provider").value,
+      openai_base_url: $("cfg-openai-base").value.trim(),
+      ollama_host: $("cfg-ollama-host").value.trim(),
+      tts_provider: $("cfg-tts").value,
+      wake_word: $("cfg-wake-word").value.trim() || "jarvis",
+      user_name: $("cfg-user-name").value.trim() || "Sir",
+      persist: $("cfg-persist-env").checked,
+    };
+
+    if (wsSend({ type: "update_config", payload })) {
+      return;
+    }
+
+    try {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        elCfgFeedback.textContent = data.error || "Failed to update configuration.";
+        elCfgFeedback.className = "cfg-feedback err";
+        return;
+      }
+      applyConfigUI(data);
+      $("cfg-api-key").value = "";
+      elCfgFeedback.textContent = `Applied (${data.mode === "llm" ? `${data.active_provider} · ${data.active_model}` : "Local Command Mode"}).`;
+    } catch (err) {
+      elCfgFeedback.textContent = `Request failed: ${err.message}`;
+      elCfgFeedback.className = "cfg-feedback err";
+    }
+  });
+
+  // Global keyboard shortcuts
+  window.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName) || "";
+    const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    if (e.key === "Escape") {
+      if (!elDrawerBackdrop.hidden) {
+        closeAllDrawers();
+        return;
+      }
+      stopSpeaking();
+      wsSend({ type: "interrupt" });
+    } else if (e.key === " " && !inInput && elDrawerBackdrop.hidden) {
+      e.preventDefault();
+      toggleMic();
+    } else if ((e.ctrlKey || e.metaKey) && e.key === "/") {
+      e.preventDefault();
+      elInputCmd.focus();
+    }
+  });
+
+  // Wire Firebase Auth & Firestore listeners (loaded as ES module)
+  const elAuthWrap = $("auth-wrap");
+  const elBtnAuth = $("btn-auth");
+  const elBtnAccount = $("btn-account");
+  const elAccountImg = $("account-avatar-img");
+  const elAccountInit = $("account-avatar-initial");
+  const elAccountName = $("account-name");
+  const elAccountPop = $("account-popover");
+  const elAccountPopName = $("account-pop-name");
+  const elAccountPopEmail = $("account-pop-email");
+  const elBtnSwitchAccount = $("btn-switch-account");
+  const elBtnSignOut = $("btn-sign-out");
+
+  function closeAccountMenu() {
+    if (elAccountPop) elAccountPop.hidden = true;
+    if (elBtnAccount) elBtnAccount.setAttribute("aria-expanded", "false");
+  }
+
+  function bindCloud() {
+    if (!window.JarvisCloud) return;
+    window.JarvisCloud.on("auth", ({ enabled, user }) => {
+      if (elAuthWrap) elAuthWrap.hidden = !enabled;
+      if (!enabled) return;
+      closeAccountMenu();
+      if (user) {
+        const displayFull = (user.displayName || user.email || "Account").trim();
+        const first = displayFull.split(/\s+|@/)[0] || "Account";
+        const initial = (first[0] || "A").toUpperCase();
+        if (elBtnAuth) elBtnAuth.hidden = true;
+        if (elBtnAccount) elBtnAccount.hidden = false;
+        if (elAccountName) elAccountName.textContent = first;
+        if (elAccountPopName) elAccountPopName.textContent = displayFull;
+        if (elAccountPopEmail) elAccountPopEmail.textContent = user.email || "";
+        if (elAccountInit) elAccountInit.textContent = initial;
+        const photo = user.photoURL && isSafeHttpsUrl(user.photoURL) ? user.photoURL : "";
+        if (elAccountImg && photo) {
+          elAccountImg.onerror = () => {
+            elAccountImg.hidden = true;
+            if (elAccountInit) elAccountInit.hidden = false;
+          };
+          elAccountImg.src = photo;
+          elAccountImg.hidden = false;
+          if (elAccountInit) elAccountInit.hidden = true;
+        } else {
+          if (elAccountImg) elAccountImg.hidden = true;
+          if (elAccountInit) elAccountInit.hidden = false;
+        }
+        addActivity(`Signed in as ${user.email || user.uid}`, "evt-ok");
+      } else {
+        if (elBtnAuth) elBtnAuth.hidden = false;
+        if (elBtnAccount) elBtnAccount.hidden = true;
+      }
+    });
+    window.JarvisCloud.on("memories", (items) => {
+      state.memories = items || [];
+      renderMemories();
+      updateDrawerBadges();
+    });
+    window.JarvisCloud.on("notes", (items) => {
+      state.notes = items || [];
+      renderNotes();
+      updateDrawerBadges();
+    });
+    window.JarvisCloud.on("reminders", (items) => {
+      state.reminders = items || [];
+      renderReminders();
+      updateDrawerBadges();
+    });
+    window.JarvisCloud.on("error", (err) => {
+      const el = document.createElement("div");
+      el.className = "toast warn";
+      el.textContent = err.error || "Cloud sync error.";
+      if (err.needsBrowserLink && err.standaloneUrl) {
+        const a = document.createElement("a");
+        a.href = err.standaloneUrl;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = "Open in Browser to Sign In";
+        el.appendChild(a);
+      }
+      elToastStack.appendChild(el);
+      setTimeout(() => el.remove(), 8000);
+    });
+    elBtnAuth?.addEventListener("click", () => {
+      window.JarvisCloud.signIn().catch(() => {});
+    });
+    elBtnAccount?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!elAccountPop) return;
+      const nextHidden = !elAccountPop.hidden;
+      elAccountPop.hidden = nextHidden;
+      elBtnAccount.setAttribute("aria-expanded", String(!nextHidden));
+    });
+    elBtnSwitchAccount?.addEventListener("click", () => {
+      closeAccountMenu();
+      const fn = window.JarvisCloud.switchAccount || window.JarvisCloud.signIn;
+      fn().catch(() => {});
+    });
+    elBtnSignOut?.addEventListener("click", () => {
+      closeAccountMenu();
+      window.JarvisCloud.signOut().catch(() => {});
+    });
+    document.addEventListener("click", (e) => {
+      if (
+        elAccountPop &&
+        !elAccountPop.hidden &&
+        !elAuthWrap?.contains(e.target) &&
+        !elAccountPop.contains(e.target)
+      ) {
+        closeAccountMenu();
+      }
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeAccountMenu();
+    });
+  }
+  if (window.JarvisCloud) {
+    bindCloud();
+  } else {
+    window.addEventListener("load", bindCloud, { once: true });
+  }
+
+  // Boot
+  syncVoiceButtons();
+  connectWS();
+})();

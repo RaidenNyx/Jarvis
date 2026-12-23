@@ -1,0 +1,115 @@
+{
+  "entities": {
+    "Memory": {
+      "title": "Memory",
+      "description": "Personal long-term memory fact or preference owned by a signed-in user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "maxLength": 128
+        },
+        "fact": {
+          "type": "string",
+          "description": "Memory text.",
+          "maxLength": 2000
+        },
+        "category": {
+          "type": "string",
+          "description": "Category label such as general, fact, preference, or project.",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO 8601 creation timestamp.",
+          "maxLength": 64
+        }
+      },
+      "required": ["ownerId", "fact", "category", "createdAt"]
+    },
+    "Note": {
+      "title": "Note",
+      "description": "Personal note owned by a signed-in user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "description": "Short note title.",
+          "maxLength": 120
+        },
+        "content": {
+          "type": "string",
+          "description": "Note body text.",
+          "maxLength": 5000
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO 8601 creation timestamp.",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO 8601 last update timestamp.",
+          "maxLength": 64
+        }
+      },
+      "required": ["ownerId", "title", "content", "createdAt", "updatedAt"]
+    },
+    "Reminder": {
+      "title": "Reminder",
+      "description": "Personal reminder owned by a signed-in user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "maxLength": 128
+        },
+        "text": {
+          "type": "string",
+          "description": "Reminder description.",
+          "maxLength": 500
+        },
+        "dueAt": {
+          "type": "string",
+          "description": "Optional ISO 8601 due timestamp or empty string.",
+          "maxLength": 64
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Whether the reminder has been completed."
+        },
+        "notified": {
+          "type": "boolean",
+          "description": "Whether the user has been notified."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "ISO 8601 creation timestamp.",
+          "maxLength": 64
+        }
+      },
+      "required": ["ownerId", "text", "dueAt", "completed", "notified", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/memories/{memoryId}": {
+      "schema": "Memory",
+      "description": "User-scoped long-term memory facts."
+    },
+    "/notes/{noteId}": {
+      "schema": "Note",
+      "description": "User-scoped quick notes."
+    },
+    "/reminders/{reminderId}": {
+      "schema": "Reminder",
+      "description": "User-scoped reminders."
+    }
+  }
+}
