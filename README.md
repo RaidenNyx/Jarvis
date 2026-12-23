@@ -1,5 +1,7 @@
 # J.A.R.V.I.S.
 
+**Live Demo:** [jarvis-hud.cloud.run](https://jarvis-hud.cloud.run)
+
 A voice-enabled personal AI assistant with a modern, movie-inspired holographic HUD powered by **AgentScope 2.0**.
 
 Jarvis runs locally or on **Google Cloud Run** with a real-time WebSocket event stream, desktop & mobile voice support, British/male voice tuning (plus **Google Gemini TTS**), an inbuilt **YouTube & Spotify music player** (including Spotify **Liked Songs** & personal playlists), zero-key live **breaking news**, **weather**, and **image search**, **Firebase Auth + Firestore** sync, multi-provider LLM support, and an offline **Local Command Mode** so it works immediately out of the box.
