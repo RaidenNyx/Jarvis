@@ -156,17 +156,19 @@ async function init() {
     enabled = true;
 
     onAuthStateChanged(auth, (user) => {
-      const wasSignedIn = Boolean(currentUser);
+      const prevUid = currentUser?.uid || null;
+      const nextUid = user?.uid || null;
       currentUser = user || null;
+      if (prevUid && prevUid !== nextUid) {
+        clearSubscriptions();
+        emit("memories", []);
+        emit("notes", []);
+        emit("reminders", []);
+      }
       if (user) {
         subscribeUserData(user.uid);
       } else {
         clearSubscriptions();
-        if (wasSignedIn) {
-          emit("memories", []);
-          emit("notes", []);
-          emit("reminders", []);
-        }
       }
       emit("auth", { enabled: true, user: currentUser });
     });
@@ -185,6 +187,7 @@ async function signIn() {
     return null;
   }
   const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
   try {
     const result = await signInWithPopup(auth, provider);
     return result.user;
@@ -253,6 +256,7 @@ window.JarvisCloud = {
     if (listeners[channel]) listeners[channel].push(fn);
   },
   signIn,
+  switchAccount: () => signIn(),
   async linkYouTube() {
     if (!enabled || !auth) return { ok: false, error: "Firebase auth is not configured." };
     const provider = new GoogleAuthProvider();

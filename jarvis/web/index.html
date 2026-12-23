@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=14" />
+  <link rel="stylesheet" href="/static/styles.css?v=19" />
 </head>
 <body>
   <div class="hud-backdrop" aria-hidden="true"></div>
@@ -43,7 +43,17 @@
           <span id="badge-console" class="tiny-badge" hidden>0</span>
         </button>
 
-        <button id="btn-auth" class="hud-auth-btn" type="button" title="Sign in with Google to sync personal data to Firestore" hidden>SIGN IN</button>
+        <div id="auth-wrap" class="auth-wrap" hidden>
+          <button id="btn-auth" class="hud-auth-btn" type="button" title="Sign in with Google to sync personal data to Firestore">SIGN IN</button>
+          <button id="btn-account" class="account-chip" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="account-popover" title="Account" hidden>
+            <span class="account-avatar-wrap">
+              <img id="account-avatar-img" class="account-avatar-img" alt="" referrerpolicy="no-referrer" hidden />
+              <span id="account-avatar-initial" class="account-avatar-initial">R</span>
+              <span class="account-online-dot" aria-hidden="true"></span>
+            </span>
+            <span id="account-name" class="account-name">Account</span>
+          </button>
+        </div>
 
         <button id="btn-settings" class="icon-btn" type="button" title="System configuration" aria-label="Open settings" aria-expanded="false" aria-controls="settings-drawer">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7">
@@ -580,10 +590,21 @@
     </form>
   </aside>
 
+  <div id="account-popover" class="account-popover" role="menu" hidden>
+    <div class="account-pop-head">
+      <strong id="account-pop-name">Account</strong>
+      <span id="account-pop-email"></span>
+    </div>
+    <div class="account-pop-actions">
+      <button id="btn-switch-account" class="account-pop-action secondary" role="menuitem" type="button">Switch account</button>
+      <button id="btn-sign-out" class="account-pop-action" role="menuitem" type="button">Sign out</button>
+    </div>
+  </div>
+
   <div id="toast-stack" class="toast-stack" aria-live="assertive"></div>
 
-  <script type="module" src="/static/firebase-client.js?v=15"></script>
+  <script type="module" src="/static/firebase-client.js?v=19"></script>
   <script src="/static/music-player.js?v=15"></script>
-  <script src="/static/app.js?v=16"></script>
+  <script src="/static/app.js?v=19"></script>
 </body>
 </html>

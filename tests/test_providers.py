@@ -305,3 +305,39 @@ async def test_play_music_spotify_and_local_fallback(tmp_path: Path) -> None:
     assert res_ctrl.tool_output == {"action": "control", "command": "pause"}
 
 
+async def test_open_website_and_open_app_safety_and_routing(tmp_path: Path) -> None:
+    import pytest
+
+    from jarvis.local_fallback import handle_local_command
+    from jarvis.tools import resolve_website_url
+
+    yt = resolve_website_url("YouTube", search="Elden Ring OST")
+    assert yt["action"] == "open_url"
+    assert yt["url"] == "https://www.youtube.com/results?search_query=Elden%20Ring%20OST"
+
+    gh = resolve_website_url("github.com")
+    assert gh["url"] == "https://github.com"
+
+    with pytest.raises(ValueError, match="Unsupported|public website|not supported|credentials"):
+        resolve_website_url("javascript:alert(1)")
+    with pytest.raises(ValueError, match="public website"):
+        resolve_website_url("localhost")
+    with pytest.raises(ValueError, match="not supported"):
+        resolve_website_url("http://127.0.0.1")
+
+    services = AssistantServices(JarvisStore(tmp_path), TimerManager())
+    r_yt = await handle_local_command("open youtube and search lo-fi beats", services)
+    assert r_yt.tool_name == "open_website"
+    assert r_yt.tool_output["url"] == "https://www.youtube.com/results?search_query=lo-fi%20beats"
+
+    r_sp = await handle_local_command("launch spotify", services)
+    assert r_sp.tool_name == "open_app"
+    assert r_sp.tool_output["scheme_url"] == "spotify:"
+    assert r_sp.tool_output["web_url"] == "https://open.spotify.com/"
+
+    toolkit = build_toolkit(services, workspace_dir=tmp_path, include_workspace_tools=False)
+    compact_names = {s["function"]["name"] for s in await toolkit.get_tool_schemas()}
+    assert "open_website" in compact_names and "open_app" in compact_names
+
+
+

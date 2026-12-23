@@ -1288,6 +1288,100 @@
     }
   }
 
+  const SAFE_APP_SCHEMES = new Set([
+    "https:",
+    "spotify:",
+    "vnd.youtube:",
+    "whatsapp:",
+    "vscode:",
+    "tg:",
+    "discord:",
+    "slack:",
+    "notion:",
+    "instagram:",
+    "zoommtg:",
+    "steam:",
+    "mailto:",
+    "tel:",
+    "sms:",
+  ]);
+
+  function isSafeLaunchUrl(raw) {
+    try {
+      const u = new URL(String(raw || ""));
+      return SAFE_APP_SCHEMES.has(u.protocol);
+    } catch {
+      return false;
+    }
+  }
+
+  function showLaunchToast(message, actions = []) {
+    const el = document.createElement("div");
+    el.className = "toast toast-launch";
+    const textEl = document.createElement("span");
+    textEl.textContent = message;
+    el.appendChild(textEl);
+
+    const valid = actions.filter((a) => a && a.url && isSafeLaunchUrl(a.url));
+    if (valid.length) {
+      const row = document.createElement("div");
+      row.className = "toast-actions";
+      for (const act of valid) {
+        const link = document.createElement("a");
+        link.className = `toast-action-link${act.secondary ? " secondary" : ""}`;
+        link.href = act.url;
+        if (act.url.startsWith("https:")) {
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+        }
+        link.textContent = act.label;
+        row.appendChild(link);
+      }
+      el.appendChild(row);
+    }
+    elToastStack.appendChild(el);
+    setTimeout(() => el.remove(), 11000);
+  }
+
+  function handleOpenWebsite(payload) {
+    const url = String(payload?.url || "");
+    if (!isSafeHttpsUrl(url)) return;
+    const label = String(payload?.label || "Website");
+    let opened = false;
+    try {
+      opened = Boolean(window.open(url, "_blank", "noopener,noreferrer"));
+    } catch {
+      opened = false;
+    }
+    showLaunchToast(
+      opened ? `Opened ${label} in a new tab.` : `Popup blocked — tap below to open ${label}.`,
+      [{ label: `OPEN ${label.toUpperCase()} ↗`, url }],
+    );
+  }
+
+  function handleOpenApp(payload) {
+    const appLabel = String(payload?.app || "App");
+    if (payload?.local_launched) {
+      toast(`Launched ${appLabel} on your computer.`);
+      return;
+    }
+    const actions = [];
+    if (payload?.scheme_url && isSafeLaunchUrl(payload.scheme_url)) {
+      actions.push({ label: `OPEN ${appLabel.toUpperCase()} APP`, url: payload.scheme_url });
+    }
+    if (payload?.web_url && isSafeHttpsUrl(payload.web_url)) {
+      actions.push({
+        label: actions.length ? "OPEN WEB ↗" : `OPEN ${appLabel.toUpperCase()} ↗`,
+        url: payload.web_url,
+        secondary: actions.length > 0,
+      });
+    }
+    showLaunchToast(
+      payload?.note || (actions.length ? `Tap to open ${appLabel}.` : `Cannot launch ${appLabel} remotely.`),
+      actions,
+    );
+  }
+
   function extractMarkdownImages(text) {
     const found = [];
     const seen = new Set();
@@ -1469,6 +1563,17 @@
               const parsed = JSON.parse(tc.output);
               if (parsed?.action === "control" && parsed?.command) {
                 window.JarvisMusic?.control(parsed.command);
+              }
+            } catch {
+              // ignore non-JSON tool output
+            }
+          } else if (ok && (tc.name === "open_website" || tc.name === "open_app") && tc.output && state.turnInitiatedHere) {
+            try {
+              const parsed = JSON.parse(tc.output);
+              if (tc.name === "open_website" && parsed?.url) {
+                handleOpenWebsite(parsed);
+              } else if (tc.name === "open_app" && parsed?.action === "open_app") {
+                handleOpenApp(parsed);
               }
             } catch {
               // ignore non-JSON tool output
@@ -2322,20 +2427,56 @@
   });
 
   // Wire Firebase Auth & Firestore listeners (loaded as ES module)
+  const elAuthWrap = $("auth-wrap");
   const elBtnAuth = $("btn-auth");
+  const elBtnAccount = $("btn-account");
+  const elAccountImg = $("account-avatar-img");
+  const elAccountInit = $("account-avatar-initial");
+  const elAccountName = $("account-name");
+  const elAccountPop = $("account-popover");
+  const elAccountPopName = $("account-pop-name");
+  const elAccountPopEmail = $("account-pop-email");
+  const elBtnSwitchAccount = $("btn-switch-account");
+  const elBtnSignOut = $("btn-sign-out");
+
+  function closeAccountMenu() {
+    if (elAccountPop) elAccountPop.hidden = true;
+    if (elBtnAccount) elBtnAccount.setAttribute("aria-expanded", "false");
+  }
+
   function bindCloud() {
     if (!window.JarvisCloud) return;
     window.JarvisCloud.on("auth", ({ enabled, user }) => {
-      elBtnAuth.hidden = !enabled;
+      if (elAuthWrap) elAuthWrap.hidden = !enabled;
       if (!enabled) return;
+      closeAccountMenu();
       if (user) {
-        const label = (user.displayName || user.email || "SIGNED IN").split(" ")[0].toUpperCase();
-        elBtnAuth.textContent = `${label} · OUT`;
-        elBtnAuth.classList.add("signed-in");
+        const displayFull = (user.displayName || user.email || "Account").trim();
+        const first = displayFull.split(/\s+|@/)[0] || "Account";
+        const initial = (first[0] || "A").toUpperCase();
+        if (elBtnAuth) elBtnAuth.hidden = true;
+        if (elBtnAccount) elBtnAccount.hidden = false;
+        if (elAccountName) elAccountName.textContent = first;
+        if (elAccountPopName) elAccountPopName.textContent = displayFull;
+        if (elAccountPopEmail) elAccountPopEmail.textContent = user.email || "";
+        if (elAccountInit) elAccountInit.textContent = initial;
+        const photo = user.photoURL && isSafeHttpsUrl(user.photoURL) ? user.photoURL : "";
+        if (elAccountImg && photo) {
+          elAccountImg.onerror = () => {
+            elAccountImg.hidden = true;
+            if (elAccountInit) elAccountInit.hidden = false;
+          };
+          elAccountImg.src = photo;
+          elAccountImg.hidden = false;
+          if (elAccountInit) elAccountInit.hidden = true;
+        } else {
+          if (elAccountImg) elAccountImg.hidden = true;
+          if (elAccountInit) elAccountInit.hidden = false;
+        }
         addActivity(`Signed in as ${user.email || user.uid}`, "evt-ok");
       } else {
-        elBtnAuth.textContent = "SIGN IN";
-        elBtnAuth.classList.remove("signed-in");
+        if (elBtnAuth) elBtnAuth.hidden = false;
+        if (elBtnAccount) elBtnAccount.hidden = true;
       }
     });
     window.JarvisCloud.on("memories", (items) => {
@@ -2368,12 +2509,37 @@
       elToastStack.appendChild(el);
       setTimeout(() => el.remove(), 8000);
     });
-    elBtnAuth.addEventListener("click", () => {
-      if (window.JarvisCloud.getUser()) {
-        window.JarvisCloud.signOut().catch(() => {});
-      } else {
-        window.JarvisCloud.signIn().catch(() => {});
+    elBtnAuth?.addEventListener("click", () => {
+      window.JarvisCloud.signIn().catch(() => {});
+    });
+    elBtnAccount?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!elAccountPop) return;
+      const nextHidden = !elAccountPop.hidden;
+      elAccountPop.hidden = nextHidden;
+      elBtnAccount.setAttribute("aria-expanded", String(!nextHidden));
+    });
+    elBtnSwitchAccount?.addEventListener("click", () => {
+      closeAccountMenu();
+      const fn = window.JarvisCloud.switchAccount || window.JarvisCloud.signIn;
+      fn().catch(() => {});
+    });
+    elBtnSignOut?.addEventListener("click", () => {
+      closeAccountMenu();
+      window.JarvisCloud.signOut().catch(() => {});
+    });
+    document.addEventListener("click", (e) => {
+      if (
+        elAccountPop &&
+        !elAccountPop.hidden &&
+        !elAuthWrap?.contains(e.target) &&
+        !elAccountPop.contains(e.target)
+      ) {
+        closeAccountMenu();
       }
+    });
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeAccountMenu();
     });
   }
   if (window.JarvisCloud) {

@@ -25,6 +25,21 @@ from .voice import synthesize_speech, transcribe_audio
 
 WEB_DIR = Path(__file__).parent / "web"
 
+INDEX_CACHE_HEADERS = {
+    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    "Pragma": "no-cache",
+    "Expires": "0",
+}
+
+
+class _RevalidatingStaticFiles(StaticFiles):
+    """StaticFiles mount that instructs browsers to revalidate via ETag."""
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+        return resp
+
 
 class JarvisHub:
     """Manages active WebSocket HUD clients, background telemetry, and agent turns."""
@@ -205,7 +220,7 @@ def create_app(
         index_file = WEB_DIR / "index.html"
         if not index_file.is_file():
             return JSONResponse({"error": "HUD frontend assets missing."}, status_code=500)
-        return FileResponse(index_file)
+        return FileResponse(index_file, headers=INDEX_CACHE_HEADERS)
 
     async def favicon(_request: Request) -> Response:
         svg = (
@@ -560,7 +575,7 @@ def create_app(
         Route("/api/voice/tts", voice_tts, methods=["POST"]),
         Route("/api/voice/stt", voice_stt, methods=["POST"]),
         WebSocketRoute("/ws", ws_endpoint),
-        Mount("/static", app=StaticFiles(directory=str(WEB_DIR)), name="static"),
+        Mount("/static", app=_RevalidatingStaticFiles(directory=str(WEB_DIR)), name="static"),
     ]
 
     app = Starlette(debug=False, routes=routes, lifespan=lifespan)

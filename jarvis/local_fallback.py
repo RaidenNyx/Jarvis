@@ -319,6 +319,63 @@ async def handle_local_command(
                 tool_output={"error": str(exc)},
             )
 
+    # Open websites or apps ("open youtube", "open youtube and search lo-fi", "launch spotify", "open calculator")
+    open_match = re.match(r"^(?:open|launch|go to|start)\s+(.+)$", raw, re.I)
+    if open_match:
+        body = open_match.group(1).strip().rstrip("?.!")
+        # Avoid intercepting "start a timer ..." or "start a reminder ..."
+        if not re.search(r"\b(timer|reminder|note|session)\b", body, re.I):
+            search_q = ""
+            and_search = re.match(r"^(.+?)\s+(?:and\s+)?(?:search(?:\s+for)?|find)\s+(.+)$", body, re.I)
+            if and_search:
+                body = and_search.group(1).strip()
+                search_q = and_search.group(2).strip()
+            body_clean = re.sub(
+                r"\s+(?:in\s+(?:the\s+)?browser|on\s+(?:the\s+)?browser|website|site)$",
+                "",
+                body,
+                flags=re.I,
+            ).strip()
+            from .tools import SITE_SHORTCUTS, lookup_app_entry
+
+            is_explicit_app = bool(re.search(r"\b(?:app|application|on\s+(?:my\s+)?(?:pc|computer|laptop|phone|mobile))\b", body, re.I))
+            is_domain = bool(re.search(r"^(?:https?://)?[a-z0-9-]+(?:\.[a-z0-9-]+)+\b", body_clean, re.I))
+            app_hit = lookup_app_entry(body)
+            site_key = body_clean.lower()
+
+            if is_explicit_app or (app_hit and not is_domain and not search_q and site_key not in ("google", "gmail", "reddit", "github", "wikipedia", "wiki", "amazon", "flipkart")):
+                if app_hit and site_key in SITE_SHORTCUTS and re.search(r"\b(?:website|site|browser)\b", body, re.I):
+                    try:
+                        res = services.open_website(body_clean, search=search_q)
+                        return LocalCommandResult(
+                            reply=f"Opening {res['label']} in your browser, {user_name}.",
+                            tool_name="open_website",
+                            tool_args={"target": body_clean, "search": search_q},
+                            tool_output=res,
+                        )
+                    except ValueError:
+                        pass
+                res = services.open_app(body)
+                return LocalCommandResult(
+                    reply=res["note"],
+                    tool_name="open_app",
+                    tool_args={"app_name": body},
+                    tool_output=res,
+                )
+
+            if site_key in SITE_SHORTCUTS or is_domain:
+                try:
+                    res = services.open_website(body_clean, search=search_q)
+                    extra = f" for '{search_q}'" if search_q else ""
+                    return LocalCommandResult(
+                        reply=f"Opening {res['label']}{extra}, {user_name}.",
+                        tool_name="open_website",
+                        tool_args={"target": body_clean, "search": search_q},
+                        tool_output=res,
+                    )
+                except ValueError as exc:
+                    return LocalCommandResult(reply=str(exc))
+
     # Music playback & controls (inbuilt YouTube / Spotify player)
     ctrl_match = re.fullmatch(
         r"(pause|resume|unpause|continue|stop|skip|next|previous|prev|mute|unmute)(?:\s+(?:the\s+)?(?:music|song|track|audio|playback|player))?",

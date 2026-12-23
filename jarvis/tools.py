@@ -250,6 +250,289 @@ def classify_music_query(query: str) -> tuple[str, str]:
     return ("track", raw)
 
 
+SITE_SHORTCUTS: dict[str, tuple[str, str, str]] = {
+    # alias -> (Display Label, base HTTPS URL, optional search URL template with {q})
+    "youtube": ("YouTube", "https://www.youtube.com/", "https://www.youtube.com/results?search_query={q}"),
+    "yt": ("YouTube", "https://www.youtube.com/", "https://www.youtube.com/results?search_query={q}"),
+    "google": ("Google", "https://www.google.com/", "https://www.google.com/search?q={q}"),
+    "gmail": ("Gmail", "https://mail.google.com/", "https://mail.google.com/mail/u/0/#search/{q}"),
+    "mail": ("Gmail", "https://mail.google.com/", ""),
+    "spotify": ("Spotify", "https://open.spotify.com/", "https://open.spotify.com/search/{q}"),
+    "github": ("GitHub", "https://github.com/", "https://github.com/search?q={q}"),
+    "reddit": ("Reddit", "https://www.reddit.com/", "https://www.reddit.com/search/?q={q}"),
+    "twitter": ("X", "https://x.com/", "https://x.com/search?q={q}"),
+    "x": ("X", "https://x.com/", "https://x.com/search?q={q}"),
+    "instagram": ("Instagram", "https://www.instagram.com/", ""),
+    "netflix": ("Netflix", "https://www.netflix.com/", ""),
+    "whatsapp": ("WhatsApp", "https://web.whatsapp.com/", ""),
+    "discord": ("Discord", "https://discord.com/app", ""),
+    "twitch": ("Twitch", "https://www.twitch.tv/", ""),
+    "maps": ("Google Maps", "https://maps.google.com/", "https://www.google.com/maps/search/{q}"),
+    "google maps": ("Google Maps", "https://maps.google.com/", "https://www.google.com/maps/search/{q}"),
+    "drive": ("Google Drive", "https://drive.google.com/", ""),
+    "google drive": ("Google Drive", "https://drive.google.com/", ""),
+    "docs": ("Google Docs", "https://docs.google.com/", ""),
+    "google docs": ("Google Docs", "https://docs.google.com/", ""),
+    "sheets": ("Google Sheets", "https://sheets.google.com/", ""),
+    "calendar": ("Google Calendar", "https://calendar.google.com/", ""),
+    "google calendar": ("Google Calendar", "https://calendar.google.com/", ""),
+    "chatgpt": ("ChatGPT", "https://chatgpt.com/", ""),
+    "wikipedia": ("Wikipedia", "https://en.wikipedia.org/", "https://en.wikipedia.org/wiki/Special:Search?search={q}"),
+    "wiki": ("Wikipedia", "https://en.wikipedia.org/", "https://en.wikipedia.org/wiki/Special:Search?search={q}"),
+    "amazon": ("Amazon", "https://www.amazon.in/", "https://www.amazon.in/s?k={q}"),
+    "flipkart": ("Flipkart", "https://www.flipkart.com/", "https://www.flipkart.com/search?q={q}"),
+    "hotstar": ("JioHotstar", "https://www.hotstar.com/", ""),
+    "jiohotstar": ("JioHotstar", "https://www.hotstar.com/", ""),
+    "prime video": ("Prime Video", "https://www.primevideo.com/", ""),
+    "linkedin": ("LinkedIn", "https://www.linkedin.com/", ""),
+    "stackoverflow": ("Stack Overflow", "https://stackoverflow.com/", "https://stackoverflow.com/search?q={q}"),
+    "notion": ("Notion", "https://www.notion.so/", ""),
+    "figma": ("Figma", "https://www.figma.com/", ""),
+    "canva": ("Canva", "https://www.canva.com/", ""),
+    "facebook": ("Facebook", "https://www.facebook.com/", ""),
+    "telegram": ("Telegram", "https://web.telegram.org/", ""),
+    "news": ("Google News", "https://news.google.com/", "https://news.google.com/search?q={q}"),
+}
+
+# Safe allowlisted app launchers: canonical key -> metadata for native deep links, web fallbacks, and local desktop execution.
+APP_REGISTRY: dict[str, dict[str, Any]] = {
+    "youtube": {
+        "label": "YouTube",
+        "scheme_url": "vnd.youtube:",
+        "web_url": "https://www.youtube.com/",
+        "darwin": "YouTube",
+        "win32": None,
+        "linux": None,
+    },
+    "spotify": {
+        "label": "Spotify",
+        "scheme_url": "spotify:",
+        "web_url": "https://open.spotify.com/",
+        "darwin": "Spotify",
+        "win32": None,
+        "linux": ["spotify"],
+    },
+    "whatsapp": {
+        "label": "WhatsApp",
+        "scheme_url": "whatsapp://",
+        "web_url": "https://web.whatsapp.com/",
+        "darwin": "WhatsApp",
+        "win32": None,
+        "linux": None,
+    },
+    "telegram": {
+        "label": "Telegram",
+        "scheme_url": "tg://",
+        "web_url": "https://web.telegram.org/",
+        "darwin": "Telegram",
+        "win32": None,
+        "linux": ["telegram-desktop"],
+    },
+    "discord": {
+        "label": "Discord",
+        "scheme_url": "discord://",
+        "web_url": "https://discord.com/app",
+        "darwin": "Discord",
+        "win32": None,
+        "linux": ["discord"],
+    },
+    "instagram": {
+        "label": "Instagram",
+        "scheme_url": "instagram://",
+        "web_url": "https://www.instagram.com/",
+        "darwin": None,
+        "win32": None,
+        "linux": None,
+    },
+    "gmail": {
+        "label": "Gmail",
+        "scheme_url": "mailto:",
+        "web_url": "https://mail.google.com/",
+        "darwin": "Mail",
+        "win32": None,
+        "linux": None,
+    },
+    "maps": {
+        "label": "Google Maps",
+        "scheme_url": "",
+        "web_url": "https://maps.google.com/",
+        "darwin": "Maps",
+        "win32": None,
+        "linux": None,
+    },
+    "calendar": {
+        "label": "Calendar",
+        "scheme_url": "",
+        "web_url": "https://calendar.google.com/",
+        "darwin": "Calendar",
+        "win32": None,
+        "linux": None,
+    },
+    "slack": {
+        "label": "Slack",
+        "scheme_url": "slack://",
+        "web_url": "https://app.slack.com/",
+        "darwin": "Slack",
+        "win32": None,
+        "linux": ["slack"],
+    },
+    "notion": {
+        "label": "Notion",
+        "scheme_url": "notion://",
+        "web_url": "https://www.notion.so/",
+        "darwin": "Notion",
+        "win32": None,
+        "linux": None,
+    },
+    "zoom": {
+        "label": "Zoom",
+        "scheme_url": "zoommtg://",
+        "web_url": "https://zoom.us/join",
+        "darwin": "zoom.us",
+        "win32": None,
+        "linux": ["zoom"],
+    },
+    "vscode": {
+        "label": "VS Code",
+        "scheme_url": "vscode://",
+        "web_url": "https://vscode.dev/",
+        "darwin": "Visual Studio Code",
+        "win32": ["code"],
+        "linux": ["code"],
+    },
+    "steam": {
+        "label": "Steam",
+        "scheme_url": "steam://",
+        "web_url": "https://store.steampowered.com/",
+        "darwin": "Steam",
+        "win32": None,
+        "linux": ["steam"],
+    },
+    "calculator": {
+        "label": "Calculator",
+        "scheme_url": "",
+        "web_url": "",
+        "darwin": "Calculator",
+        "win32": ["calc.exe"],
+        "linux": ["gnome-calculator", "kcalc"],
+    },
+    "notepad": {
+        "label": "Notepad",
+        "scheme_url": "",
+        "web_url": "",
+        "darwin": "TextEdit",
+        "win32": ["notepad.exe"],
+        "linux": ["gedit", "kate"],
+    },
+    "files": {
+        "label": "File Explorer",
+        "scheme_url": "",
+        "web_url": "",
+        "darwin": "Finder",
+        "win32": ["explorer.exe"],
+        "linux": ["nautilus", "dolphin", "thunar"],
+    },
+    "chrome": {
+        "label": "Google Chrome",
+        "scheme_url": "",
+        "web_url": "https://www.google.com/",
+        "darwin": "Google Chrome",
+        "win32": None,
+        "linux": ["google-chrome", "chromium"],
+    },
+    "phone": {
+        "label": "Phone",
+        "scheme_url": "tel:",
+        "web_url": "",
+        "darwin": None,
+        "win32": None,
+        "linux": None,
+    },
+    "messages": {
+        "label": "Messages",
+        "scheme_url": "sms:",
+        "web_url": "",
+        "darwin": "Messages",
+        "win32": None,
+        "linux": None,
+    },
+    "settings": {
+        "label": "Settings",
+        "scheme_url": "",
+        "web_url": "",
+        "darwin": "System Settings",
+        "win32": ["ms-settings:"],
+        "linux": ["gnome-control-center"],
+    },
+}
+
+_APP_ALIASES: dict[str, str] = {
+    "vs code": "vscode",
+    "visual studio code": "vscode",
+    "code": "vscode",
+    "calc": "calculator",
+    "google maps": "maps",
+    "google calendar": "calendar",
+    "file explorer": "files",
+    "explorer": "files",
+    "finder": "files",
+    "google chrome": "chrome",
+    "browser": "chrome",
+    "sms": "messages",
+    "dialer": "phone",
+    "mail": "gmail",
+    "yt": "youtube",
+    "textedit": "notepad",
+}
+
+
+def resolve_website_url(target: str, search: str = "") -> dict[str, str]:
+    """Resolve a site name or domain into a safe https:// URL (with optional search query)."""
+    raw = (target or "").strip()
+    if not raw:
+        raise ValueError("Please specify a website name or URL to open.")
+    clean_q = (search or "").strip()
+    low = raw.lower().rstrip("?.!").strip()
+    low = re.sub(r"^(?:the\s+)?(?:website|site)\s+", "", low).strip()
+    low = re.sub(r"\s+(?:website|site|on\s+(?:the\s+)?browser|in\s+(?:the\s+)?browser)$", "", low).strip()
+
+    if low in SITE_SHORTCUTS:
+        label, base_url, search_tpl = SITE_SHORTCUTS[low]
+        url = search_tpl.format(q=quote(clean_q)) if (clean_q and search_tpl) else base_url
+        return {"action": "open_url", "label": label, "url": url, "search": clean_q}
+
+    candidate = raw
+    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", candidate):
+        candidate = f"https://{candidate}"
+    parsed = urlparse(candidate)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"Unsupported URL or website '{target}'.")
+    host = parsed.hostname.lower()
+    if host in ("localhost", "metadata.google.internal") or "." not in host:
+        raise ValueError(f"Please provide a valid public website domain (got '{target}').")
+    try:
+        ipaddress.ip_address(host)
+        raise ValueError("Opening raw IP addresses is not supported.")
+    except ValueError as exc:
+        if "not supported" in str(exc):
+            raise
+    if parsed.username or parsed.password:
+        raise ValueError("URLs containing credentials are blocked.")
+
+    safe_url = parsed._replace(scheme="https").geturl()
+    label = host.removeprefix("www.")
+    return {"action": "open_url", "label": label, "url": safe_url, "search": clean_q}
+
+
+def lookup_app_entry(app_name: str) -> tuple[str, dict[str, Any]] | None:
+    """Look up a known allowlisted application entry by friendly name."""
+    low = re.sub(r"[\s?.!]+$", "", (app_name or "").strip().lower())
+    low = re.sub(r"\s+(?:app|application|on\s+(?:my\s+)?(?:pc|computer|laptop|phone|mobile|device))$", "", low).strip()
+    key = _APP_ALIASES.get(low, low)
+    entry = APP_REGISTRY.get(key)
+    return (key, entry) if entry else None
+
+
 def _wmo_description(code: int) -> str:
     mapping = {
         0: "Clear sky",
@@ -788,6 +1071,86 @@ class AssistantServices:
         """Cancel a running countdown timer by its ID."""
         return {"cancelled": self.timers.cancel(timer_id), "id": timer_id}
 
+    def open_website(self, target: str, search: str = "") -> dict[str, Any]:
+        """Open a website (e.g. 'YouTube', 'GitHub', 'openai.com') in the user's browser, optionally with a search query."""
+        return resolve_website_url(target, search=search)
+
+    def open_app(self, app_name: str) -> dict[str, Any]:
+        """Open a supported application on PC or phone via allowlisted local launch (when running locally) or native deep link / web fallback."""
+        import os
+        import shutil
+        import subprocess
+        import sys
+
+        raw_name = (app_name or "").strip()
+        if not raw_name:
+            raise ValueError("Please specify an app name to open.")
+
+        found = lookup_app_entry(raw_name)
+        if not found:
+            # Unknown app: return graceful metadata without executing arbitrary shell commands.
+            return {
+                "action": "open_app",
+                "app": raw_name,
+                "scheme_url": "",
+                "web_url": "",
+                "local_launched": False,
+                "supported_remote": False,
+                "note": f"'{raw_name}' isn't in the allowlisted app launchers. Try opening its website instead or launch it directly on your device.",
+            }
+
+        key, entry = found
+        label = str(entry["label"])
+        scheme_url = str(entry.get("scheme_url") or "")
+        web_url = str(entry.get("web_url") or "")
+
+        is_cloud = bool(os.getenv("K_SERVICE"))
+        allow_local = os.getenv("JARVIS_ALLOW_LOCAL_APPS", "1").strip().lower() not in ("0", "false", "no")
+        launched = False
+
+        if not is_cloud and allow_local:
+            try:
+                if sys.platform == "darwin" and entry.get("darwin"):
+                    subprocess.Popen(["open", "-a", str(entry["darwin"])])
+                    launched = True
+                elif sys.platform.startswith("win") and entry.get("win32"):
+                    cmd = list(entry["win32"])
+                    if cmd[0].endswith(":"):
+                        os.startfile(cmd[0])  # type: ignore[attr-defined]
+                    else:
+                        subprocess.Popen(cmd)
+                    launched = True
+                elif sys.platform.startswith("linux") and (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+                    candidates = entry.get("linux") or []
+                    for exe in candidates:
+                        exe_path = shutil.which(exe)
+                        if exe_path:
+                            subprocess.Popen([exe_path], start_new_session=True)
+                            launched = True
+                            break
+            except Exception:
+                launched = False
+
+        note = (
+            f"Launched {label} on your computer."
+            if launched
+            else (
+                f"Tap Open {label} to launch it on your device."
+                if (scheme_url or web_url)
+                else f"Browsers can't launch {label} remotely from the web HUD — run Jarvis locally on your PC to launch desktop apps directly."
+            )
+        )
+        return {
+            "action": "open_app",
+            "key": key,
+            "app": label,
+            "scheme_url": scheme_url,
+            "web_url": web_url,
+            "local_launched": launched,
+            "supported_remote": bool(scheme_url or web_url),
+            "note": note,
+        }
+
 
 def build_toolkit(
     services: AssistantServices,
@@ -806,6 +1169,8 @@ def build_toolkit(
         JarvisTool(services.search_images, is_read_only=True, auto_allow=True),
         JarvisTool(services.play_music, is_read_only=True, auto_allow=True),
         JarvisTool(services.control_music, is_read_only=True, auto_allow=True),
+        JarvisTool(services.open_website, is_read_only=True, auto_allow=True),
+        JarvisTool(services.open_app, is_read_only=True, auto_allow=True),
         JarvisTool(services.web_search, is_read_only=True, auto_allow=True),
         JarvisTool(services.fetch_url, is_read_only=True, auto_allow=True),
         JarvisTool(services.remember_fact, is_read_only=False, is_concurrency_safe=False, auto_allow=True),

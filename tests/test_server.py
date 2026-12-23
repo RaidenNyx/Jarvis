@@ -21,7 +21,12 @@ def _make_config(tmp_path: Path) -> JarvisConfig:
 def test_rest_api_and_secret_redaction(tmp_path: Path) -> None:
     app = create_app(_make_config(tmp_path))
     with TestClient(app) as client:
-        assert client.get("/").status_code == 200
+        idx_resp = client.get("/")
+        assert idx_resp.status_code == 200
+        assert "no-store" in idx_resp.headers.get("cache-control", "")
+        static_resp = client.get("/static/app.js")
+        assert static_resp.status_code == 200
+        assert "no-cache" in static_resp.headers.get("cache-control", "")
         assert client.get("/favicon.ico").status_code == 200
         assert client.get("/api/health").json()["ok"] is True
 
