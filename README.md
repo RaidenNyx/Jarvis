@@ -8,11 +8,11 @@
 
 <p>
   <a href="https://jarvis-hud.cloud.run"><img src="https://img.shields.io/badge/LIVE_DEMO-jarvis--hud.cloud.run-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=38daf8" alt="Live Demo" /></a>
-  <a href="https://github.com/RaidenNyx/Jarvis/releases/tag/v1.3.0"><img src="https://img.shields.io/badge/RELEASE-v1.3.0-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Release v1.3.0" /></a>
+  <a href="https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.0"><img src="https://img.shields.io/badge/RELEASE-v1.4.0-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Release v1.4.0" /></a>
   <img src="https://img.shields.io/badge/PYTHON-3.12%2B-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=38daf8" alt="Python 3.12+" />
   <img src="https://img.shields.io/badge/AGENTSCOPE-2.0-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=5ee7ff" alt="AgentScope 2.0" />
   <img src="https://img.shields.io/badge/CLOUD_RUN-LIVE-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=f2a93b" alt="Google Cloud Run" />
-  <img src="https://img.shields.io/badge/TESTS-23_PASSED-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="23 Tests Passing" />
+  <img src="https://img.shields.io/badge/TESTS-25_PASSED-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="25 Tests Passing" />
 </p>
 
 <p>
@@ -26,8 +26,8 @@
 </p>
 
 <p>
-  A voice-enabled personal AI assistant with a sleek, movie-inspired holographic HUD powered by <strong>AgentScope 2.0</strong>.<br />
-  Runs locally or on <strong>Google Cloud Run</strong> with real-time WebSocket streaming, <strong>18-language &amp; anime TTS voices</strong>, an inbuilt <strong>YouTube &amp; Spotify</strong> music player,<br />
+  A voice-enabled personal AI assistant with dual-mode <strong>Classic J.A.R.V.I.S. &amp; Anime Sakura OS</strong> HUD themes powered by <strong>AgentScope 2.0</strong>.<br />
+  Runs locally or on <strong>Google Cloud Run</strong> with real-time WebSocket streaming, <strong>ElevenLabs &amp; Gemini 18-language TTS voices</strong> (with automatic JA ↔ EN mode switching), an inbuilt <strong>YouTube &amp; Spotify</strong> music player,<br />
   a minimizable/maximizable <strong>YouTube video player</strong>, zero-key news, weather &amp; image search, safe website/app launchers, <strong>Firebase Auth + Firestore</strong> sync, and an offline <strong>Local Command Mode</strong>.
 </p>
 
@@ -40,24 +40,23 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>Holographic HUD &amp; Mobile Layout</h3>
+      <h3>Dual-Theme Spatial HUD &amp; Mobile Layout</h3>
       <ul>
-        <li>Frosted obsidian-and-cyan optical interface with a 60fps audio-reactive orb (<code>STANDBY</code>, <code>LISTENING</code>, <code>PROCESSING</code>, <code>EXECUTING</code>, <code>SPEAKING</code>, <code>AWAITING APPROVAL</code>, <code>ALERT</code>)</li>
+        <li><strong>Classic J.A.R.V.I.S. Mode</strong>: Smoked-obsidian studio glass, corner calibration framing, telemetry card, integrated floating command &amp; voice console row, and 60fps volumetric holographic core</li>
+        <li><strong>Anime Mode (Sakura Studio OS)</strong>: Morning-sky porcelain canvas (<code>#eef4ff → #fff1f6</code>), high-contrast frosted white surfaces, floating cherry blossoms, and a morphing <strong>5-petal Sakura Mandala</strong> core</li>
         <li>Clean main stage — full transcript stays inside <strong>ARCHIVE → CHAT</strong> alongside <strong>TASKS</strong>, <strong>MEM</strong>, <strong>NOTES</strong>, and <strong>LOG</strong></li>
-        <li>Left-rail glass <strong>TELEMETRY</strong> card (<code>CPU</code> / <code>MEM</code> / <code>DISK</code> + timer pill) paired with the docked music player on desktop</li>
-        <li>Floating voice dock (<strong>WAKE</strong> · <strong>MIC</strong> · <strong>VOICE</strong> · <strong>STOP</strong>) and command capsule with dynamic <code>390×640</code> phone scaling</li>
-        <li>Avatar/monogram account chip with unclipped popover menu (<strong>Switch account</strong> + <strong>Sign out</strong>)</li>
-        <li><code>Cache-Control: no-store</code> on <code>/</code> and <code>no-cache</code> on <code>/static/*</code> so refreshes always load the latest build</li>
+        <li>Left-rail glass <strong>TELEMETRY</strong> card paired with the docked music player on desktop and zero-overlap <code>390×640</code> phone layout</li>
+        <li>Avatar/monogram account chip with unclipped popover menu (<strong>Switch account</strong> + <strong>Sign out</strong>) and fresh-asset cache headers</li>
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>Voice Pipeline (18 Languages &amp; Anime Styles)</h3>
+      <h3>Voice Pipeline (ElevenLabs, 18 Languages &amp; Anime OS)</h3>
       <ul>
-        <li>Push-to-talk (tap orb, press <code>Space</code>, or click <strong>MIC</strong>), wake-word detection (<code>"Hey Jarvis…"</code>), barge-in (<code>Esc</code> / <strong>STOP</strong>), and voice confirmations</li>
-        <li><strong>18 languages</strong> (<code>Auto-detect</code>, English UK/US/IN, Japanese, Hindi, Spanish, French, German, Korean, Chinese, Portuguese, Italian, Arabic, Russian, Tamil, Bengali, Indonesian) synced across TTS, STT &amp; LLM replies</li>
-        <li><strong>7 voice styles</strong>: <code>J.A.R.V.I.S. (British Male)</code>, <code>Anime · Bright</code>, <code>Anime · Soft</code>, <code>Anime · Sharp</code>, <code>Anime · Shonen (Male)</code>, <code>Anime · Cool (Male)</code> &amp; <code>Warm Neutral</code></li>
-        <li><strong>Google Gemini TTS</strong> (<code>gemini-3.8-flash-lite-tts</code> via <code>v1beta</code>: <code>Charon</code>, <code>Zephyr</code>, <code>Achernar</code>, <code>Kore</code>, <code>Puck</code>, <code>Fenrir</code>, <code>Sulafat</code>)</li>
-        <li><strong>OpenAI TTS</strong>, <strong>DashScope Qwen TTS</strong> &amp; zero-key <strong>Browser SpeechSynthesis</strong> fallback + localized <strong>TEST VOICE</strong> &amp; optional Whisper STT</li>
+        <li>Push-to-talk (tap core, press <code>Space</code>, or click <strong>MIC</strong>), wake-word detection, barge-in (<code>Esc</code> / <strong>STOP</strong>), and synchronized single-stream audio queueing</li>
+        <li><strong>Auto JA ↔ EN Mode Switching</strong>: Toggling Anime Mode switches speech/STT/LLM to Japanese (<code>ja-JP</code>); returning to Classic Mode restores British English (<code>en-GB</code>)</li>
+        <li><strong>ElevenLabs Expressive TTS</strong> (<code>eleven_multilingual_v2</code>, <code>eleven_flash_v2_5</code>, <code>eleven_v3</code>) with live voice sync &amp; automatic library-voice fallback</li>
+        <li><strong>8 voice presets</strong> including <code>J.A.R.V.I.S.</code>, <code>Anime · Bright</code>, <code>Soft</code>, <code>Tsundere</code>, <code>Senpai</code>, <code>Shonen</code>, <code>Cool</code> &amp; <code>Warm</code> backed by <strong>ElevenLabs</strong>, <strong>Gemini TTS</strong>, <strong>OpenAI</strong>, <strong>DashScope</strong> &amp; browser fallback</li>
+        <li><strong>18 languages</strong> + localized <strong>TEST VOICE</strong> sample phrases &amp; optional Whisper STT</li>
       </ul>
     </td>
   </tr>
@@ -120,6 +119,7 @@
 | *"Watch Elden Ring trailer"* · *"Minimize video"* · *"Maximize video"* | Plays YouTube videos in a floating PiP player (minimizable pill / theater modal) |
 | *"Open YouTube and search lo-fi beats"* · *"Open openai.com"* | Opens safe HTTPS sites in a new tab (with fallback toast if popup-blocked) |
 | *"Open WhatsApp"* · *"Launch Spotify"* | Shows one-tap native deep-link + web fallback pills (or launches locally on PC) |
+| *"Switch to Anime mode"* · *"アニメモードにして"* · *"Classic mode"* | Switches between Sakura Studio OS (`ja-JP`) and Classic J.A.R.V.I.S. (`en-GB`) |
 | *"Save a note with the content Buy milk"* · *"Remind me in 15m"* | Saves locally and mirrors straight to Firestore when signed in |
 | *"Diagnostics"* · *"Calculate 42 * 18"* | Reports host vitals or runs safe AST math offline |
 
@@ -160,14 +160,16 @@ cp .env.example .env
 | Variable | Provider / Feature | Default |
 | --- | --- | --- |
 | `GEMINI_API_KEY` | Google Gemini (`AQ.…` or `AIza…`) | `gemini-3.5-flash-lite` (TTS: `gemini-3.8-flash-lite-tts` / `Charon`) |
+| `ELEVENLABS_API_KEY` | ElevenLabs expressive voice synthesis | Optional (`eleven_multilingual_v2` + auto voice fallback) |
 | `OPENAI_API_KEY` | OpenAI / compatible (+ optional `OPENAI_BASE_URL`) | `gpt-4o-mini` (TTS: `onyx`) |
 | `ANTHROPIC_API_KEY` | Anthropic (Claude) | `claude-sonnet-4-5` |
 | `DASHSCOPE_API_KEY` | Alibaba DashScope (Qwen) | `qwen-plus` |
 | `DEEPSEEK_API_KEY` | DeepSeek | `deepseek-chat` |
 | `OLLAMA_HOST` / `OLLAMA_MODEL` | Local Ollama | `qwen2.5:7b` |
 | `YOUTUBE_API_KEY` | Optional YouTube Data API v3 search | Falls back to zero-key search |
-| `JARVIS_VOICE_LANGUAGE` | Voice &amp; reply language (`auto`, `ja-JP`, `hi-IN`, …) | `auto` |
-| `JARVIS_VOICE_PRESET` | Voice persona (`jarvis`, `anime_bright`, `anime_soft`, `anime_tsundere`, `anime_shonen`, `anime_cool`, `warm`) | `jarvis` |
+| `JARVIS_UI_MODE` | Spatial HUD theme (`jarvis` classic or `anime` Sakura OS) | `jarvis` |
+| `JARVIS_VOICE_LANGUAGE` | Voice &amp; reply language (`auto`, `ja-JP`, `en-GB`, …) | `auto` (`ja-JP` in Anime Mode) |
+| `JARVIS_VOICE_PRESET` | Voice persona (`jarvis`, `anime_bright`, `anime_soft`, `anime_tsundere`, `anime_senpai`, `anime_shonen`, `anime_cool`, `warm`) | `jarvis` |
 | `JARVIS_COMPACT_TOOLS` | Omit coding/workspace tools to trim tokens (`1`/`true`) | `0` |
 
 <details>
@@ -218,15 +220,15 @@ jarvis/
 ├── store.py                # Thread-safe SQLite store with JSON fallback (memories, notes, reminders, sessions)
 ├── telemetry.py            # psutil host vitals & countdown TimerManager
 ├── tools.py                # JarvisTool, AST calc, SSRF-safe fetch, news/weather/images/music/video & launchers
-├── voice.py                # Multilingual Gemini/OpenAI/DashScope TTS (Charon & anime styles) + Whisper STT
-├── local_fallback.py       # Offline Local Command Mode router
+├── voice.py                # Multilingual ElevenLabs/Gemini/OpenAI/DashScope TTS + auto voice fallback & Whisper STT
+├── local_fallback.py       # Offline Local Command Mode router (including English & Japanese mode triggers)
 ├── agent.py                # JarvisAgent wrapping AgentScope 2.0 Agent, voice prompt tuning & confirmations
-├── server.py               # Starlette WebSocket + REST server, Cache-Control headers & Firebase config endpoint
+├── server.py               # Starlette WebSocket + REST server, Cache-Control headers & ElevenLabs voice endpoints
 ├── cli.py                  # Rich CLI launcher (HUD server & --cli terminal mode)
 └── web/
-    ├── index.html          # Spatial HUD shell, left-rail layout, voice options & floating video player
-    ├── styles.css          # Frosted glass obsidian/cyan theme, responsive mobile breakpoints & video PiP/theater styles
-    ├── app.js              # Orb canvas, multilingual voice pipeline, WS client, launchers, Archive & Firestore sync
+    ├── index.html          # Spatial HUD shell, corner frame, unified console row, voice options & video player
+    ├── styles.css          # Classic Obsidian Studio HUD & Anime Sky-Porcelain Sakura OS themes + mobile breakpoints
+    ├── app.js              # Dual-mode Volumetric Core / Sakura Mandala orb, sakura petals, voice queue, WS & Firestore
     ├── music-player.js     # YouTube IFrame API & Spotify OAuth PKCE / SDK / Embed player
     ├── video-player.js     # Floating minimizable/maximizable YouTube video player (PiP / pill / theater)
     └── firebase-client.js  # Firebase Auth (Google + YouTube scope, select_account) & Firestore realtime sync
@@ -240,7 +242,8 @@ jarvis/
 
 | Version | Highlights |
 | --- | --- |
-| [**v1.3.0**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.3.0) *(Latest)* | 18 voice languages (TTS/STT/LLM), 7 voice styles including 5 anime presets, and minimal floating YouTube video player (normal PiP, background-playing minimized pill, maximized theater modal) |
+| [**v1.4.0**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.0) *(Latest)* | Complete Classic Obsidian &amp; Anime Sky-Porcelain Sakura OS UI overhaul, morphing Volumetric Core / 5-petal Sakura Mandala canvas, unified floating command console, ElevenLabs anime/character TTS with auto library fallback, single-stream speech queue, and automatic Japanese (`ja-JP`) ↔ English (`en-GB`) mode switching |
+| [**v1.3.0**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.3.0) | 18 voice languages (TTS/STT/LLM), 7 voice styles including 5 anime presets, and minimal floating YouTube video player (normal PiP, background-playing minimized pill, maximized theater modal) |
 | [**v1.2.0**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.2.0) | Mobile player/orb overlap fix, avatar chip + unclipped menu (**Switch account** & **Sign out**), `open_website` / `open_app` launchers, `Cache-Control` headers, PR #1 merge |
 | [**v1.1.0**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.1.0) | Gemini 3.5 Flash-Lite + male `Charon` TTS, YouTube & Spotify music player (Liked Songs, playlists, shuffle, volume/seek), Wikimedia image search, modern frosted HUD, Firestore voice sync |
 | [**v1.0.1**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.0.1) | `AQ.` Gemini key auto-detection, provider/key mismatch guards, unconfigured Ollama ignore & better Gemini hints |
@@ -250,7 +253,7 @@ jarvis/
 ## Development &amp; Tests
 
 ```bash
-# Run Python unit & integration tests (23 tests)
+# Run Python unit & integration tests (25 tests)
 uv run pytest -v
 
 # Check frontend JavaScript syntax
