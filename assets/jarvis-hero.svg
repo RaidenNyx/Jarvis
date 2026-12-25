@@ -198,7 +198,7 @@
       <!-- Status whisper row -->
       <rect x="434" y="64" width="222" height="24" rx="12" fill="#091a28" fill-opacity="0.82" stroke="#38daf8" stroke-opacity="0.28" stroke-width="1"/>
       <circle class="led" cx="449" cy="76" r="3.6" fill="#2de1a6" filter="url(#glow-soft)"/>
-      <text x="462" y="80" class="font-mono" font-size="10.5" font-weight="600" letter-spacing="1.7" fill="#9deee0">ONLINE · RELEASE v1.2.0</text>
+      <text x="462" y="80" class="font-mono" font-size="10.5" font-weight="600" letter-spacing="1.7" fill="#9deee0">ONLINE · RELEASE v1.3.0</text>
 
       <!-- Right micro-telemetry -->
       <text x="1146" y="80" text-anchor="end" class="font-mono" font-size="10" letter-spacing="1.5" fill="#6f9bb0">CLOUD RUN · WS LIVE</text>
@@ -220,14 +220,14 @@
         <rect x="436" y="232" width="136" height="28" rx="14" fill="#091a28" fill-opacity="0.85" stroke="#38daf8" stroke-opacity="0.32"/>
         <text x="504" y="250" text-anchor="middle" fill="#c2f1fc">AGENTSCOPE 2.0</text>
 
-        <rect x="584" y="232" width="160" height="28" rx="14" fill="#091a28" fill-opacity="0.85" stroke="#38daf8" stroke-opacity="0.32"/>
-        <text x="664" y="250" text-anchor="middle" fill="#c2f1fc">GEMINI 3.5 · CHARON</text>
+        <rect x="584" y="232" width="182" height="28" rx="14" fill="#091a28" fill-opacity="0.85" stroke="#38daf8" stroke-opacity="0.32"/>
+        <text x="675" y="250" text-anchor="middle" fill="#c2f1fc">18 LANGS · ANIME TTS</text>
 
-        <rect x="756" y="232" width="162" height="28" rx="14" fill="#091a28" fill-opacity="0.85" stroke="#2de1a6" stroke-opacity="0.32"/>
-        <text x="837" y="250" text-anchor="middle" fill="#b7f7e3">YOUTUBE &amp; SPOTIFY</text>
+        <rect x="778" y="232" width="174" height="28" rx="14" fill="#091a28" fill-opacity="0.85" stroke="#2de1a6" stroke-opacity="0.32"/>
+        <text x="865" y="250" text-anchor="middle" fill="#b7f7e3">MUSIC &amp; VIDEO HUD</text>
 
-        <rect x="930" y="232" width="138" height="28" rx="14" fill="#091a28" fill-opacity="0.85" stroke="#f2a93b" stroke-opacity="0.30"/>
-        <text x="999" y="250" text-anchor="middle" fill="#ffe0ad">FIRESTORE SYNC</text>
+        <rect x="964" y="232" width="138" height="28" rx="14" fill="#091a28" fill-opacity="0.85" stroke="#f2a93b" stroke-opacity="0.30"/>
+        <text x="1033" y="250" text-anchor="middle" fill="#ffe0ad">FIRESTORE SYNC</text>
       </g>
 
       <!-- Bottom audio waveform + meta -->

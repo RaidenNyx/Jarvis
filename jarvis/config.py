@@ -40,6 +40,101 @@ VALID_PERMISSION_MODES: tuple[str, ...] = (
     "bypass",
 )
 
+VOICE_LANGUAGE_OPTIONS: tuple[dict[str, str], ...] = (
+    {"code": "auto", "label": "Auto-detect (match input)", "whisper": ""},
+    {"code": "en-GB", "label": "English (UK)", "whisper": "en"},
+    {"code": "en-US", "label": "English (US)", "whisper": "en"},
+    {"code": "en-IN", "label": "English (India)", "whisper": "en"},
+    {"code": "ja-JP", "label": "Japanese (日本語)", "whisper": "ja"},
+    {"code": "hi-IN", "label": "Hindi (हिन्दी)", "whisper": "hi"},
+    {"code": "es-ES", "label": "Spanish (Español)", "whisper": "es"},
+    {"code": "fr-FR", "label": "French (Français)", "whisper": "fr"},
+    {"code": "de-DE", "label": "German (Deutsch)", "whisper": "de"},
+    {"code": "ko-KR", "label": "Korean (한국어)", "whisper": "ko"},
+    {"code": "zh-CN", "label": "Chinese (中文)", "whisper": "zh"},
+    {"code": "pt-BR", "label": "Portuguese (Português)", "whisper": "pt"},
+    {"code": "it-IT", "label": "Italian (Italiano)", "whisper": "it"},
+    {"code": "ar-SA", "label": "Arabic (العربية)", "whisper": "ar"},
+    {"code": "ru-RU", "label": "Russian (Русский)", "whisper": "ru"},
+    {"code": "ta-IN", "label": "Tamil (தமிழ்)", "whisper": "ta"},
+    {"code": "bn-IN", "label": "Bengali (বাংলা)", "whisper": "bn"},
+    {"code": "id-ID", "label": "Indonesian (Bahasa Indonesia)", "whisper": "id"},
+)
+VOICE_LANGUAGE_MAP: dict[str, dict[str, str]] = {item["code"]: item for item in VOICE_LANGUAGE_OPTIONS}
+
+VOICE_PRESETS: dict[str, dict[str, Any]] = {
+    "jarvis": {
+        "id": "jarvis",
+        "label": "J.A.R.V.I.S. (British Male)",
+        "gemini_voice": "Charon",
+        "openai_voice": "onyx",
+        "style": "calm, articulate, composed British male AI butler assistant",
+        "rate": 0.96,
+        "pitch": 0.86,
+        "persona_hint": "",
+    },
+    "anime_bright": {
+        "id": "anime_bright",
+        "label": "Anime · Bright & Energetic",
+        "gemini_voice": "Zephyr",
+        "openai_voice": "nova",
+        "style": "bright, energetic, expressive young anime heroine voice, lively and warm",
+        "rate": 1.08,
+        "pitch": 1.28,
+        "persona_hint": "Adopt a lightly upbeat, spirited, expressive tone reminiscent of a friendly anime companion while keeping facts crisp and accurate.",
+    },
+    "anime_soft": {
+        "id": "anime_soft",
+        "label": "Anime · Soft & Gentle",
+        "gemini_voice": "Achernar",
+        "openai_voice": "shimmer",
+        "style": "soft, gentle, sweet, expressive anime companion voice with calm warmth",
+        "rate": 0.99,
+        "pitch": 1.20,
+        "persona_hint": "Adopt a warm, gentle, polite anime companion tone while keeping answers clear and helpful.",
+    },
+    "anime_tsundere": {
+        "id": "anime_tsundere",
+        "label": "Anime · Sharp & Spirited",
+        "gemini_voice": "Kore",
+        "openai_voice": "coral",
+        "style": "crisp, spirited, slightly teasing anime character voice with sharp delivery",
+        "rate": 1.05,
+        "pitch": 1.16,
+        "persona_hint": "Keep a sharp, playful, spirited anime-style delivery while remaining concise and genuinely helpful.",
+    },
+    "anime_shonen": {
+        "id": "anime_shonen",
+        "label": "Anime · Shonen Hero (Male)",
+        "gemini_voice": "Puck",
+        "openai_voice": "echo",
+        "style": "energetic, heroic, spirited young male shonen anime voice",
+        "rate": 1.08,
+        "pitch": 1.06,
+        "persona_hint": "Adopt an upbeat, confident shonen anime protagonist tone while keeping answers concise and accurate.",
+    },
+    "anime_cool": {
+        "id": "anime_cool",
+        "label": "Anime · Cool Strategist (Male)",
+        "gemini_voice": "Fenrir",
+        "openai_voice": "fable",
+        "style": "calm, cool, confident deep young male anime strategist voice",
+        "rate": 0.98,
+        "pitch": 0.90,
+        "persona_hint": "Keep a composed, cool-headed anime strategist tone while staying concise and accurate.",
+    },
+    "warm": {
+        "id": "warm",
+        "label": "Warm Neutral",
+        "gemini_voice": "Sulafat",
+        "openai_voice": "alloy",
+        "style": "warm, natural, friendly conversational assistant",
+        "rate": 1.0,
+        "pitch": 1.0,
+        "persona_hint": "",
+    },
+}
+
 DEFAULT_MODELS: dict[str, str] = {
     "openai": "gpt-4o-mini",
     "anthropic": "claude-sonnet-4-5",
@@ -93,6 +188,8 @@ class JarvisConfig(BaseModel):
 
     tts_provider: TTSProviderName = "auto"
     stt_provider: STTProviderName = "auto"
+    voice_language: str = "auto"
+    voice_preset: str = "jarvis"
     openai_tts_model: str = "gpt-4o-mini-tts"
     openai_tts_voice: str = "onyx"
     gemini_tts_model: str = "gemini-3.8-flash-lite-tts"
@@ -143,6 +240,14 @@ class JarvisConfig(BaseModel):
         if raw_stt not in VALID_STT_PROVIDERS:
             raw_stt = "auto"
 
+        raw_lang = (os.getenv("JARVIS_VOICE_LANGUAGE") or "auto").strip()
+        if raw_lang not in VOICE_LANGUAGE_MAP:
+            raw_lang = "auto"
+
+        raw_preset = (os.getenv("JARVIS_VOICE_PRESET") or "jarvis").strip().lower()
+        if raw_preset not in VOICE_PRESETS:
+            raw_preset = "jarvis"
+
         raw_perm = (os.getenv("JARVIS_PERMISSION_MODE") or "default").strip().lower()
         if raw_perm not in VALID_PERMISSION_MODES:
             raw_perm = "default"
@@ -176,6 +281,8 @@ class JarvisConfig(BaseModel):
             ollama_model=(os.getenv("OLLAMA_MODEL") or None),
             tts_provider=raw_tts,  # type: ignore[arg-type]
             stt_provider=raw_stt,  # type: ignore[arg-type]
+            voice_language=raw_lang,
+            voice_preset=raw_preset,
             openai_tts_model=os.getenv("OPENAI_TTS_MODEL") or "gpt-4o-mini-tts",
             openai_tts_voice=os.getenv("OPENAI_TTS_VOICE") or "onyx",
             gemini_tts_model=os.getenv("GEMINI_TTS_MODEL") or "gemini-3.8-flash-lite-tts",
@@ -324,6 +431,20 @@ class JarvisConfig(BaseModel):
             self.stt_provider = stt  # type: ignore[assignment]
             env_changes["JARVIS_STT_PROVIDER"] = stt
 
+        if "voice_language" in updates and updates["voice_language"] is not None:
+            lang = str(updates["voice_language"]).strip() or "auto"
+            if lang not in VOICE_LANGUAGE_MAP:
+                raise ValueError(f"Unsupported voice language: {lang}")
+            self.voice_language = lang
+            env_changes["JARVIS_VOICE_LANGUAGE"] = lang
+
+        if "voice_preset" in updates and updates["voice_preset"] is not None:
+            preset = str(updates["voice_preset"]).strip().lower() or "jarvis"
+            if preset not in VOICE_PRESETS:
+                raise ValueError(f"Unsupported voice preset: {preset}")
+            self.voice_preset = preset
+            env_changes["JARVIS_VOICE_PRESET"] = preset
+
         if "wake_word" in updates and updates["wake_word"] is not None:
             val = _sanitize_env_value(str(updates["wake_word"])).lower()
             if val:
@@ -430,6 +551,10 @@ class JarvisConfig(BaseModel):
             "active_tts_backend": self.active_tts_backend(),
             "stt_provider": self.stt_provider,
             "active_stt_backend": self.active_stt_backend(),
+            "voice_language": self.voice_language,
+            "voice_preset": self.voice_preset,
+            "voice_languages": [dict(item) for item in VOICE_LANGUAGE_OPTIONS],
+            "voice_presets": [dict(item) for item in VOICE_PRESETS.values()],
             "openai_tts_voice": self.openai_tts_voice,
             "gemini_tts_voice": self.gemini_tts_voice,
             "dashscope_tts_voice": self.dashscope_tts_voice,

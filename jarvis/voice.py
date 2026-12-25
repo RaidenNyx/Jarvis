@@ -12,7 +12,7 @@ import httpx
 from agentscope.credential import DashScopeCredential
 from agentscope.tts import DashScopeTTSModel
 
-from .config import JarvisConfig
+from .config import JarvisConfig, VOICE_LANGUAGE_MAP, VOICE_PRESETS
 
 _GEMINI_TTS_CLIENTS: dict[str, Any] = {}
 
@@ -40,6 +40,48 @@ def _get_gemini_tts_client(api_key: str) -> Any:
     return client
 
 
+def resolve_tts_profile(
+    config: JarvisConfig,
+    *,
+    language: str | None = None,
+    preset: str | None = None,
+) -> dict[str, str]:
+    """Resolve voice name, style direction, and language metadata for TTS."""
+    raw_preset = (preset or config.voice_preset or "jarvis").strip().lower()
+    preset_info = VOICE_PRESETS.get(raw_preset) or VOICE_PRESETS["jarvis"]
+    preset_id = str(preset_info["id"])
+
+    raw_lang = (language or config.voice_language or "auto").strip()
+    lang_info = VOICE_LANGUAGE_MAP.get(raw_lang) or VOICE_LANGUAGE_MAP["auto"]
+    lang_code = lang_info["code"]
+
+    gemini_voice = (
+        (config.gemini_tts_voice or str(preset_info["gemini_voice"]))
+        if preset_id == "jarvis"
+        else str(preset_info["gemini_voice"])
+    )
+    openai_voice = (
+        (config.openai_tts_voice or str(preset_info["openai_voice"]))
+        if preset_id == "jarvis"
+        else str(preset_info["openai_voice"])
+    )
+    style = str(preset_info["style"])
+    if lang_code != "auto":
+        style = f"{style}, speaking naturally in {lang_info['label']}"
+    else:
+        style = f"{style}, matching the exact language of the text"
+
+    return {
+        "preset_id": preset_id,
+        "language_code": lang_code,
+        "language_label": lang_info["label"],
+        "whisper_language": lang_info["whisper"],
+        "gemini_voice": gemini_voice,
+        "openai_voice": openai_voice,
+        "style": style,
+    }
+
+
 @dataclass
 class SynthesizedAudio:
     """Audio payload returned from a cloud TTS provider."""
@@ -49,7 +91,13 @@ class SynthesizedAudio:
     backend: str
 
 
-async def synthesize_speech(text: str, config: JarvisConfig) -> SynthesizedAudio | None:
+async def synthesize_speech(
+    text: str,
+    config: JarvisConfig,
+    *,
+    language: str | None = None,
+    preset: str | None = None,
+) -> SynthesizedAudio | None:
     """Synthesize speech via configured cloud TTS, or return None to use browser speech."""
     clean_text = (text or "").strip()
     if not clean_text:
@@ -57,6 +105,7 @@ async def synthesize_speech(text: str, config: JarvisConfig) -> SynthesizedAudio
     # Keep cloud TTS calls crisp and fast
     spoken = clean_text[:900]
     backend = config.active_tts_backend()
+    profile = resolve_tts_profile(config, language=language, preset=preset)
 
     if backend == "gemini" and config.gemini_api_key:
         from google.genai import types
@@ -69,16 +118,14 @@ async def synthesize_speech(text: str, config: JarvisConfig) -> SynthesizedAudio
                 parts=[
                     types.Part(
                         text=spoken,
-                        speech_metadata=types.SpeechMetadata(
-                            style="calm, articulate, composed British male AI butler assistant",
-                        ),
+                        speech_metadata=types.SpeechMetadata(style=profile["style"]),
                     ),
                 ],
             ),
             config=types.GenerateContentConfig(
                 response_modalities=["AUDIO"],
                 speech_config=types.SpeechConfig(
-                    voice_config=types.VoiceConfig(voice=config.gemini_tts_voice or "Charon"),
+                    voice_config=types.VoiceConfig(voice=profile["gemini_voice"]),
                 ),
             ),
         )
@@ -112,7 +159,7 @@ async def synthesize_speech(text: str, config: JarvisConfig) -> SynthesizedAudio
                 },
                 json={
                     "model": config.openai_tts_model,
-                    "voice": config.openai_tts_voice,
+                    "voice": profile["openai_voice"],
                     "input": spoken,
                     "response_format": "mp3",
                 },
@@ -160,6 +207,8 @@ async def transcribe_audio(
     filename: str,
     content_type: str,
     config: JarvisConfig,
+    *,
+    language: str | None = None,
 ) -> dict[str, str] | None:
     """Transcribe uploaded audio using OpenAI Whisper when configured."""
     if config.active_stt_backend() != "openai" or not config.openai_api_key:
@@ -167,12 +216,18 @@ async def transcribe_audio(
     if not audio_bytes:
         raise ValueError("Uploaded audio is empty.")
 
+    lang_key = (language or config.voice_language or "auto").strip()
+    whisper_lang = (VOICE_LANGUAGE_MAP.get(lang_key) or {}).get("whisper", "")
+    data: dict[str, str] = {"model": "whisper-1"}
+    if whisper_lang:
+        data["language"] = whisper_lang
+
     base_url = (config.openai_base_url or "https://api.openai.com/v1").rstrip("/")
     async with httpx.AsyncClient(timeout=30.0) as client:
         res = await client.post(
             f"{base_url}/audio/transcriptions",
             headers={"Authorization": f"Bearer {config.openai_api_key.get_secret_value()}"},
-            data={"model": "whisper-1"},
+            data=data,
             files={"file": (filename or "speech.webm", audio_bytes, content_type or "audio/webm")},
         )
         res.raise_for_status()

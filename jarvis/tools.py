@@ -915,8 +915,40 @@ class AssistantServices:
 
         yt_key = getattr(self, "youtube_api_key", None)
         yt_key_val = yt_key.get_secret_value() if hasattr(yt_key, "get_secret_value") else (str(yt_key) if yt_key else "")
-        tracks: list[dict[str, str]] = []
+        tracks = await self._search_youtube_videos(clean_q, yt_key_val, limit=5)
 
+        return {
+            "action": "play",
+            "source": "youtube",
+            "requested_source": pref,
+            "collection": "track",
+            "playlist_name": "",
+            "shuffle": want_shuffle,
+            "query": clean_q,
+            "tracks": tracks,
+        }
+
+    @staticmethod
+    def extract_youtube_video_id(raw: str) -> str:
+        """Extract an 11-character YouTube video ID from a watch, share, shorts, or embed URL."""
+        text = (raw or "").strip()
+        if not text:
+            return ""
+        patterns = (
+            r"(?:https?://)?(?:www\.|m\.)?youtube\.com/watch\?(?:[^#\s]*&)?v=([A-Za-z0-9_-]{11})",
+            r"(?:https?://)?youtu\.be/([A-Za-z0-9_-]{11})",
+            r"(?:https?://)?(?:www\.|m\.)?youtube\.com/shorts/([A-Za-z0-9_-]{11})",
+            r"(?:https?://)?(?:www\.|m\.)?youtube(?:-nocookie)?\.com/embed/([A-Za-z0-9_-]{11})",
+        )
+        for pat in patterns:
+            m = re.search(pat, text)
+            if m:
+                return m.group(1)
+        return ""
+
+    async def _search_youtube_videos(self, query: str, yt_key_val: str = "", limit: int = 6) -> list[dict[str, str]]:
+        """Search embeddable YouTube videos using Data API v3 when keyed, else HTML fallback."""
+        videos: list[dict[str, str]] = []
         async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
             if yt_key_val:
                 try:
@@ -926,8 +958,8 @@ class AssistantServices:
                             "part": "snippet",
                             "type": "video",
                             "videoEmbeddable": "true",
-                            "maxResults": 5,
-                            "q": clean_q,
+                            "maxResults": max(1, min(limit, 10)),
+                            "q": query,
                             "key": yt_key_val,
                         },
                     )
@@ -942,10 +974,10 @@ class AssistantServices:
                                 (thumbs.get("high") or thumbs.get("medium") or thumbs.get("default") or {}).get("url")
                                 or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
                             )
-                            tracks.append(
+                            videos.append(
                                 {
                                     "id": vid,
-                                    "title": html.unescape(str(snip.get("title") or "YouTube Track"))[:120],
+                                    "title": html.unescape(str(snip.get("title") or "YouTube Video"))[:120],
                                     "channel": html.unescape(str(snip.get("channelTitle") or "YouTube"))[:80],
                                     "duration": "",
                                     "thumbnail": thumb if thumb.startswith("https://") else "",
@@ -956,11 +988,11 @@ class AssistantServices:
                 except Exception:
                     pass
 
-            if not tracks:
+            if not videos:
                 try:
                     yt_res = await client.get(
                         "https://www.youtube.com/results",
-                        params={"search_query": clean_q},
+                        params={"search_query": query},
                         headers={
                             "User-Agent": (
                                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -971,20 +1003,77 @@ class AssistantServices:
                         },
                     )
                     if yt_res.status_code == 200:
-                        tracks = parse_youtube_search_results(yt_res.text, limit=5)
+                        videos = parse_youtube_search_results(yt_res.text, limit=limit)
                 except Exception:
                     pass
+        return videos
 
+    async def play_video(self, query: str) -> dict[str, Any]:
+        """Search and play a YouTube video inside the HUD's minimizable/maximizable video player.
+
+        Args:
+            query: Video title, topic, creator, or direct YouTube video URL.
+        """
+        clean_q = (query or "").strip()
+        if not clean_q:
+            raise ValueError("Please specify a video title or YouTube URL to play.")
+
+        direct_id = self.extract_youtube_video_id(clean_q)
+        if direct_id:
+            return {
+                "action": "play_video",
+                "source": "youtube",
+                "query": clean_q,
+                "videos": [
+                    {
+                        "id": direct_id,
+                        "title": "YouTube Video",
+                        "channel": "YouTube",
+                        "duration": "",
+                        "thumbnail": f"https://i.ytimg.com/vi/{direct_id}/hqdefault.jpg",
+                        "url": f"https://www.youtube.com/watch?v={direct_id}",
+                        "source": "youtube",
+                    },
+                ],
+            }
+
+        yt_key = getattr(self, "youtube_api_key", None)
+        yt_key_val = yt_key.get_secret_value() if hasattr(yt_key, "get_secret_value") else (str(yt_key) if yt_key else "")
+        videos = await self._search_youtube_videos(clean_q, yt_key_val, limit=6)
         return {
-            "action": "play",
+            "action": "play_video",
             "source": "youtube",
-            "requested_source": pref,
-            "collection": "track",
-            "playlist_name": "",
-            "shuffle": want_shuffle,
             "query": clean_q,
-            "tracks": tracks,
+            "videos": videos,
         }
+
+    def control_video(self, command: str) -> dict[str, Any]:
+        """Control the floating YouTube video player ('pause', 'resume', 'stop', 'close', 'minimize', 'maximize', 'restore', 'mute', 'unmute', 'next')."""
+        cmd = (command or "").strip().lower().replace(" ", "_")
+        aliases = {
+            "play": "resume",
+            "continue": "resume",
+            "unpause": "resume",
+            "min": "minimize",
+            "collapse": "minimize",
+            "shrink": "minimize",
+            "hide": "minimize",
+            "max": "maximize",
+            "expand": "maximize",
+            "fullscreen": "maximize",
+            "full_screen": "maximize",
+            "unmaximize": "restore",
+            "normal": "restore",
+            "skip": "next",
+            "previous": "prev",
+            "back": "prev",
+            "exit": "close",
+        }
+        normalized = aliases.get(cmd, cmd)
+        allowed = {"pause", "resume", "stop", "close", "minimize", "maximize", "restore", "mute", "unmute", "next", "prev"}
+        if normalized not in allowed:
+            raise ValueError(f"Unsupported video command '{command}'. Choose one of: {', '.join(sorted(allowed))}.")
+        return {"action": "control_video", "command": normalized}
 
     def control_music(self, command: str) -> dict[str, Any]:
         """Control the inbuilt music player ('pause', 'resume', 'stop', 'next', 'prev', 'mute', 'unmute')."""
@@ -1169,6 +1258,8 @@ def build_toolkit(
         JarvisTool(services.search_images, is_read_only=True, auto_allow=True),
         JarvisTool(services.play_music, is_read_only=True, auto_allow=True),
         JarvisTool(services.control_music, is_read_only=True, auto_allow=True),
+        JarvisTool(services.play_video, is_read_only=True, auto_allow=True),
+        JarvisTool(services.control_video, is_read_only=True, auto_allow=True),
         JarvisTool(services.open_website, is_read_only=True, auto_allow=True),
         JarvisTool(services.open_app, is_read_only=True, auto_allow=True),
         JarvisTool(services.web_search, is_read_only=True, auto_allow=True),

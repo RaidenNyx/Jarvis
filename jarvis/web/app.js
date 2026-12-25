@@ -28,6 +28,8 @@
     speechRate: Number(localStorage.getItem("jarvis_speech_rate") || 0.96),
     speechPitch: Number(localStorage.getItem("jarvis_speech_pitch") || 0.86),
     selectedVoiceName: localStorage.getItem("jarvis_voice_name") || "",
+    voiceLanguage: localStorage.getItem("jarvis_voice_language") || "auto",
+    voicePreset: localStorage.getItem("jarvis_voice_preset") || "jarvis",
     wakeWord: "jarvis",
     wakeArmed: false,
     wakeArmTimer: null,
@@ -571,6 +573,67 @@
     return score;
   }
 
+  const VOICE_PRESET_DEFAULTS = {
+    jarvis: { rate: 0.96, pitch: 0.86, preferFemale: false },
+    anime_bright: { rate: 1.08, pitch: 1.28, preferFemale: true },
+    anime_soft: { rate: 0.99, pitch: 1.20, preferFemale: true },
+    anime_tsundere: { rate: 1.05, pitch: 1.16, preferFemale: true },
+    anime_shonen: { rate: 1.08, pitch: 1.06, preferFemale: false },
+    anime_cool: { rate: 0.98, pitch: 0.90, preferFemale: false },
+    warm: { rate: 1.0, pitch: 1.0, preferFemale: false },
+  };
+
+  const VOICE_TEST_PHRASES = {
+    "ja-JP": "こんにちは！全システム、オンラインです。いつでもどうぞ。",
+    "hi-IN": "नमस्ते! सभी सिस्टम ऑनलाइन हैं। मैं आपकी मदद के लिए तैयार हूँ।",
+    "es-ES": "¡Hola! Todos los sistemas están en línea y listos para ayudarte.",
+    "fr-FR": "Bonjour ! Tous les systèmes sont en ligne et prêts à vous aider.",
+    "de-DE": "Hallo! Alle Systeme sind online und bereit für Ihren Befehl.",
+    "ko-KR": "안녕하세요! 모든 시스템이 온라인이며 준비되었습니다.",
+    "zh-CN": "你好！所有系统已上线，随时为您服务。",
+    "pt-BR": "Olá! Todos os sistemas estão online e prontos para ajudar.",
+    "it-IT": "Ciao! Tutti i sistemi sono online e pronti per i tuoi comandi.",
+    "ar-SA": "مرحباً! جميع الأنظمة متصلة وجاهزة لمساعدتك.",
+    "ru-RU": "Здравствуйте! Все системы в сети и готовы к работе.",
+    "ta-IN": "வணக்கம்! அனைத்து அமைப்புகளும் தயாராக உள்ளன.",
+    "bn-IN": "নমস্কার! সমস্ত সিস্টেম অনলাইন এবং প্রস্তুত।",
+    "id-ID": "Halo! Semua sistem sudah aktif dan siap membantu.",
+  };
+
+  function scoreVoiceForPrefs(voice) {
+    const targetLang = (state.voiceLanguage || "auto").toLowerCase();
+    const preset = VOICE_PRESET_DEFAULTS[state.voicePreset] || VOICE_PRESET_DEFAULTS.jarvis;
+    const lang = (voice.lang || "").toLowerCase();
+    const name = (voice.name || "").toLowerCase();
+
+    // Exact Jarvis British Male scoring when English UK/auto + Jarvis preset
+    if (state.voicePreset === "jarvis" && (targetLang === "auto" || targetLang.startsWith("en"))) {
+      return scoreBritishVoice(voice);
+    }
+
+    let score = 0;
+    if (targetLang !== "auto") {
+      const base = targetLang.split("-")[0];
+      if (lang === targetLang) score += 200;
+      else if (lang.startsWith(base + "-") || lang === base) score += 140;
+      else score -= 180;
+    } else if (lang.startsWith("en")) {
+      score += 30;
+    }
+
+    const femaleHint = /\b(female|woman|girl|nanami|haruka|ayumi|kyoko|samantha|aria|jenny|sonia|libby|zira|ava|allison|google 日本語)\b|#female/.test(name);
+    const maleHint = /\b(male|man|boy|keita|ichiro|otoya|daniel|ryan|george|david|mark|guy|rishi|prabhat|neeraj|puck|fenrir)\b|#male/.test(name);
+    if (preset.preferFemale) {
+      if (femaleHint) score += 60;
+      else if (maleHint) score -= 40;
+    } else {
+      if (maleHint) score += 60;
+      else if (femaleHint) score -= 40;
+    }
+    if (/natural|neural|enhanced|premium|network/.test(name)) score += 18;
+    return score;
+  }
+
   function pickBestBritishVoice(voices) {
     if (!voices || !voices.length) return null;
     if (state.selectedVoiceName) {
@@ -580,7 +643,7 @@
     let best = null;
     let bestScore = -9999;
     for (const v of voices) {
-      const s = scoreBritishVoice(v);
+      const s = scoreVoiceForPrefs(v);
       if (s > bestScore) {
         bestScore = s;
         best = v;
@@ -594,21 +657,27 @@
     const voices = window.speechSynthesis.getVoices();
     const sel = $("cfg-browser-voice");
     const hint = $("cfg-voice-hint");
+    if (!sel) return;
     const prev = state.selectedVoiceName || sel.value;
     const recommended = pickBestBritishVoice(voices);
     const autoLabel = recommended
       ? `Auto · ${recommended.name} (${recommended.lang})`
-      : "Auto · Best British male voice";
+      : "Auto · Match language & style";
     sel.innerHTML = "";
     const autoOpt = document.createElement("option");
     autoOpt.value = "";
     autoOpt.textContent = autoLabel;
     sel.appendChild(autoOpt);
 
-    const english = voices
-      .filter((v) => (v.lang || "").toLowerCase().startsWith("en"))
-      .sort((a, b) => scoreBritishVoice(b) - scoreBritishVoice(a));
-    for (const v of english) {
+    const targetLang = (state.voiceLanguage || "auto").toLowerCase();
+    const targetBase = targetLang.split("-")[0];
+    const sorted = [...voices].sort((a, b) => scoreVoiceForPrefs(b) - scoreVoiceForPrefs(a));
+    const filtered = targetLang === "auto"
+      ? sorted.slice(0, 60)
+      : sorted.filter((v) => (v.lang || "").toLowerCase().startsWith(targetBase)).concat(
+          sorted.filter((v) => !(v.lang || "").toLowerCase().startsWith(targetBase)).slice(0, 12),
+        );
+    for (const v of filtered) {
       const opt = document.createElement("option");
       opt.value = v.name;
       opt.textContent = `${v.name} (${v.lang})`;
@@ -617,8 +686,10 @@
     sel.value = prev && [...sel.options].some((o) => o.value === prev) ? prev : "";
 
     if (hint) {
-      if (voices.length && recommended && scoreBritishVoice(recommended) < 0) {
-        hint.textContent = "Your browser only exposes female/default voices right now — install an English (UK) male voice in your phone's Text-to-Speech settings and refresh.";
+      if (targetLang !== "auto" && !voices.some((v) => (v.lang || "").toLowerCase().startsWith(targetBase))) {
+        hint.textContent = `No local browser voice found for ${state.voiceLanguage} — Gemini/OpenAI TTS works in the cloud, or install this language pack on your device.`;
+      } else if (state.voicePreset === "jarvis" && voices.length && recommended && scoreBritishVoice(recommended) < 0 && (targetLang === "auto" || targetLang.startsWith("en"))) {
+        hint.textContent = "Your browser only exposes female/default voices right now — select Gemini TTS (supports Charon + anime voices) or install an English (UK) male voice on your phone.";
       } else if (recommended) {
         hint.textContent = `Active Auto voice: ${recommended.name} (${recommended.lang}).`;
       } else {
@@ -654,8 +725,11 @@
   }
 
   function preferredRecLang() {
+    if (state.voiceLanguage && state.voiceLanguage !== "auto") {
+      return state.voiceLanguage;
+    }
     const lang = (navigator.language || "").trim();
-    if (lang.toLowerCase().startsWith("en")) return lang;
+    if (lang) return lang;
     return "en-US";
   }
 
@@ -976,6 +1050,8 @@
     if (chosen) {
       utter.voice = chosen;
       utter.lang = chosen.lang;
+    } else if (state.voiceLanguage && state.voiceLanguage !== "auto") {
+      utter.lang = state.voiceLanguage;
     } else {
       utter.lang = "en-GB";
     }
@@ -1070,8 +1146,9 @@
       setHudState("confirm", "Awaiting approval — say “approve” or “deny”");
       return;
     }
-    const startedMusic = Boolean(window.JarvisMusic?.flushPending?.());
-    if (!startedMusic && state.autoListenAfterSpeak && SpeechRec) {
+    const startedVideo = Boolean(window.JarvisVideo?.flushPending?.());
+    const startedMusic = !startedVideo && Boolean(window.JarvisMusic?.flushPending?.());
+    if (!startedVideo && !startedMusic && state.autoListenAfterSpeak && SpeechRec) {
       state.micActive = true;
       startRecognition();
       syncVoiceButtons();
@@ -1104,7 +1181,11 @@
       const res = await fetch("/api/voice/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: clean }),
+        body: JSON.stringify({
+          text: clean,
+          language: state.voiceLanguage || "auto",
+          preset: state.voicePreset || "jarvis",
+        }),
       });
       const ct = res.headers.get("content-type") || "";
       if (ct.includes("audio/")) {
@@ -1567,6 +1648,28 @@
             } catch {
               // ignore non-JSON tool output
             }
+          } else if (ok && tc.name === "play_video" && tc.output) {
+            try {
+              const parsed = JSON.parse(tc.output);
+              if (parsed?.action === "play_video" && window.JarvisVideo) {
+                if (state.ttsEnabled && !state.pendingConfirm) {
+                  window.JarvisVideo.queuePlay(parsed);
+                } else {
+                  window.JarvisVideo.playNow(parsed);
+                }
+              }
+            } catch {
+              // ignore non-JSON tool output
+            }
+          } else if (ok && tc.name === "control_video" && tc.output) {
+            try {
+              const parsed = JSON.parse(tc.output);
+              if (parsed?.action === "control_video" && parsed?.command) {
+                window.JarvisVideo?.control(parsed.command);
+              }
+            } catch {
+              // ignore non-JSON tool output
+            }
           } else if (ok && (tc.name === "open_website" || tc.name === "open_app") && tc.output && state.turnInitiatedHere) {
             try {
               const parsed = JSON.parse(tc.output);
@@ -1660,6 +1763,7 @@
 
       case "ERROR":
         state.turnInitiatedHere = false;
+        window.JarvisVideo?.flushPending?.();
         window.JarvisMusic?.flushPending?.();
         addActivity(`Error: ${evt.message || "Unknown error"}`, "evt-err");
         appendSystemNote(`Error: ${evt.message || "Unknown error"}`);
@@ -2045,6 +2149,25 @@
     const ollamaHost = cfg.ollama_host || "";
     $("cfg-ollama-host").value = ollamaHost.replace(/\/$/, "") === "http://127.0.0.1:11434" ? "" : ollamaHost;
     $("cfg-tts").value = cfg.tts_provider || "auto";
+    if (state.configLoadedOnce || !localStorage.getItem("jarvis_voice_language")) {
+      if (cfg.voice_language) {
+        state.voiceLanguage = cfg.voice_language;
+        localStorage.setItem("jarvis_voice_language", cfg.voice_language);
+      }
+    }
+    if (state.configLoadedOnce || !localStorage.getItem("jarvis_voice_preset")) {
+      if (cfg.voice_preset) {
+        state.voicePreset = cfg.voice_preset;
+        localStorage.setItem("jarvis_voice_preset", cfg.voice_preset);
+      }
+    }
+    state.configLoadedOnce = true;
+    const elVoiceLang = $("cfg-voice-language");
+    const elVoicePreset = $("cfg-voice-preset");
+    if (elVoiceLang) elVoiceLang.value = state.voiceLanguage || "auto";
+    if (elVoicePreset) elVoicePreset.value = state.voicePreset || "jarvis";
+    if (state.recognition) state.recognition.lang = preferredRecLang();
+    loadVoices();
     $("cfg-wake-word").value = cfg.wake_word || "jarvis";
     $("cfg-user-name").value = cfg.user_name || "Sir";
     const configured = Object.entries(cfg.configured_providers || {})
@@ -2322,9 +2445,41 @@
     state.selectedVoiceName = e.target.value;
     localStorage.setItem("jarvis_voice_name", state.selectedVoiceName);
   });
+  $("cfg-voice-language")?.addEventListener("change", (e) => {
+    state.voiceLanguage = e.target.value || "auto";
+    state.selectedVoiceName = "";
+    localStorage.setItem("jarvis_voice_language", state.voiceLanguage);
+    localStorage.setItem("jarvis_voice_name", "");
+    if (state.recognition) state.recognition.lang = preferredRecLang();
+    loadVoices();
+  });
+  $("cfg-voice-preset")?.addEventListener("change", (e) => {
+    state.voicePreset = e.target.value || "jarvis";
+    state.selectedVoiceName = "";
+    localStorage.setItem("jarvis_voice_preset", state.voicePreset);
+    localStorage.setItem("jarvis_voice_name", "");
+    const preset = VOICE_PRESET_DEFAULTS[state.voicePreset];
+    if (preset) {
+      state.speechRate = preset.rate;
+      state.speechPitch = preset.pitch;
+      elSpeechRate.value = String(preset.rate);
+      elSpeechPitch.value = String(preset.pitch);
+      syncRangePct(elSpeechRate);
+      syncRangePct(elSpeechPitch);
+      $("val-speech-rate").textContent = `${preset.rate.toFixed(2)}x`;
+      $("val-speech-pitch").textContent = preset.pitch.toFixed(2);
+      localStorage.setItem("jarvis_speech_rate", String(preset.rate));
+      localStorage.setItem("jarvis_speech_pitch", String(preset.pitch));
+    }
+    loadVoices();
+  });
   $("btn-test-voice").addEventListener("click", () => {
     unlockSpeechSynthesis();
-    speakWithBrowser(`Good day, ${state.config.user_name || "Sir"}. All core systems are online and awaiting your command.`);
+    const phrase = VOICE_TEST_PHRASES[state.voiceLanguage]
+      || (state.voicePreset.startsWith("anime_")
+        ? `Hey ${state.config.user_name || "there"}! All systems are glowing and ready to go!`
+        : `Good day, ${state.config.user_name || "Sir"}. All core systems are online and awaiting your command.`);
+    speakText(phrase);
   });
   $("cfg-provider").addEventListener("change", () => {
     $("cfg-model").value = "";
@@ -2376,6 +2531,8 @@
       openai_base_url: $("cfg-openai-base").value.trim(),
       ollama_host: $("cfg-ollama-host").value.trim(),
       tts_provider: $("cfg-tts").value,
+      voice_language: $("cfg-voice-language")?.value || "auto",
+      voice_preset: $("cfg-voice-preset")?.value || "jarvis",
       wake_word: $("cfg-wake-word").value.trim() || "jarvis",
       user_name: $("cfg-user-name").value.trim() || "Sir",
       persist: $("cfg-persist-env").checked,

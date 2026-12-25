@@ -100,7 +100,7 @@
     <text x="914" y="96" class="font-mono" font-size="9.5" letter-spacing="1.6" fill="#f2a93b">04 · MODELS &amp; TTS</text>
     <text x="914" y="122" class="font-disp" font-size="18" font-weight="600" fill="#eef8fc">Multi-Provider AI</text>
     <text x="914" y="146" class="font-mono" font-size="10.2" fill="#9bc2d4">Gemini 3.5 · OpenAI · Claude</text>
-    <text x="914" y="164" class="font-mono" font-size="10.2" fill="#9bc2d4">Charon · Onyx · Qwen · Ollama</text>
+    <text x="914" y="164" class="font-mono" font-size="10.2" fill="#9bc2d4">18 Langs · Jarvis &amp; Anime TTS</text>
   </g>
 
   <!-- Bottom Row Cards -->
@@ -120,9 +120,9 @@
 
   <g>
     <rect x="638" y="232" width="286" height="86" rx="12" fill="#071724" fill-opacity="0.92" stroke="#2de1a6" stroke-opacity="0.30"/>
-    <text x="658" y="258" class="font-mono" font-size="9.5" letter-spacing="1.4" fill="#2de1a6">MUSIC &amp; PLAYBACK</text>
+    <text x="658" y="258" class="font-mono" font-size="9.5" letter-spacing="1.4" fill="#2de1a6">MUSIC &amp; VIDEO</text>
     <text x="658" y="280" class="font-mono" font-size="10.5" fill="#c7e8f3">Spotify PKCE · Liked &amp; Playlists</text>
-    <text x="658" y="298" class="font-mono" font-size="10.5" fill="#8fb7c9">YouTube IFrame API · Embed</text>
+    <text x="658" y="298" class="font-mono" font-size="10.5" fill="#8fb7c9">YouTube Audio &amp; PiP Video Player</text>
   </g>
 
   <g>

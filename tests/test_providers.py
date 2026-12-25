@@ -340,4 +340,81 @@ async def test_open_website_and_open_app_safety_and_routing(tmp_path: Path) -> N
     assert "open_website" in compact_names and "open_app" in compact_names
 
 
+def test_voice_languages_and_anime_presets(tmp_path: Path) -> None:
+    import pytest
 
+    from jarvis.agent import JarvisAgent
+    from jarvis.voice import resolve_tts_profile
+
+    cfg = JarvisConfig(workspace_dir=tmp_path, data_dir=tmp_path / "data", env_file_path=tmp_path / ".env")
+    p_default = resolve_tts_profile(cfg)
+    assert p_default["gemini_voice"] == "Charon"
+    assert p_default["openai_voice"] == "onyx"
+    assert p_default["language_code"] == "auto"
+
+    cfg.apply_updates({"voice_language": "ja-JP", "voice_preset": "anime_bright"})
+    p_anime = resolve_tts_profile(cfg)
+    assert p_anime["gemini_voice"] == "Zephyr"
+    assert p_anime["openai_voice"] == "nova"
+    assert p_anime["whisper_language"] == "ja"
+    assert "Japanese" in p_anime["style"]
+    assert "anime" in p_anime["style"].lower()
+
+    # Override per call
+    p_shonen = resolve_tts_profile(cfg, language="hi-IN", preset="anime_shonen")
+    assert p_shonen["gemini_voice"] == "Puck"
+    assert p_shonen["whisper_language"] == "hi"
+    assert "Hindi" in p_shonen["style"]
+
+    # System prompt reflects configured language and anime style cue
+    agent = JarvisAgent(cfg)
+    prompt = agent._build_system_prompt()
+    assert "ja-JP" in prompt
+    assert "anime" in prompt.lower()
+
+    with pytest.raises(ValueError, match="Unsupported voice language"):
+        cfg.apply_updates({"voice_language": "xx-BAD"})
+    with pytest.raises(ValueError, match="Unsupported voice preset"):
+        cfg.apply_updates({"voice_preset": "unknown_voice"})
+
+
+async def test_youtube_video_tools_and_routing(tmp_path: Path) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from jarvis.local_fallback import handle_local_command
+
+    services = AssistantServices(JarvisStore(tmp_path), TimerManager())
+    assert services.extract_youtube_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ") == "dQw4w9WgXcQ"
+    assert services.extract_youtube_video_id("https://youtu.be/dQw4w9WgXcQ?t=42") == "dQw4w9WgXcQ"
+    assert services.extract_youtube_video_id("https://www.youtube.com/shorts/abc123DEF45") == "abc123DEF45"
+    assert services.extract_youtube_video_id("not a youtube url") == ""
+
+    direct = await services.play_video("https://youtu.be/dQw4w9WgXcQ")
+    assert direct["action"] == "play_video"
+    assert direct["videos"][0]["id"] == "dQw4w9WgXcQ"
+
+    assert services.control_video("min") == {"action": "control_video", "command": "minimize"}
+    assert services.control_video("fullscreen") == {"action": "control_video", "command": "maximize"}
+    assert services.control_video("normal") == {"action": "control_video", "command": "restore"}
+    assert services.control_video("exit") == {"action": "control_video", "command": "close"}
+
+    r_min = await handle_local_command("minimize video", services)
+    assert r_min.tool_name == "control_video"
+    assert r_min.tool_output == {"action": "control_video", "command": "minimize"}
+
+    r_max = await handle_local_command("maximize the video player", services)
+    assert r_max.tool_name == "control_video"
+    assert r_max.tool_output == {"action": "control_video", "command": "maximize"}
+
+    fake_videos = [{"id": "abc123DEF45", "title": "Elden Ring Trailer", "channel": "BANDAI", "duration": "2:30", "thumbnail": "", "url": "https://www.youtube.com/watch?v=abc123DEF45", "source": "youtube"}]
+    with patch.object(services, "_search_youtube_videos", new=AsyncMock(return_value=fake_videos)):
+        r_watch = await handle_local_command("watch Elden Ring trailer", services)
+        assert r_watch.tool_name == "play_video"
+        assert r_watch.tool_output["videos"][0]["id"] == "abc123DEF45"
+
+        r_music = await handle_local_command("play Elden Ring main theme", services)
+        assert r_music.tool_name == "play_music"
+
+    toolkit = build_toolkit(services, workspace_dir=tmp_path, include_workspace_tools=False)
+    compact_names = {s["function"]["name"] for s in await toolkit.get_tool_schemas()}
+    assert "play_video" in compact_names and "control_video" in compact_names

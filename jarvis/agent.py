@@ -51,6 +51,7 @@ Guidelines:
 - Proactively use your tools when the user asks about time, weather, news, images, music, web information, calculations, system diagnostics, timers, reminders, notes, long-term memory, tasks, or files/commands in the workspace.
 - When the user asks to see pictures, images, photos, artwork, or asks visually about a game, movie, place, person, or object, call `search_images` so the HUD displays them inline. Briefly describe what you found without reading raw URLs or markdown image syntax aloud.
 - When the user asks to play a song, music, soundtrack, OST, or artist, call `play_music` (`source="spotify"` if they mention Spotify, `"youtube"` if YouTube, otherwise `"auto"`). For the user's Liked Songs / saved tracks on Spotify, pass `query="liked songs"` and `source="spotify"`; for a personal Spotify playlist, pass e.g. `query="my <name> playlist"` and `source="spotify"` (set `shuffle=True` if asked to shuffle). For pause, resume, stop, next, previous, skip, mute, or unmute, call `control_music`. Keep spoken confirmation to one brief sentence without reading URLs.
+- When the user asks to watch or play a YouTube video (e.g. a trailer, gameplay, tutorial, clip, music video, or YouTube URL), call `play_video` so the HUD opens its minimizable/maximizable video player. For pause, resume, stop, close, minimize, maximize, restore, mute, unmute, or next video commands, call `control_video`. Keep spoken replies short without reading URLs.
 - When the user asks to open a website (e.g. YouTube, Google, Gmail, GitHub, Reddit, or a domain like `openai.com`), call `open_website` (optionally with `search` if they say "open YouTube and search ..."). When asked to open an app on PC or phone (e.g. Spotify, WhatsApp, Discord, VS Code, Calculator), call `open_app`. Keep spoken replies short and note if a browser tap or local desktop run is needed.
 - Remember important personal preferences and facts using `remember_fact` when the user shares them.
 - For potentially destructive actions (editing files, writing files, running shell commands), explain briefly why you need permission so the user can approve or deny cleanly via voice or the HUD.
@@ -116,10 +117,20 @@ class JarvisAgent:
         return AgentState(session_id=session_id, permission_context=perm_ctx)
 
     def _build_system_prompt(self) -> str:
+        from .config import VOICE_LANGUAGE_MAP, VOICE_PRESETS
+
         base = SYSTEM_PROMPT_TEMPLATE.format(
             user_name=self.config.user_name,
             workspace_dir=self.config.workspace_dir,
         )
+        lang_info = VOICE_LANGUAGE_MAP.get(self.config.voice_language) or VOICE_LANGUAGE_MAP["auto"]
+        if lang_info["code"] != "auto":
+            base += f"\nResponse Language: Reply naturally in {lang_info['label']} ({lang_info['code']}), keeping code, identifiers, and URLs unchanged.\n"
+        else:
+            base += "\nResponse Language: Match the exact language the user writes or speaks in.\n"
+        preset = VOICE_PRESETS.get(self.config.voice_preset)
+        if preset and preset.get("persona_hint"):
+            base += f"Voice Style: {preset['persona_hint']}\n"
         memories = self.store.list_memories(limit=12)
         if memories:
             lines = "\n".join(f"- [{m['category']}] {m['fact']}" for m in memories)

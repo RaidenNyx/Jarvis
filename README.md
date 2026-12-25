@@ -8,11 +8,11 @@
 
 <p>
   <a href="https://jarvis-hud.cloud.run"><img src="https://img.shields.io/badge/LIVE_DEMO-jarvis--hud.cloud.run-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=38daf8" alt="Live Demo" /></a>
-  <a href="https://github.com/RaidenNyx/Jarvis/releases/tag/v1.2.0"><img src="https://img.shields.io/badge/RELEASE-v1.2.0-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Release v1.2.0" /></a>
+  <a href="https://github.com/RaidenNyx/Jarvis/releases/tag/v1.3.0"><img src="https://img.shields.io/badge/RELEASE-v1.3.0-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Release v1.3.0" /></a>
   <img src="https://img.shields.io/badge/PYTHON-3.12%2B-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=38daf8" alt="Python 3.12+" />
   <img src="https://img.shields.io/badge/AGENTSCOPE-2.0-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=5ee7ff" alt="AgentScope 2.0" />
   <img src="https://img.shields.io/badge/CLOUD_RUN-LIVE-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=f2a93b" alt="Google Cloud Run" />
-  <img src="https://img.shields.io/badge/TESTS-21_PASSED-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="21 Tests Passing" />
+  <img src="https://img.shields.io/badge/TESTS-23_PASSED-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="23 Tests Passing" />
 </p>
 
 <p>
@@ -27,8 +27,8 @@
 
 <p>
   A voice-enabled personal AI assistant with a sleek, movie-inspired holographic HUD powered by <strong>AgentScope 2.0</strong>.<br />
-  Runs locally or on <strong>Google Cloud Run</strong> with real-time WebSocket streaming, male British/Gemini TTS, an inbuilt <strong>YouTube &amp; Spotify</strong> music player,<br />
-  zero-key news, weather &amp; image search, safe website/app launchers, <strong>Firebase Auth + Firestore</strong> sync, and an offline <strong>Local Command Mode</strong>.
+  Runs locally or on <strong>Google Cloud Run</strong> with real-time WebSocket streaming, <strong>18-language &amp; anime TTS voices</strong>, an inbuilt <strong>YouTube &amp; Spotify</strong> music player,<br />
+  a minimizable/maximizable <strong>YouTube video player</strong>, zero-key news, weather &amp; image search, safe website/app launchers, <strong>Firebase Auth + Firestore</strong> sync, and an offline <strong>Local Command Mode</strong>.
 </p>
 
 </div>
@@ -51,26 +51,24 @@
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>Voice Pipeline (Desktop &amp; Mobile)</h3>
+      <h3>Voice Pipeline (18 Languages &amp; Anime Styles)</h3>
       <ul>
-        <li>Push-to-talk (tap orb, press <code>Space</code>, or click <strong>MIC</strong>) and continuous wake-word detection (<code>"Hey Jarvis…"</code>, customizable)</li>
-        <li>Barge-in interruption (speak over Jarvis or press <code>Esc</code> / <strong>STOP</strong>)</li>
-        <li>Hands-free voice confirmations (<code>"approve"</code> / <code>"always allow"</code> / <code>"deny"</code>)</li>
-        <li><strong>Google Gemini TTS</strong> — <code>gemini-3.8-flash-lite-tts</code> via <code>v1beta</code>, male voice <strong><code>Charon</code></strong></li>
-        <li><strong>OpenAI TTS</strong> (<code>gpt-4o-mini-tts</code>, voice <code>onyx</code>) &amp; <strong>DashScope Qwen TTS</strong> (<code>qwen3-tts-flash</code>)</li>
-        <li>Zero-key <strong>Browser SpeechSynthesis</strong> fallback with British/male voice ranking + streaming sentence playback</li>
-        <li>Optional Whisper transcription endpoint (<code>POST /api/voice/stt</code>)</li>
+        <li>Push-to-talk (tap orb, press <code>Space</code>, or click <strong>MIC</strong>), wake-word detection (<code>"Hey Jarvis…"</code>), barge-in (<code>Esc</code> / <strong>STOP</strong>), and voice confirmations</li>
+        <li><strong>18 languages</strong> (<code>Auto-detect</code>, English UK/US/IN, Japanese, Hindi, Spanish, French, German, Korean, Chinese, Portuguese, Italian, Arabic, Russian, Tamil, Bengali, Indonesian) synced across TTS, STT &amp; LLM replies</li>
+        <li><strong>7 voice styles</strong>: <code>J.A.R.V.I.S. (British Male)</code>, <code>Anime · Bright</code>, <code>Anime · Soft</code>, <code>Anime · Sharp</code>, <code>Anime · Shonen (Male)</code>, <code>Anime · Cool (Male)</code> &amp; <code>Warm Neutral</code></li>
+        <li><strong>Google Gemini TTS</strong> (<code>gemini-3.8-flash-lite-tts</code> via <code>v1beta</code>: <code>Charon</code>, <code>Zephyr</code>, <code>Achernar</code>, <code>Kore</code>, <code>Puck</code>, <code>Fenrir</code>, <code>Sulafat</code>)</li>
+        <li><strong>OpenAI TTS</strong>, <strong>DashScope Qwen TTS</strong> &amp; zero-key <strong>Browser SpeechSynthesis</strong> fallback + localized <strong>TEST VOICE</strong> &amp; optional Whisper STT</li>
       </ul>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>Music Player (YouTube &amp; Spotify)</h3>
+      <h3>Music &amp; Video Players (YouTube &amp; Spotify)</h3>
       <ul>
-        <li>Glass player docked under telemetry on desktop (or above the voice dock on mobile) with album art, equalizer pulse, seek bar, <strong>volume slider + mute</strong>, <strong>VID</strong> toggle, external link &amp; transport controls</li>
-        <li><strong>YouTube</strong>: zero-key playback via YouTube IFrame Player API, optional <code>YOUTUBE_API_KEY</code> (Data API v3), uploader-restriction fallback &amp; optional Google <strong>Link YouTube</strong> (<code>youtube.readonly</code>)</li>
-        <li><strong>Spotify</strong> (browser-side <strong>OAuth 2.0 PKCE</strong> — no client secret): track search, <strong>Liked Songs</strong> (<code>GET /v1/me/tracks</code>), <strong>personal playlists</strong> (<code>GET /v1/me/playlists</code> + <code>/items</code>), <strong>shuffle</strong> &amp; continuous queue</li>
-        <li>Uses the Web Playback SDK (Premium) or official Spotify Embed fallback (Free / mobile)</li>
+        <li><strong>Music dock</strong> under telemetry on desktop (above voice dock on mobile): album art, EQ pulse, seek bar, <strong>volume slider + mute</strong>, <strong>VID</strong> toggle, external link &amp; transport controls</li>
+        <li><strong>Floating YouTube Video Player</strong>: uncluttered <code>normal</code> PiP card, <strong>minimized</strong> pill (keeps playback alive in background) &amp; <strong>maximized</strong> theater modal (<code>Esc</code> to restore) with queue prev/next &amp; auto-pause of music</li>
+        <li><strong>YouTube</strong>: zero-key playback via YouTube IFrame API / <code>youtube.com/embed</code>, optional <code>YOUTUBE_API_KEY</code> &amp; Google <strong>Link YouTube</strong> (<code>youtube.readonly</code>)</li>
+        <li><strong>Spotify</strong> (<strong>OAuth 2.0 PKCE</strong> — no client secret): track search, <strong>Liked Songs</strong>, <strong>personal playlists</strong>, <strong>shuffle</strong>, Web Playback SDK (Premium) &amp; Embed fallback (Free/mobile)</li>
       </ul>
     </td>
     <td width="50%" valign="top">
@@ -119,6 +117,7 @@
 | *"Play Elden Ring main theme"* | Starts YouTube playback inside the docked music player |
 | *"Play songs from my Liked Songs playlist on Spotify"* | Loads your Spotify Liked Songs queue with shuffle &amp; controls |
 | *"Shuffle my workout playlist"* · *"Pause"* · *"Skip"* · *"Mute"* | Controls queue playback, transport, and player volume |
+| *"Watch Elden Ring trailer"* · *"Minimize video"* · *"Maximize video"* | Plays YouTube videos in a floating PiP player (minimizable pill / theater modal) |
 | *"Open YouTube and search lo-fi beats"* · *"Open openai.com"* | Opens safe HTTPS sites in a new tab (with fallback toast if popup-blocked) |
 | *"Open WhatsApp"* · *"Launch Spotify"* | Shows one-tap native deep-link + web fallback pills (or launches locally on PC) |
 | *"Save a note with the content Buy milk"* · *"Remind me in 15m"* | Saves locally and mirrors straight to Firestore when signed in |
@@ -167,6 +166,8 @@ cp .env.example .env
 | `DEEPSEEK_API_KEY` | DeepSeek | `deepseek-chat` |
 | `OLLAMA_HOST` / `OLLAMA_MODEL` | Local Ollama | `qwen2.5:7b` |
 | `YOUTUBE_API_KEY` | Optional YouTube Data API v3 search | Falls back to zero-key search |
+| `JARVIS_VOICE_LANGUAGE` | Voice &amp; reply language (`auto`, `ja-JP`, `hi-IN`, …) | `auto` |
+| `JARVIS_VOICE_PRESET` | Voice persona (`jarvis`, `anime_bright`, `anime_soft`, `anime_tsundere`, `anime_shonen`, `anime_cool`, `warm`) | `jarvis` |
 | `JARVIS_COMPACT_TOOLS` | Omit coding/workspace tools to trim tokens (`1`/`true`) | `0` |
 
 <details>
@@ -212,21 +213,22 @@ assets/
 └── jarvis-divider.svg      # Animated hairline section divider
 jarvis/
 ├── asgi.py                 # Cloud Run / uvicorn entrypoint
-├── config.py               # JarvisConfig, SecretStr handling, AQ./AIza prefix detection & .env persistence
+├── config.py               # JarvisConfig, SecretStr handling, AQ./AIza detection, 18 languages & anime voice presets
 ├── providers.py            # AgentScope 2.0 ChatModel factory, Gemini schema & thought-signature fixes
 ├── store.py                # Thread-safe SQLite store with JSON fallback (memories, notes, reminders, sessions)
 ├── telemetry.py            # psutil host vitals & countdown TimerManager
-├── tools.py                # JarvisTool, AST calc, SSRF-safe fetch, news/weather/images/music & site/app launchers
-├── voice.py                # Gemini (Charon), OpenAI, and DashScope TTS + OpenAI Whisper STT adapters
+├── tools.py                # JarvisTool, AST calc, SSRF-safe fetch, news/weather/images/music/video & launchers
+├── voice.py                # Multilingual Gemini/OpenAI/DashScope TTS (Charon & anime styles) + Whisper STT
 ├── local_fallback.py       # Offline Local Command Mode router
-├── agent.py                # JarvisAgent wrapping AgentScope 2.0 Agent & confirmation flow
+├── agent.py                # JarvisAgent wrapping AgentScope 2.0 Agent, voice prompt tuning & confirmations
 ├── server.py               # Starlette WebSocket + REST server, Cache-Control headers & Firebase config endpoint
 ├── cli.py                  # Rich CLI launcher (HUD server & --cli terminal mode)
 └── web/
-    ├── index.html          # Spatial HUD shell, left-rail layout & body-level account popover
-    ├── styles.css          # Frosted glass obsidian/cyan theme & responsive mobile breakpoints
-    ├── app.js              # Orb canvas, voice pipeline, WS client, launchers, Archive & Firestore mirroring
+    ├── index.html          # Spatial HUD shell, left-rail layout, voice options & floating video player
+    ├── styles.css          # Frosted glass obsidian/cyan theme, responsive mobile breakpoints & video PiP/theater styles
+    ├── app.js              # Orb canvas, multilingual voice pipeline, WS client, launchers, Archive & Firestore sync
     ├── music-player.js     # YouTube IFrame API & Spotify OAuth PKCE / SDK / Embed player
+    ├── video-player.js     # Floating minimizable/maximizable YouTube video player (PiP / pill / theater)
     └── firebase-client.js  # Firebase Auth (Google + YouTube scope, select_account) & Firestore realtime sync
 ```
 
@@ -238,7 +240,8 @@ jarvis/
 
 | Version | Highlights |
 | --- | --- |
-| [**v1.2.0**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.2.0) *(Latest)* | Mobile player/orb overlap fix, avatar chip + unclipped menu (**Switch account** & **Sign out**), `open_website` / `open_app` launchers, `Cache-Control` headers, PR #1 merge |
+| [**v1.3.0**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.3.0) *(Latest)* | 18 voice languages (TTS/STT/LLM), 7 voice styles including 5 anime presets, and minimal floating YouTube video player (normal PiP, background-playing minimized pill, maximized theater modal) |
+| [**v1.2.0**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.2.0) | Mobile player/orb overlap fix, avatar chip + unclipped menu (**Switch account** & **Sign out**), `open_website` / `open_app` launchers, `Cache-Control` headers, PR #1 merge |
 | [**v1.1.0**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.1.0) | Gemini 3.5 Flash-Lite + male `Charon` TTS, YouTube & Spotify music player (Liked Songs, playlists, shuffle, volume/seek), Wikimedia image search, modern frosted HUD, Firestore voice sync |
 | [**v1.0.1**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.0.1) | `AQ.` Gemini key auto-detection, provider/key mismatch guards, unconfigured Ollama ignore & better Gemini hints |
 | [**v1.0.0**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.0.0) | Initial full assistant: AgentScope 2.0, WebSocket HUD, voice/wake word, Local Mode, core tools, Cloud Run + Firebase + Firestore sync |
@@ -247,12 +250,13 @@ jarvis/
 ## Development &amp; Tests
 
 ```bash
-# Run Python unit & integration tests (21 tests)
+# Run Python unit & integration tests (23 tests)
 uv run pytest -v
 
 # Check frontend JavaScript syntax
 node --check jarvis/web/app.js
 node --check jarvis/web/music-player.js
+node --check jarvis/web/video-player.js
 node --check jarvis/web/firebase-client.js
 ```
 

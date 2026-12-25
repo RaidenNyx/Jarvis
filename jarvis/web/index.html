@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=19" />
+  <link rel="stylesheet" href="/static/styles.css?v=21" />
 </head>
 <body>
   <div class="hud-backdrop" aria-hidden="true"></div>
@@ -499,11 +499,49 @@
         <label class="field-label" for="cfg-tts">Speech Output (TTS) Backend</label>
         <select id="cfg-tts" class="hud-select full-width">
           <option value="auto">Auto (Gemini/OpenAI/DashScope if keyed, else Browser)</option>
-          <option value="gemini">Google Gemini TTS (Charon · calm male voice)</option>
+          <option value="gemini">Google Gemini TTS (multilingual + anime styles)</option>
           <option value="browser">Browser Speech Synthesis (free, local)</option>
-          <option value="openai">OpenAI TTS (onyx default)</option>
+          <option value="openai">OpenAI TTS</option>
           <option value="dashscope">DashScope Qwen TTS (AgentScope native)</option>
         </select>
+      </div>
+
+      <div class="field-row">
+        <div class="field-group">
+          <label class="field-label" for="cfg-voice-language">Language</label>
+          <select id="cfg-voice-language" class="hud-select full-width">
+            <option value="auto">Auto-detect</option>
+            <option value="en-GB">English (UK)</option>
+            <option value="en-US">English (US)</option>
+            <option value="en-IN">English (India)</option>
+            <option value="ja-JP">Japanese (日本語)</option>
+            <option value="hi-IN">Hindi (हिन्दी)</option>
+            <option value="es-ES">Spanish (Español)</option>
+            <option value="fr-FR">French (Français)</option>
+            <option value="de-DE">German (Deutsch)</option>
+            <option value="ko-KR">Korean (한국어)</option>
+            <option value="zh-CN">Chinese (中文)</option>
+            <option value="pt-BR">Portuguese (Português)</option>
+            <option value="it-IT">Italian (Italiano)</option>
+            <option value="ar-SA">Arabic (العربية)</option>
+            <option value="ru-RU">Russian (Русский)</option>
+            <option value="ta-IN">Tamil (தமிழ்)</option>
+            <option value="bn-IN">Bengali (বাংলা)</option>
+            <option value="id-ID">Indonesian (Bahasa)</option>
+          </select>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="cfg-voice-preset">Voice Style</label>
+          <select id="cfg-voice-preset" class="hud-select full-width">
+            <option value="jarvis">J.A.R.V.I.S. (British Male)</option>
+            <option value="anime_bright">Anime · Bright &amp; Energetic</option>
+            <option value="anime_soft">Anime · Soft &amp; Gentle</option>
+            <option value="anime_tsundere">Anime · Sharp &amp; Spirited</option>
+            <option value="anime_shonen">Anime · Shonen Hero (Male)</option>
+            <option value="anime_cool">Anime · Cool Strategist (Male)</option>
+            <option value="warm">Warm Neutral</option>
+          </select>
+        </div>
       </div>
 
       <div class="field-group">
@@ -512,7 +550,7 @@
           <button id="btn-test-voice" class="mini-chip" type="button">TEST VOICE</button>
         </label>
         <select id="cfg-browser-voice" class="hud-select full-width">
-          <option value="">Auto · Best British male voice</option>
+          <option value="">Auto · Match language &amp; style</option>
         </select>
         <small id="cfg-voice-hint" class="field-hint"></small>
       </div>
@@ -524,7 +562,7 @@
         </div>
         <div class="field-group">
           <label class="field-label" for="cfg-speech-pitch">Voice Pitch <span id="val-speech-pitch">0.86</span></label>
-          <input id="cfg-speech-pitch" type="range" min="0.65" max="1.2" step="0.01" value="0.86" />
+          <input id="cfg-speech-pitch" type="range" min="0.65" max="1.45" step="0.01" value="0.86" />
         </div>
       </div>
 
@@ -601,10 +639,79 @@
     </div>
   </div>
 
+  <div id="video-backdrop" class="video-backdrop" hidden></div>
+
+  <section id="video-player" class="video-player" data-mode="normal" role="region" aria-label="YouTube Video Player" hidden>
+    <div class="vp-head">
+      <div class="vp-meta">
+        <span class="vp-dot" aria-hidden="true"></span>
+        <div class="vp-titles">
+          <span id="video-title" class="vp-title">YouTube Video</span>
+          <span id="video-sub" class="vp-sub">YouTube</span>
+        </div>
+      </div>
+      <div class="vp-actions">
+        <button id="btn-video-mute" class="vp-icon-btn" type="button" title="Mute" aria-label="Mute video" data-muted="false">
+          <svg class="vp-ico-vol" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+          <svg class="vp-ico-muted" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+        </button>
+        <button id="btn-video-min" class="vp-icon-btn" type="button" title="Minimize player" aria-label="Minimize video player">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </button>
+        <button id="btn-video-max" class="vp-icon-btn" type="button" title="Maximize video" aria-label="Maximize video player" data-maximized="false">
+          <svg class="vp-ico-max" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+          <svg class="vp-ico-restore" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+        </button>
+        <a id="btn-video-ext" class="vp-icon-btn" href="https://www.youtube.com" target="_blank" rel="noopener noreferrer" title="Open on YouTube" aria-label="Open on YouTube">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+        </a>
+        <button id="btn-video-close" class="vp-icon-btn" type="button" title="Close video" aria-label="Close video player">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="vp-frame-wrap">
+      <iframe id="video-iframe" title="YouTube video player" src="about:blank" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
+    </div>
+
+    <div id="video-footer" class="vp-foot" hidden>
+      <div class="vp-foot-left">
+        <button id="btn-video-prev" class="vp-icon-btn" type="button" title="Previous video" aria-label="Previous video">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+        </button>
+        <button id="btn-video-play" class="vp-icon-btn" type="button" title="Pause" aria-label="Pause" data-paused="false">
+          <svg class="vp-ico-pause" viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+          <svg class="vp-ico-play" viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+        </button>
+        <button id="btn-video-next" class="vp-icon-btn" type="button" title="Next video" aria-label="Next video">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
+        </button>
+      </div>
+      <span id="video-queue-count" class="vp-queue-count"></span>
+    </div>
+  </section>
+
+  <div id="video-min-pill" class="video-min-pill" hidden>
+    <span class="vp-dot" aria-hidden="true"></span>
+    <span id="video-min-title" class="vp-min-title">YouTube Video</span>
+    <button id="btn-video-min-play" class="vp-icon-btn" type="button" title="Pause" aria-label="Pause" data-paused="false">
+      <svg class="vp-ico-pause" viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>
+      <svg class="vp-ico-play" viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+    </button>
+    <button id="btn-video-min-restore" class="vp-icon-btn" type="button" title="Restore video player" aria-label="Restore video player">
+      <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><line x1="21" y1="3" x2="14" y2="10"/><polyline points="9 21 3 21 3 15"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+    </button>
+    <button id="btn-video-min-close" class="vp-icon-btn" type="button" title="Close video" aria-label="Close video">
+      <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+    </button>
+  </div>
+
   <div id="toast-stack" class="toast-stack" aria-live="assertive"></div>
 
   <script type="module" src="/static/firebase-client.js?v=19"></script>
   <script src="/static/music-player.js?v=15"></script>
-  <script src="/static/app.js?v=19"></script>
+  <script src="/static/video-player.js?v=21"></script>
+  <script src="/static/app.js?v=21"></script>
 </body>
 </html>

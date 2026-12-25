@@ -376,6 +376,61 @@ async def handle_local_command(
                 except ValueError as exc:
                     return LocalCommandResult(reply=str(exc))
 
+    # Video player controls & playback (minimizable/maximizable YouTube player)
+    vctrl_match = re.fullmatch(
+        r"(pause|resume|unpause|continue|stop|close|exit|minimize|min|collapse|shrink|hide|maximize|max|expand|fullscreen|full screen|restore|unmaximize|normal|skip|next|previous|prev|back|mute|unmute)\s+(?:the\s+)?(?:youtube\s+)?video(?:\s+player)?",
+        low,
+    )
+    if vctrl_match:
+        vcmd = vctrl_match.group(1).lower()
+        res = services.control_video(vcmd)
+        return LocalCommandResult(
+            reply=f"Video player: {res['command'].replace('_', ' ')}, {user_name}.",
+            tool_name="control_video",
+            tool_args={"command": res["command"]},
+            tool_output=res,
+        )
+
+    watch_match = re.match(
+        r"^(?:watch|play\s+(?:a\s+|the\s+)?video(?:\s+of|\s+for|\s+about)?|show\s+(?:me\s+)?(?:a\s+|the\s+)?video(?:\s+of|\s+for|\s+about)?|open\s+video(?:\s+of|\s+for)?)\s+(.+)$",
+        raw,
+        re.I,
+    )
+    if not watch_match:
+        yt_direct = services.extract_youtube_video_id(raw)
+        if yt_direct and re.search(r"\b(play|watch|show|open)\b", low):
+            watch_match = re.match(r"^(?:play|watch|show|open)\s+(.+)$", raw, re.I)
+    if not watch_match and re.match(r"^(?:play|put on)\s+.+\b(?:music video|official video|trailer|gameplay|video)\b", raw, re.I):
+        watch_match = re.match(r"^(?:play|put on)\s+(.+)$", raw, re.I)
+
+    if watch_match:
+        vreq = watch_match.group(1).strip().rstrip("?.!")
+        vreq = re.sub(r"\s+(?:on|from|via)\s+youtube\s*$", "", vreq, flags=re.I).strip()
+        if vreq:
+            try:
+                res = await services.play_video(vreq)
+                videos = res.get("videos") or []
+                if videos:
+                    return LocalCommandResult(
+                        reply=f"Playing video: {videos[0]['title']}, {user_name}.",
+                        tool_name="play_video",
+                        tool_args={"query": vreq},
+                        tool_output=res,
+                    )
+                return LocalCommandResult(
+                    reply=f"I couldn't find a playable YouTube video for '{vreq}'.",
+                    tool_name="play_video",
+                    tool_args={"query": vreq},
+                    tool_output=res,
+                )
+            except Exception as exc:
+                return LocalCommandResult(
+                    reply=f"Video search is currently unavailable ({exc}).",
+                    tool_name="play_video",
+                    tool_args={"query": vreq},
+                    tool_output={"error": str(exc)},
+                )
+
     # Music playback & controls (inbuilt YouTube / Spotify player)
     ctrl_match = re.fullmatch(
         r"(pause|resume|unpause|continue|stop|skip|next|previous|prev|mute|unmute)(?:\s+(?:the\s+)?(?:music|song|track|audio|playback|player))?",

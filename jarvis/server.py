@@ -398,12 +398,14 @@ def create_app(
         try:
             body = await request.json()
             text = str(body.get("text", "")).strip()
+            language = str(body.get("language", "")).strip() or None
+            preset = str(body.get("preset", "")).strip() or None
         except Exception:
             return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
         if not text:
             return JSONResponse({"error": "Text is required."}, status_code=400)
         try:
-            audio = await synthesize_speech(text, cfg)
+            audio = await synthesize_speech(text, cfg, language=language, preset=preset)
         except Exception as exc:
             return JSONResponse({"mode": "browser", "warning": str(exc)})
         if audio is None:
@@ -418,6 +420,7 @@ def create_app(
         try:
             form = await request.form()
             upload = form.get("file")
+            language = str(form.get("language", "")).strip() or None
             if upload is None or not hasattr(upload, "read"):
                 return JSONResponse({"error": "Missing audio file upload."}, status_code=400)
             audio_bytes = await upload.read()
@@ -426,6 +429,7 @@ def create_app(
                 filename=getattr(upload, "filename", "speech.webm") or "speech.webm",
                 content_type=getattr(upload, "content_type", "audio/webm") or "audio/webm",
                 config=cfg,
+                language=language,
             )
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
