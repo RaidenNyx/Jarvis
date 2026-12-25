@@ -8,23 +8,35 @@
   <meta name="description" content="Voice-enabled personal AI assistant HUD powered by AgentScope 2.0 with a serene holographic core, live news, weather, and Firestore sync." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=21" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+JP:wght@400;500;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=25" />
 </head>
 <body>
   <div class="hud-backdrop" aria-hidden="true"></div>
   <div class="hud-grain" aria-hidden="true"></div>
 
   <div class="hud-viewport">
-    <!-- Minimal Floating Top Bar -->
+    <div class="hud-frame" aria-hidden="true">
+      <i class="frame-corner corner-tl"></i>
+      <i class="frame-corner corner-tr"></i>
+      <i class="frame-corner corner-bl"></i>
+      <i class="frame-corner corner-br"></i>
+    </div>
+    <canvas id="anime-petals" class="anime-petals" aria-hidden="true"></canvas>
+    <!-- Precision Floating Top Bar -->
     <header class="hud-topbar" role="banner">
       <div class="brand-cluster">
         <span class="brand-ring" aria-hidden="true"><span class="brand-core"></span></span>
-        <h1 class="brand-title">J.A.R.V.I.S.</h1>
-        <span id="mode-readout" class="mode-whisper" title="Active intelligence backend">
-          <span id="conn-dot" class="status-led"></span>
-          <span id="mode-label">LINKING</span>
-        </span>
+        <div class="brand-stack">
+          <div class="brand-row">
+            <h1 id="brand-title" class="brand-title">J.A.R.V.I.S.</h1>
+            <span id="brand-sub" class="brand-sub">MARK VII</span>
+          </div>
+          <span id="mode-readout" class="mode-whisper" title="Active intelligence backend">
+            <span id="conn-dot" class="status-led"></span>
+            <span id="mode-label">LINKING</span>
+          </span>
+        </div>
       </div>
 
       <div class="clock-cluster" aria-live="off">
@@ -41,6 +53,11 @@
         <button id="btn-drawer-console" class="ghost-btn" type="button" title="Open transcript, tasks, memory, notes, and logs" aria-expanded="false" aria-controls="drawer-console">
           <span>ARCHIVE</span>
           <span id="badge-console" class="tiny-badge" hidden>0</span>
+        </button>
+
+        <button id="btn-theme-mode" class="theme-pill-btn" type="button" title="Toggle Anime Mode (sakura theme + anime voice)" aria-pressed="false">
+          <span class="theme-pill-icon" aria-hidden="true">✦</span>
+          <span class="theme-pill-label">ANIME</span>
         </button>
 
         <div id="auth-wrap" class="auth-wrap" hidden>
@@ -69,8 +86,8 @@
       <aside id="left-rail" class="left-rail" aria-label="Telemetry and media">
         <section id="mini-vitals" class="vitals-card" aria-label="System vitals">
           <div class="vitals-card-head">
-            <span class="vitals-kicker">TELEMETRY</span>
-            <span class="vitals-dot" aria-hidden="true"></span>
+            <span id="vitals-kicker" class="vitals-kicker">TELEMETRY</span>
+            <span class="vitals-live-badge"><span class="vitals-dot" aria-hidden="true"></span><span>LIVE</span></span>
           </div>
           <div class="vital-meter">
             <div class="vital-row"><span>CPU</span><strong id="mini-cpu">--%</strong></div>
@@ -214,31 +231,44 @@
           </div>
         </div>
 
-        <!-- Bottom Floating Controls -->
+        <!-- Integrated Command & Voice Console -->
         <div class="stage-bottom">
-          <div class="voice-dock" role="toolbar" aria-label="Voice controls">
-            <button id="btn-wake" class="dock-pill" type="button" title="Toggle continuous wake-word detection" aria-pressed="false">
-              <span class="dock-indicator"></span>
-              <span id="label-wake">WAKE</span>
-            </button>
+          <div class="console-row">
+            <form id="form-chat" class="command-capsule" autocomplete="off">
+              <span class="capsule-prefix" aria-hidden="true">›</span>
+              <input id="input-command" class="command-input" type="text" placeholder="Ask J.A.R.V.I.S. anything or issue a command…" aria-label="Command input" />
+              <button id="btn-send" class="send-arrow" type="submit" aria-label="Send command">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1">
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                  <polyline points="12 5 19 12 12 19" />
+                </svg>
+              </button>
+            </form>
 
-            <button id="btn-mic" class="mic-primary" type="button" title="Tap to speak (Space)" aria-pressed="false" aria-label="Toggle microphone">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.85">
-                <rect x="9" y="2" width="6" height="12" rx="3" />
-                <path d="M5 10a7 7 0 0 0 14 0" />
-                <line x1="12" y1="17" x2="12" y2="22" />
-                <line x1="8" y1="22" x2="16" y2="22" />
-              </svg>
-              <span id="label-mic" class="sr-only">LISTEN</span>
-            </button>
+            <div class="voice-dock" role="toolbar" aria-label="Voice controls">
+              <button id="btn-wake" class="dock-pill" type="button" title="Toggle continuous wake-word detection" aria-pressed="false">
+                <span class="dock-indicator"></span>
+                <span id="label-wake">WAKE</span>
+              </button>
 
-            <button id="btn-tts" class="dock-pill is-active" type="button" title="Toggle spoken replies" aria-pressed="true">
-              <span>VOICE</span>
-            </button>
+              <button id="btn-mic" class="mic-primary" type="button" title="Tap to speak (Space)" aria-pressed="false" aria-label="Toggle microphone">
+                <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9">
+                  <rect x="9" y="2" width="6" height="12" rx="3" />
+                  <path d="M5 10a7 7 0 0 0 14 0" />
+                  <line x1="12" y1="17" x2="12" y2="22" />
+                  <line x1="8" y1="22" x2="16" y2="22" />
+                </svg>
+                <span id="label-mic" class="sr-only">LISTEN</span>
+              </button>
 
-            <button id="btn-interrupt" class="dock-pill dock-danger" type="button" title="Interrupt speech or active task (Esc)" hidden disabled>
-              <span>STOP</span>
-            </button>
+              <button id="btn-tts" class="dock-pill is-active" type="button" title="Toggle spoken replies" aria-pressed="true">
+                <span>VOICE</span>
+              </button>
+
+              <button id="btn-interrupt" class="dock-pill dock-danger" type="button" title="Interrupt speech or active task (Esc)" hidden disabled>
+                <span>STOP</span>
+              </button>
+            </div>
           </div>
 
           <div id="welcome-panel" class="prompt-suggestions">
@@ -247,18 +277,9 @@
             <button class="prompt-chip" type="button" data-prompt="Weather in Bengaluru">Weather</button>
             <button class="prompt-chip" type="button" data-prompt="What time is it?">Time</button>
           </div>
-
-          <form id="form-chat" class="command-capsule" autocomplete="off">
-            <input id="input-command" class="command-input" type="text" placeholder="Ask J.A.R.V.I.S.…" aria-label="Command input" />
-            <button id="btn-send" class="send-arrow" type="submit" aria-label="Send command">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
-                <line x1="5" y1="12" x2="19" y2="12" />
-                <polyline points="12 5 19 12 12 19" />
-              </svg>
-            </button>
-          </form>
         </div>
       </main>
+      <div class="right-rail-spacer" aria-hidden="true"></div>
     </div>
   </div>
 
@@ -496,14 +517,44 @@
       <div class="divider"></div>
 
       <div class="field-group">
+        <label class="field-label" for="cfg-ui-mode">Interface Theme Mode</label>
+        <select id="cfg-ui-mode" class="hud-select full-width">
+          <option value="jarvis">J.A.R.V.I.S. (Holographic Cyan + Butler Voice)</option>
+          <option value="anime">Anime Mode (Sakura Starlight + Anime Voice)</option>
+        </select>
+      </div>
+
+      <div class="field-group">
         <label class="field-label" for="cfg-tts">Speech Output (TTS) Backend</label>
         <select id="cfg-tts" class="hud-select full-width">
-          <option value="auto">Auto (Gemini/OpenAI/DashScope if keyed, else Browser)</option>
+          <option value="auto">Auto (ElevenLabs / OpenAI / Gemini / DashScope, else Browser)</option>
+          <option value="elevenlabs">ElevenLabs TTS (most expressive anime voices)</option>
           <option value="gemini">Google Gemini TTS (multilingual + anime styles)</option>
-          <option value="browser">Browser Speech Synthesis (free, local)</option>
           <option value="openai">OpenAI TTS</option>
           <option value="dashscope">DashScope Qwen TTS (AgentScope native)</option>
+          <option value="browser">Browser Speech Synthesis (free, local)</option>
         </select>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="cfg-elevenlabs-key">ElevenLabs TTS API Key (write-only)</label>
+        <input id="cfg-elevenlabs-key" class="hud-input full-width" type="password" placeholder="Paste ElevenLabs API Key (sk_...) for anime cloud voices" autocomplete="new-password" />
+        <small id="cfg-eleven-key-status" class="field-hint"></small>
+      </div>
+
+      <div class="field-row">
+        <div class="field-group">
+          <label class="field-label" for="cfg-elevenlabs-model">ElevenLabs Model</label>
+          <select id="cfg-elevenlabs-model" class="hud-select full-width">
+            <option value="eleven_multilingual_v2">Multilingual v2 (richest anime &amp; Japanese)</option>
+            <option value="eleven_flash_v2_5">Flash v2.5 (fastest latency, 32 langs)</option>
+            <option value="eleven_v3">Eleven v3 (ultra expressive alpha)</option>
+          </select>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="cfg-custom-voice-id">Custom Voice ID (optional)</label>
+          <input id="cfg-custom-voice-id" class="hud-input full-width" type="text" placeholder="ElevenLabs Voice ID override" />
+        </div>
       </div>
 
       <div class="field-row">
@@ -534,9 +585,10 @@
           <label class="field-label" for="cfg-voice-preset">Voice Style</label>
           <select id="cfg-voice-preset" class="hud-select full-width">
             <option value="jarvis">J.A.R.V.I.S. (British Male)</option>
-            <option value="anime_bright">Anime · Bright &amp; Energetic</option>
-            <option value="anime_soft">Anime · Soft &amp; Gentle</option>
-            <option value="anime_tsundere">Anime · Sharp &amp; Spirited</option>
+            <option value="anime_bright">Anime · Heroine (Bright &amp; Bubbly)</option>
+            <option value="anime_soft">Anime · Sweet &amp; Kawaii</option>
+            <option value="anime_tsundere">Anime · Tsundere (Sharp &amp; Spirited)</option>
+            <option value="anime_senpai">Anime · Onee-san / Senpai</option>
             <option value="anime_shonen">Anime · Shonen Hero (Male)</option>
             <option value="anime_cool">Anime · Cool Strategist (Male)</option>
             <option value="warm">Warm Neutral</option>
@@ -545,8 +597,18 @@
       </div>
 
       <div class="field-group">
+        <label class="field-label" for="cfg-cloud-voice">
+          <span>Cloud Voice (ElevenLabs / Gemini / OpenAI)</span>
+          <button id="btn-refresh-eleven-voices" class="mini-chip" type="button">SYNC VOICES</button>
+        </label>
+        <select id="cfg-cloud-voice" class="hud-select full-width">
+          <option value="">Auto · Match selected Voice Style</option>
+        </select>
+      </div>
+
+      <div class="field-group">
         <label class="field-label" for="cfg-browser-voice">
-          <span>Browser Voice</span>
+          <span>Browser Voice / Voice Preview</span>
           <button id="btn-test-voice" class="mini-chip" type="button">TEST VOICE</button>
         </label>
         <select id="cfg-browser-voice" class="hud-select full-width">
@@ -712,6 +774,6 @@
   <script type="module" src="/static/firebase-client.js?v=19"></script>
   <script src="/static/music-player.js?v=15"></script>
   <script src="/static/video-player.js?v=21"></script>
-  <script src="/static/app.js?v=21"></script>
+  <script src="/static/app.js?v=25"></script>
 </body>
 </html>

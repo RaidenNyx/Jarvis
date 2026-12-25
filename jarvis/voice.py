@@ -12,9 +12,35 @@ import httpx
 from agentscope.credential import DashScopeCredential
 from agentscope.tts import DashScopeTTSModel
 
-from .config import JarvisConfig, VOICE_LANGUAGE_MAP, VOICE_PRESETS
+from .config import CLOUD_VOICE_CATALOG, JarvisConfig, VOICE_LANGUAGE_MAP, VOICE_PRESETS
 
 _GEMINI_TTS_CLIENTS: dict[str, Any] = {}
+_ELEVENLABS_VOICES_CACHE: dict[str, list[dict[str, str]]] = {}
+_GEMINI_VOICE_IDS: dict[str, str] = {
+    item["id"].lower(): item["id"] for item in CLOUD_VOICE_CATALOG.get("gemini", [])
+}
+_OPENAI_VOICE_IDS: dict[str, str] = {
+    item["id"].lower(): item["id"] for item in CLOUD_VOICE_CATALOG.get("openai", [])
+}
+
+
+def _extract_elevenlabs_error(res: httpx.Response) -> str:
+    """Return a clean diagnostic message from an ElevenLabs HTTP error response."""
+    try:
+        payload = res.json()
+        detail = payload.get("detail")
+        if isinstance(detail, dict):
+            msg = str(detail.get("message") or detail.get("status") or "").strip()
+            if msg:
+                return msg
+        elif isinstance(detail, str) and detail.strip():
+            return detail.strip()
+        if payload.get("message"):
+            return str(payload["message"]).strip()
+    except Exception:
+        pass
+    text = (res.text or "").strip()
+    return text[:220] if text else f"HTTP {res.status_code}"
 
 
 def _pcm16_to_wav(pcm_bytes: bytes, sample_rate: int = 24000, channels: int = 1) -> bytes:
@@ -45,7 +71,8 @@ def resolve_tts_profile(
     *,
     language: str | None = None,
     preset: str | None = None,
-) -> dict[str, str]:
+    voice_id: str | None = None,
+) -> dict[str, Any]:
     """Resolve voice name, style direction, and language metadata for TTS."""
     raw_preset = (preset or config.voice_preset or "jarvis").strip().lower()
     preset_info = VOICE_PRESETS.get(raw_preset) or VOICE_PRESETS["jarvis"]
@@ -55,16 +82,51 @@ def resolve_tts_profile(
     lang_info = VOICE_LANGUAGE_MAP.get(raw_lang) or VOICE_LANGUAGE_MAP["auto"]
     lang_code = lang_info["code"]
 
-    gemini_voice = (
-        (config.gemini_tts_voice or str(preset_info["gemini_voice"]))
-        if preset_id == "jarvis"
-        else str(preset_info["gemini_voice"])
-    )
-    openai_voice = (
-        (config.openai_tts_voice or str(preset_info["openai_voice"]))
-        if preset_id == "jarvis"
-        else str(preset_info["openai_voice"])
-    )
+    explicit_voice = (voice_id if voice_id is not None else config.cloud_tts_voice or "").strip()
+    explicit_lower = explicit_voice.lower()
+
+    if explicit_lower in _GEMINI_VOICE_IDS:
+        gemini_voice = _GEMINI_VOICE_IDS[explicit_lower]
+    elif (
+        explicit_voice
+        and explicit_voice.isalpha()
+        and 3 <= len(explicit_voice) <= 16
+        and explicit_lower not in _OPENAI_VOICE_IDS
+    ):
+        gemini_voice = explicit_voice
+    else:
+        gemini_voice = (
+            (config.gemini_tts_voice or str(preset_info["gemini_voice"]))
+            if preset_id == "jarvis"
+            else str(preset_info["gemini_voice"])
+        )
+
+    if explicit_lower in _OPENAI_VOICE_IDS:
+        openai_voice = _OPENAI_VOICE_IDS[explicit_lower]
+    else:
+        openai_voice = (
+            (config.openai_tts_voice or str(preset_info["openai_voice"]))
+            if preset_id == "jarvis"
+            else str(preset_info["openai_voice"])
+        )
+
+    if (
+        explicit_voice
+        and explicit_lower not in _GEMINI_VOICE_IDS
+        and explicit_lower not in _OPENAI_VOICE_IDS
+        and len(explicit_voice) >= 10
+        and all(ch.isalnum() or ch in ("-", "_") for ch in explicit_voice)
+    ):
+        elevenlabs_voice = explicit_voice
+        has_explicit_elevenlabs = True
+    else:
+        elevenlabs_voice = str(
+            preset_info.get("elevenlabs_voice")
+            or config.elevenlabs_tts_voice
+            or "g7LVvkPWALzPxOQbF6OE"
+        )
+        has_explicit_elevenlabs = False
+
     style = str(preset_info["style"])
     if lang_code != "auto":
         style = f"{style}, speaking naturally in {lang_info['label']}"
@@ -73,11 +135,16 @@ def resolve_tts_profile(
 
     return {
         "preset_id": preset_id,
+        "preferred_gender": str(preset_info.get("preferred_gender") or "female"),
         "language_code": lang_code,
         "language_label": lang_info["label"],
         "whisper_language": lang_info["whisper"],
         "gemini_voice": gemini_voice,
         "openai_voice": openai_voice,
+        "elevenlabs_voice": elevenlabs_voice,
+        "elevenlabs_legacy_voice": str(preset_info.get("elevenlabs_legacy_voice") or ""),
+        "elevenlabs_explicit": has_explicit_elevenlabs,
+        "elevenlabs_settings": dict(preset_info.get("elevenlabs_settings") or {}),
         "style": style,
     }
 
@@ -91,12 +158,97 @@ class SynthesizedAudio:
     backend: str
 
 
+def _resolve_requested_backend(config: JarvisConfig, backend: str | None) -> str:
+    req = (backend or "").strip().lower()
+    if not req or req == "auto":
+        return config.active_tts_backend()
+    if req == "browser":
+        return "browser"
+    if req in ("elevenlabs", "gemini", "openai", "dashscope"):
+        return req if config.has_key(req) else "browser"
+    return config.active_tts_backend()
+
+
+async def fetch_elevenlabs_voices(config: JarvisConfig) -> list[dict[str, str]]:
+    """Fetch available voices from the user's ElevenLabs account."""
+    if not config.elevenlabs_api_key:
+        return []
+    api_key = config.elevenlabs_api_key.get_secret_value()
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        res = await client.get(
+            "https://api.elevenlabs.io/v1/voices",
+            headers={
+                "xi-api-key": api_key,
+                "Accept": "application/json",
+            },
+        )
+        if res.status_code >= 400:
+            raise RuntimeError(f"ElevenLabs voices HTTP {res.status_code}: {_extract_elevenlabs_error(res)}")
+        payload = res.json() or {}
+    voices: list[dict[str, str]] = []
+    for item in (payload.get("voices") or [])[:80]:
+        vid = str(item.get("voice_id") or "").strip()
+        if not vid:
+            continue
+        labels = item.get("labels") or {}
+        voices.append(
+            {
+                "id": vid,
+                "name": str(item.get("name") or vid),
+                "category": str(item.get("category") or ""),
+                "accent": str(labels.get("accent") or ""),
+                "gender": str(labels.get("gender") or ""),
+                "description": str(labels.get("description") or item.get("description") or "")[:120],
+                "preview_url": str(item.get("preview_url") or ""),
+            }
+        )
+    if len(_ELEVENLABS_VOICES_CACHE) >= 8:
+        _ELEVENLABS_VOICES_CACHE.clear()
+    _ELEVENLABS_VOICES_CACHE[api_key] = voices
+    return voices
+
+
+def _rank_elevenlabs_candidates(
+    voices: list[dict[str, str]],
+    *,
+    preferred_gender: str,
+    exclude_ids: set[str],
+    legacy_id: str = "",
+) -> list[str]:
+    """Rank accessible ElevenLabs account voices matching preset gender and avoiding paid library blocks."""
+    scored: list[tuple[int, str]] = []
+    for item in voices:
+        vid = item.get("id", "")
+        if not vid or vid in exclude_ids:
+            continue
+        score = 0
+        cat = (item.get("category") or "").lower()
+        gender = (item.get("gender") or "").lower()
+        if vid == legacy_id:
+            score += 120
+        if cat in ("premade", "default", "generated", "cloned"):
+            score += 45
+        elif cat in ("professional", "high_quality"):
+            score -= 60
+        if gender == preferred_gender:
+            score += 35
+        elif not gender:
+            score += 10
+        elif preferred_gender and gender and gender != preferred_gender:
+            score -= 20
+        scored.append((score, vid))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [vid for _, vid in scored]
+
+
 async def synthesize_speech(
     text: str,
     config: JarvisConfig,
     *,
     language: str | None = None,
     preset: str | None = None,
+    backend: str | None = None,
+    voice_id: str | None = None,
 ) -> SynthesizedAudio | None:
     """Synthesize speech via configured cloud TTS, or return None to use browser speech."""
     clean_text = (text or "").strip()
@@ -104,10 +256,127 @@ async def synthesize_speech(
         return None
     # Keep cloud TTS calls crisp and fast
     spoken = clean_text[:900]
-    backend = config.active_tts_backend()
-    profile = resolve_tts_profile(config, language=language, preset=preset)
+    active_backend = _resolve_requested_backend(config, backend)
+    if active_backend == "browser":
+        return None
+    profile = resolve_tts_profile(config, language=language, preset=preset, voice_id=voice_id)
 
-    if backend == "gemini" and config.gemini_api_key:
+    if active_backend == "elevenlabs" and config.elevenlabs_api_key:
+        api_key = config.elevenlabs_api_key.get_secret_value()
+        model_id = (config.elevenlabs_tts_model or "eleven_multilingual_v2").strip()
+        preset_settings = dict(profile.get("elevenlabs_settings") or {})
+
+        def _build_eleven_body(use_language_code: bool = True, minimal_settings: bool = False) -> dict[str, Any]:
+            body: dict[str, Any] = {
+                "text": spoken,
+                "model_id": model_id,
+            }
+            if model_id == "eleven_v3":
+                raw_stab = float(preset_settings.get("stability", 0.5))
+                discrete_stab = 0.0 if raw_stab < 0.35 else (0.5 if raw_stab < 0.8 else 1.0)
+                body["voice_settings"] = {"stability": discrete_stab}
+            elif minimal_settings:
+                body["voice_settings"] = {
+                    "stability": float(preset_settings.get("stability", 0.42)),
+                    "similarity_boost": float(preset_settings.get("similarity_boost", 0.78)),
+                }
+            else:
+                body["voice_settings"] = {
+                    "stability": float(preset_settings.get("stability", 0.42)),
+                    "similarity_boost": float(preset_settings.get("similarity_boost", 0.78)),
+                    "style": float(preset_settings.get("style", 0.40)),
+                    "use_speaker_boost": True,
+                    "speed": float(preset_settings.get("speed", 1.0)),
+                }
+            if (
+                use_language_code
+                and profile["whisper_language"]
+                and model_id in ("eleven_flash_v2_5", "eleven_turbo_v2_5", "eleven_v3")
+            ):
+                body["language_code"] = profile["whisper_language"]
+            return body
+
+        primary_vid = str(profile["elevenlabs_voice"])
+        legacy_vid = str(profile.get("elevenlabs_legacy_voice") or "")
+        cached_voices = _ELEVENLABS_VOICES_CACHE.get(api_key)
+        if cached_voices and not profile.get("elevenlabs_explicit"):
+            cached_ids = {v["id"] for v in cached_voices}
+            if primary_vid not in cached_ids:
+                ranked = _rank_elevenlabs_candidates(
+                    cached_voices,
+                    preferred_gender=str(profile.get("preferred_gender") or "female"),
+                    exclude_ids=set(),
+                    legacy_id=legacy_vid,
+                )
+                if ranked:
+                    primary_vid = ranked[0]
+
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            async def _post_tts(vid: str, body: dict[str, Any]) -> httpx.Response:
+                return await client.post(
+                    f"https://api.elevenlabs.io/v1/text-to-speech/{vid}?output_format=mp3_44100_128",
+                    headers={
+                        "xi-api-key": api_key,
+                        "Content-Type": "application/json",
+                        "Accept": "audio/mpeg",
+                    },
+                    json=body,
+                )
+
+            payload = _build_eleven_body(use_language_code=True, minimal_settings=False)
+            res = await _post_tts(primary_vid, payload)
+            status = getattr(res, "status_code", 200)
+            last_err = _extract_elevenlabs_error(res) if status >= 400 else ""
+
+            if status == 400 and "language_code" in last_err.lower() and "language_code" in payload:
+                payload = _build_eleven_body(use_language_code=False, minimal_settings=False)
+                res = await _post_tts(primary_vid, payload)
+                status = getattr(res, "status_code", 200)
+                last_err = _extract_elevenlabs_error(res) if status >= 400 else ""
+
+            if status in (400, 422) and ("voice_settings" in last_err.lower() or "speed" in last_err.lower()):
+                payload = _build_eleven_body(use_language_code="language_code" in payload, minimal_settings=True)
+                res = await _post_tts(primary_vid, payload)
+                status = getattr(res, "status_code", 200)
+                last_err = _extract_elevenlabs_error(res) if status >= 400 else ""
+
+            if status in (400, 402, 404, 422):
+                account_voices = cached_voices
+                if account_voices is None:
+                    try:
+                        account_voices = await fetch_elevenlabs_voices(config)
+                    except Exception:
+                        account_voices = []
+                tried = {primary_vid}
+                candidates: list[str] = []
+                if legacy_vid and legacy_vid not in tried:
+                    candidates.append(legacy_vid)
+                for cid in _rank_elevenlabs_candidates(
+                    account_voices or [],
+                    preferred_gender=str(profile.get("preferred_gender") or "female"),
+                    exclude_ids=tried | ({legacy_vid} if legacy_vid else set()),
+                    legacy_id=legacy_vid,
+                ):
+                    candidates.append(cid)
+                for fallback_vid in candidates[:3]:
+                    res_fb = await _post_tts(fallback_vid, payload)
+                    fb_status = getattr(res_fb, "status_code", 200)
+                    if fb_status < 400:
+                        res = res_fb
+                        status = fb_status
+                        break
+                    last_err = _extract_elevenlabs_error(res_fb)
+
+            if status >= 400:
+                raise RuntimeError(f"ElevenLabs HTTP {status}: {last_err}")
+            res.raise_for_status()
+            return SynthesizedAudio(
+                audio_bytes=res.content,
+                media_type="audio/mpeg",
+                backend="elevenlabs",
+            )
+
+    if active_backend == "gemini" and config.gemini_api_key:
         from google.genai import types
 
         client = _get_gemini_tts_client(config.gemini_api_key.get_secret_value())
@@ -148,7 +417,7 @@ async def synthesize_speech(
                     )
         return None
 
-    if backend == "openai" and config.openai_api_key:
+    if active_backend == "openai" and config.openai_api_key:
         base_url = (config.openai_base_url or "https://api.openai.com/v1").rstrip("/")
         async with httpx.AsyncClient(timeout=20.0) as client:
             res = await client.post(
@@ -171,7 +440,7 @@ async def synthesize_speech(
                 backend="openai",
             )
 
-    if backend == "dashscope" and config.dashscope_api_key:
+    if active_backend == "dashscope" and config.dashscope_api_key:
         cred_kwargs = {}
         if config.dashscope_base_url:
             cred_kwargs["base_url"] = config.dashscope_base_url

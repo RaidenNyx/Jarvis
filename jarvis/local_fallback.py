@@ -79,12 +79,64 @@ async def handle_local_command(
             reply=(
                 "I'm currently in Local Command Mode. You can ask me: "
                 "'what time is it', 'system diagnostics', 'weather in Tokyo', "
+                "'anime mode' or 'jarvis mode', "
                 "'calculate sqrt(144) + 18 * 2', 'set a 5 minute timer', "
                 "'remind me to review PRs in 20 minutes', 'list reminders', "
                 "'remember I prefer dark roast coffee', 'what do you remember', "
                 "'note buy USB-C cable', or 'search AgentScope 2.0'. "
                 "Open Settings to connect OpenAI, Anthropic, Gemini, DashScope, DeepSeek, or Ollama for full autonomous tool use."
             ),
+        )
+
+    # UI Mode / Anime Mode switching
+    if (
+        re.search(
+            r"\b(turn off anime|disable anime|exit anime|leave anime|anime mode off|switch to jarvis|jarvis mode|classic mode|normal mode)\b",
+            low,
+        )
+        or any(
+            jp in low
+            for jp in (
+                "クラシックモード",
+                "ジャービスモード",
+                "通常モード",
+                "アニメモードオフ",
+                "アニメモード終了",
+                "英語に戻",
+                "元のモード",
+            )
+        )
+    ):
+        result = services.set_ui_mode("jarvis", voice_preset="jarvis", voice_language="en-GB")
+        return LocalCommandResult(
+            reply=f"Restoring classic J.A.R.V.I.S. HUD and English voice, {user_name}.",
+            tool_name="set_ui_mode",
+            tool_output=result,
+        )
+
+    if (
+        re.search(
+            r"\b(switch to anime|enable anime|turn on anime|activate anime|anime mode on|anime theme|anime mode)\b",
+            low,
+        )
+        or any(jp in low for jp in ("アニメモード", "アニメテーマ", "アニメにして"))
+    ):
+        preset = ""
+        if "tsundere" in low or "ツンデレ" in low:
+            preset = "anime_tsundere"
+        elif "soft" in low or "kawaii" in low or "sweet" in low or "かわいい" in low:
+            preset = "anime_soft"
+        elif "senpai" in low or "onee" in low or "先輩" in low or "お姉" in low:
+            preset = "anime_senpai"
+        elif "shonen" in low or "少年" in low:
+            preset = "anime_shonen"
+        elif "cool" in low or "strategist" in low or "クール" in low:
+            preset = "anime_cool"
+        result = services.set_ui_mode("anime", voice_preset=preset, voice_language="ja-JP")
+        return LocalCommandResult(
+            reply="こんにちは！アニメモードを起動しました。日本語ボイスでサポートしますね。",
+            tool_name="set_ui_mode",
+            tool_output=result,
         )
 
     # Time / Date

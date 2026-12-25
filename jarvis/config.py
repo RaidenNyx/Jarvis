@@ -18,9 +18,10 @@ ProviderName = Literal[
     "deepseek",
     "ollama",
 ]
-TTSProviderName = Literal["auto", "browser", "gemini", "openai", "dashscope"]
+TTSProviderName = Literal["auto", "browser", "elevenlabs", "gemini", "openai", "dashscope"]
 STTProviderName = Literal["auto", "browser", "openai"]
 PermissionModeName = Literal["default", "accept_edits", "explore", "bypass"]
+UIModeName = Literal["jarvis", "anime"]
 
 VALID_PROVIDERS: tuple[str, ...] = (
     "auto",
@@ -31,7 +32,7 @@ VALID_PROVIDERS: tuple[str, ...] = (
     "deepseek",
     "ollama",
 )
-VALID_TTS_PROVIDERS: tuple[str, ...] = ("auto", "browser", "gemini", "openai", "dashscope")
+VALID_TTS_PROVIDERS: tuple[str, ...] = ("auto", "browser", "elevenlabs", "gemini", "openai", "dashscope")
 VALID_STT_PROVIDERS: tuple[str, ...] = ("auto", "browser", "openai")
 VALID_PERMISSION_MODES: tuple[str, ...] = (
     "default",
@@ -39,6 +40,7 @@ VALID_PERMISSION_MODES: tuple[str, ...] = (
     "explore",
     "bypass",
 )
+VALID_UI_MODES: tuple[str, ...] = ("jarvis", "anime")
 
 VOICE_LANGUAGE_OPTIONS: tuple[dict[str, str], ...] = (
     {"code": "auto", "label": "Auto-detect (match input)", "whisper": ""},
@@ -66,8 +68,12 @@ VOICE_PRESETS: dict[str, dict[str, Any]] = {
     "jarvis": {
         "id": "jarvis",
         "label": "J.A.R.V.I.S. (British Male)",
+        "preferred_gender": "male",
         "gemini_voice": "Charon",
         "openai_voice": "onyx",
+        "elevenlabs_voice": "fnYMz3F5gMEDGMWcH1ex",
+        "elevenlabs_legacy_voice": "onwK4e9ZLuTAKqWW03F9",
+        "elevenlabs_settings": {"stability": 0.62, "similarity_boost": 0.78, "style": 0.15, "speed": 0.96},
         "style": "calm, articulate, composed British male AI butler assistant",
         "rate": 0.96,
         "pitch": 0.86,
@@ -75,40 +81,70 @@ VOICE_PRESETS: dict[str, dict[str, Any]] = {
     },
     "anime_bright": {
         "id": "anime_bright",
-        "label": "Anime · Bright & Energetic",
-        "gemini_voice": "Zephyr",
+        "label": "Anime · Heroine (Bright & Bubbly)",
+        "preferred_gender": "female",
+        "gemini_voice": "Leda",
         "openai_voice": "nova",
-        "style": "bright, energetic, expressive young anime heroine voice, lively and warm",
+        "elevenlabs_voice": "g7LVvkPWALzPxOQbF6OE",
+        "elevenlabs_legacy_voice": "cgSgspJ2msm6clMCkdW9",
+        "elevenlabs_settings": {"stability": 0.36, "similarity_boost": 0.78, "style": 0.50, "speed": 1.03},
+        "style": "bright, youthful, expressive anime heroine voice full of sparkle and warmth",
         "rate": 1.08,
         "pitch": 1.28,
         "persona_hint": "Adopt a lightly upbeat, spirited, expressive tone reminiscent of a friendly anime companion while keeping facts crisp and accurate.",
     },
     "anime_soft": {
         "id": "anime_soft",
-        "label": "Anime · Soft & Gentle",
+        "label": "Anime · Sweet & Kawaii",
+        "preferred_gender": "female",
         "gemini_voice": "Achernar",
         "openai_voice": "shimmer",
-        "style": "soft, gentle, sweet, expressive anime companion voice with calm warmth",
+        "elevenlabs_voice": "OZ0L6eISlOejga3XjDFt",
+        "elevenlabs_legacy_voice": "EXAVITQu4vr4xnSDxMaL",
+        "elevenlabs_settings": {"stability": 0.42, "similarity_boost": 0.78, "style": 0.42, "speed": 0.98},
+        "style": "soft, gentle, sweet anime companion voice with delicate warmth and tender cadence",
         "rate": 0.99,
-        "pitch": 1.20,
+        "pitch": 1.22,
         "persona_hint": "Adopt a warm, gentle, polite anime companion tone while keeping answers clear and helpful.",
     },
     "anime_tsundere": {
         "id": "anime_tsundere",
-        "label": "Anime · Sharp & Spirited",
+        "label": "Anime · Tsundere (Sharp & Spirited)",
+        "preferred_gender": "female",
         "gemini_voice": "Kore",
         "openai_voice": "coral",
-        "style": "crisp, spirited, slightly teasing anime character voice with sharp delivery",
-        "rate": 1.05,
+        "elevenlabs_voice": "WQP7cQUF5aAS6Axh5yaa",
+        "elevenlabs_legacy_voice": "FGY2WhTYpPnrIDTdsKH5",
+        "elevenlabs_settings": {"stability": 0.32, "similarity_boost": 0.78, "style": 0.58, "speed": 1.04},
+        "style": "crisp, spirited, playful teasing anime tsundere voice with lively inflection",
+        "rate": 1.06,
         "pitch": 1.16,
         "persona_hint": "Keep a sharp, playful, spirited anime-style delivery while remaining concise and genuinely helpful.",
+    },
+    "anime_senpai": {
+        "id": "anime_senpai",
+        "label": "Anime · Onee-san / Senpai",
+        "preferred_gender": "female",
+        "gemini_voice": "Aoede",
+        "openai_voice": "sage",
+        "elevenlabs_voice": "22N9cF8z0o7y23njdyaY",
+        "elevenlabs_legacy_voice": "pFZP5JQG7iQjIQuC4Bku",
+        "elevenlabs_settings": {"stability": 0.44, "similarity_boost": 0.80, "style": 0.48, "speed": 0.98},
+        "style": "graceful, warm, teasing-yet-composed anime senpai voice with poised charm",
+        "rate": 0.98,
+        "pitch": 1.08,
+        "persona_hint": "Adopt a poised, caring, lightly teasing older-sister senpai anime companion tone while keeping facts clear and concise.",
     },
     "anime_shonen": {
         "id": "anime_shonen",
         "label": "Anime · Shonen Hero (Male)",
+        "preferred_gender": "male",
         "gemini_voice": "Puck",
         "openai_voice": "echo",
-        "style": "energetic, heroic, spirited young male shonen anime voice",
+        "elevenlabs_voice": "ktkP7Nsj67dw2zcplQYt",
+        "elevenlabs_legacy_voice": "TX3LPaxmHKxFdv7VOQHJ",
+        "elevenlabs_settings": {"stability": 0.36, "similarity_boost": 0.78, "style": 0.52, "speed": 1.04},
+        "style": "energetic, heroic, passionate young male shonen anime protagonist voice",
         "rate": 1.08,
         "pitch": 1.06,
         "persona_hint": "Adopt an upbeat, confident shonen anime protagonist tone while keeping answers concise and accurate.",
@@ -116,9 +152,13 @@ VOICE_PRESETS: dict[str, dict[str, Any]] = {
     "anime_cool": {
         "id": "anime_cool",
         "label": "Anime · Cool Strategist (Male)",
+        "preferred_gender": "male",
         "gemini_voice": "Fenrir",
         "openai_voice": "fable",
-        "style": "calm, cool, confident deep young male anime strategist voice",
+        "elevenlabs_voice": "fs2OqxduwXgp9foh2xjK",
+        "elevenlabs_legacy_voice": "N2lVS1w4EtoT3dr4eOWO",
+        "elevenlabs_settings": {"stability": 0.54, "similarity_boost": 0.78, "style": 0.30, "speed": 0.98},
+        "style": "calm, cool, confident low-pitched anime strategist voice with razor clarity",
         "rate": 0.98,
         "pitch": 0.90,
         "persona_hint": "Keep a composed, cool-headed anime strategist tone while staying concise and accurate.",
@@ -126,13 +166,55 @@ VOICE_PRESETS: dict[str, dict[str, Any]] = {
     "warm": {
         "id": "warm",
         "label": "Warm Neutral",
+        "preferred_gender": "female",
         "gemini_voice": "Sulafat",
         "openai_voice": "alloy",
+        "elevenlabs_voice": "QtY3JBOUKEB5xzrRfOKc",
+        "elevenlabs_legacy_voice": "XrExE9yKIg1WjnnlVkGX",
+        "elevenlabs_settings": {"stability": 0.50, "similarity_boost": 0.78, "style": 0.25, "speed": 1.0},
         "style": "warm, natural, friendly conversational assistant",
         "rate": 1.0,
         "pitch": 1.0,
         "persona_hint": "",
     },
+}
+
+CLOUD_VOICE_CATALOG: dict[str, list[dict[str, str]]] = {
+    "elevenlabs": [
+        {"id": "g7LVvkPWALzPxOQbF6OE", "name": "Jade — Upbeat Bright Heroine (∞)", "gender": "female"},
+        {"id": "OZ0L6eISlOejga3XjDFt", "name": "Talia — Warm & Sweet Companion (∞)", "gender": "female"},
+        {"id": "WQP7cQUF5aAS6Axh5yaa", "name": "Elara — Crisp Spirited Narrator (∞)", "gender": "female"},
+        {"id": "22N9cF8z0o7y23njdyaY", "name": "Florence — Atmospheric Senpai (∞)", "gender": "female"},
+        {"id": "BFd5oBc2DDna33pSi4Gf", "name": "Alicia — Polished Expressive Lead (∞)", "gender": "female"},
+        {"id": "QtY3JBOUKEB5xzrRfOKc", "name": "Maisie — Friendly Soft Casual (∞)", "gender": "female"},
+        {"id": "dvbL7qkNGZY1IqPGZAjM", "name": "Elowen — Upbeat Modern (∞)", "gender": "neutral"},
+        {"id": "ktkP7Nsj67dw2zcplQYt", "name": "Lawrence — Shonen Hero (∞)", "gender": "male"},
+        {"id": "fs2OqxduwXgp9foh2xjK", "name": "Callum — Cool Husky Strategist (∞)", "gender": "male"},
+        {"id": "10NkTYmU7tSz3Kkl3Lex", "name": "Kaelen — Fierce Warrior (∞)", "gender": "male"},
+        {"id": "fnYMz3F5gMEDGMWcH1ex", "name": "Finley — Articulate Anchor (∞)", "gender": "male"},
+        {"id": "6WwXjDDEMyNmFG95zycZ", "name": "Eldrin — British Baritone (∞)", "gender": "male"},
+    ],
+    "gemini": [
+        {"id": "Leda", "name": "Leda — Youthful Anime Heroine", "gender": "female"},
+        {"id": "Zephyr", "name": "Zephyr — Bright & Upbeat", "gender": "female"},
+        {"id": "Achernar", "name": "Achernar — Sweet & Soft", "gender": "female"},
+        {"id": "Kore", "name": "Kore — Crisp Spirited Tsundere", "gender": "female"},
+        {"id": "Aoede", "name": "Aoede — Poised Senpai", "gender": "female"},
+        {"id": "Puck", "name": "Puck — Energetic Shonen Hero", "gender": "male"},
+        {"id": "Fenrir", "name": "Fenrir — Cool Strategist", "gender": "male"},
+        {"id": "Charon", "name": "Charon — J.A.R.V.I.S. Calm British", "gender": "male"},
+        {"id": "Sulafat", "name": "Sulafat — Warm Neutral", "gender": "neutral"},
+    ],
+    "openai": [
+        {"id": "nova", "name": "Nova — Bright Anime Lead", "gender": "female"},
+        {"id": "shimmer", "name": "Shimmer — Soft Sweet Companion", "gender": "female"},
+        {"id": "coral", "name": "Coral — Crisp Spirited", "gender": "female"},
+        {"id": "sage", "name": "Sage — Calm Poised Senpai", "gender": "female"},
+        {"id": "echo", "name": "Echo — Upbeat Shonen Male", "gender": "male"},
+        {"id": "fable", "name": "Fable — Expressive Strategist", "gender": "male"},
+        {"id": "onyx", "name": "Onyx — Deep Butler (J.A.R.V.I.S.)", "gender": "male"},
+        {"id": "alloy", "name": "Alloy — Warm Neutral", "gender": "neutral"},
+    ],
 }
 
 DEFAULT_MODELS: dict[str, str] = {
@@ -151,6 +233,7 @@ API_KEY_ENV_MAP: dict[str, str] = {
     "dashscope": "DASHSCOPE_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "youtube": "YOUTUBE_API_KEY",
+    "elevenlabs": "ELEVENLABS_API_KEY",
 }
 
 
@@ -179,6 +262,7 @@ class JarvisConfig(BaseModel):
     anthropic_api_key: SecretStr | None = None
     anthropic_base_url: str | None = None
     gemini_api_key: SecretStr | None = None
+    elevenlabs_api_key: SecretStr | None = None
     dashscope_api_key: SecretStr | None = None
     dashscope_base_url: str | None = None
     deepseek_api_key: SecretStr | None = None
@@ -190,6 +274,10 @@ class JarvisConfig(BaseModel):
     stt_provider: STTProviderName = "auto"
     voice_language: str = "auto"
     voice_preset: str = "jarvis"
+    cloud_tts_voice: str = ""
+    ui_mode: UIModeName = "jarvis"
+    elevenlabs_tts_model: str = "eleven_multilingual_v2"
+    elevenlabs_tts_voice: str = "g7LVvkPWALzPxOQbF6OE"
     openai_tts_model: str = "gpt-4o-mini-tts"
     openai_tts_voice: str = "onyx"
     gemini_tts_model: str = "gemini-3.8-flash-lite-tts"
@@ -248,6 +336,10 @@ class JarvisConfig(BaseModel):
         if raw_preset not in VOICE_PRESETS:
             raw_preset = "jarvis"
 
+        raw_ui_mode = (os.getenv("JARVIS_UI_MODE") or "jarvis").strip().lower()
+        if raw_ui_mode not in VALID_UI_MODES:
+            raw_ui_mode = "jarvis"
+
         raw_perm = (os.getenv("JARVIS_PERMISSION_MODE") or "default").strip().lower()
         if raw_perm not in VALID_PERMISSION_MODES:
             raw_perm = "default"
@@ -273,6 +365,7 @@ class JarvisConfig(BaseModel):
             anthropic_api_key=_clean_secret(os.getenv("ANTHROPIC_API_KEY")),
             anthropic_base_url=(os.getenv("ANTHROPIC_BASE_URL") or None),
             gemini_api_key=_clean_secret(os.getenv("GEMINI_API_KEY")),
+            elevenlabs_api_key=_clean_secret(os.getenv("ELEVENLABS_API_KEY")),
             dashscope_api_key=_clean_secret(os.getenv("DASHSCOPE_API_KEY")),
             dashscope_base_url=(os.getenv("DASHSCOPE_BASE_URL") or None),
             deepseek_api_key=_clean_secret(os.getenv("DEEPSEEK_API_KEY")),
@@ -283,6 +376,10 @@ class JarvisConfig(BaseModel):
             stt_provider=raw_stt,  # type: ignore[arg-type]
             voice_language=raw_lang,
             voice_preset=raw_preset,
+            cloud_tts_voice=(os.getenv("JARVIS_CLOUD_TTS_VOICE") or "").strip(),
+            ui_mode=raw_ui_mode,  # type: ignore[arg-type]
+            elevenlabs_tts_model=os.getenv("ELEVENLABS_TTS_MODEL") or "eleven_multilingual_v2",
+            elevenlabs_tts_voice=os.getenv("ELEVENLABS_TTS_VOICE") or "g7LVvkPWALzPxOQbF6OE",
             openai_tts_model=os.getenv("OPENAI_TTS_MODEL") or "gpt-4o-mini-tts",
             openai_tts_voice=os.getenv("OPENAI_TTS_VOICE") or "onyx",
             gemini_tts_model=os.getenv("GEMINI_TTS_MODEL") or "gemini-3.8-flash-lite-tts",
@@ -309,6 +406,8 @@ class JarvisConfig(BaseModel):
             return bool(self.anthropic_api_key and self.anthropic_api_key.get_secret_value())
         if provider_name == "gemini":
             return bool(self.gemini_api_key and self.gemini_api_key.get_secret_value())
+        if provider_name == "elevenlabs":
+            return bool(self.elevenlabs_api_key and self.elevenlabs_api_key.get_secret_value())
         if provider_name == "dashscope":
             return bool(self.dashscope_api_key and self.dashscope_api_key.get_secret_value())
         if provider_name == "deepseek":
@@ -344,12 +443,16 @@ class JarvisConfig(BaseModel):
         """Return the active TTS backend name."""
         if self.tts_provider == "browser":
             return "browser"
+        if self.tts_provider == "elevenlabs":
+            return "elevenlabs" if self.has_key("elevenlabs") else "browser"
         if self.tts_provider == "gemini":
             return "gemini" if self.has_key("gemini") else "browser"
         if self.tts_provider == "openai":
             return "openai" if self.has_key("openai") else "browser"
         if self.tts_provider == "dashscope":
             return "dashscope" if self.has_key("dashscope") else "browser"
+        if self.has_key("elevenlabs"):
+            return "elevenlabs"
         if self.has_key("openai"):
             return "openai"
         if self.has_key("gemini"):
@@ -472,12 +575,41 @@ class JarvisConfig(BaseModel):
             self.dashscope_tts_voice = val
             env_changes["DASHSCOPE_TTS_VOICE"] = val
 
+        if "elevenlabs_tts_model" in updates and updates["elevenlabs_tts_model"]:
+            val = _sanitize_env_value(str(updates["elevenlabs_tts_model"]))
+            self.elevenlabs_tts_model = val
+            env_changes["ELEVENLABS_TTS_MODEL"] = val
+
+        if "elevenlabs_tts_voice" in updates and updates["elevenlabs_tts_voice"]:
+            val = _sanitize_env_value(str(updates["elevenlabs_tts_voice"]))
+            self.elevenlabs_tts_voice = val
+            env_changes["ELEVENLABS_TTS_VOICE"] = val
+
+        if "cloud_tts_voice" in updates and updates["cloud_tts_voice"] is not None:
+            val = _sanitize_env_value(str(updates["cloud_tts_voice"]))
+            self.cloud_tts_voice = val
+            env_changes["JARVIS_CLOUD_TTS_VOICE"] = val
+
+        if "ui_mode" in updates and updates["ui_mode"] is not None:
+            ui_mode = str(updates["ui_mode"]).strip().lower()
+            if ui_mode not in VALID_UI_MODES:
+                raise ValueError(f"Unsupported UI mode: {ui_mode}")
+            self.ui_mode = ui_mode  # type: ignore[assignment]
+            env_changes["JARVIS_UI_MODE"] = ui_mode
+
         if "permission_mode" in updates and updates["permission_mode"] is not None:
             mode = str(updates["permission_mode"]).strip().lower()
             if mode not in VALID_PERMISSION_MODES:
                 raise ValueError(f"Unsupported permission mode: {mode}")
             self.permission_mode = mode  # type: ignore[assignment]
             env_changes["JARVIS_PERMISSION_MODE"] = mode
+
+        # Write-only ElevenLabs API key update: empty string leaves existing key untouched
+        raw_eleven_key = updates.get("elevenlabs_api_key")
+        if isinstance(raw_eleven_key, str) and raw_eleven_key.strip():
+            clean_eleven = _sanitize_env_value(raw_eleven_key)
+            self.elevenlabs_api_key = SecretStr(clean_eleven)
+            env_changes["ELEVENLABS_API_KEY"] = clean_eleven
 
         # Write-only API key update: empty string leaves existing key untouched
         raw_api_key = updates.get("api_key")
@@ -490,6 +622,11 @@ class JarvisConfig(BaseModel):
                     key_provider = "gemini"
                 elif clean_key.startswith("sk-ant-"):
                     key_provider = "anthropic"
+                elif clean_key.startswith("sk_"):
+                    raise ValueError(
+                        "That key looks like an ElevenLabs key (starts with sk_). "
+                        "Paste ElevenLabs keys in the 'ElevenLabs TTS API Key' field under Voice Settings.",
+                    )
                 elif clean_key.startswith("sk-") or self.openai_base_url:
                     key_provider = "openai"
                 else:
@@ -547,14 +684,23 @@ class JarvisConfig(BaseModel):
                 name: self.has_key(name)
                 for name in ("openai", "anthropic", "gemini", "dashscope", "deepseek", "ollama")
             },
+            "configured_tts_providers": {
+                name: self.has_key(name)
+                for name in ("elevenlabs", "gemini", "openai", "dashscope")
+            },
             "tts_provider": self.tts_provider,
             "active_tts_backend": self.active_tts_backend(),
             "stt_provider": self.stt_provider,
             "active_stt_backend": self.active_stt_backend(),
             "voice_language": self.voice_language,
             "voice_preset": self.voice_preset,
+            "cloud_tts_voice": self.cloud_tts_voice,
+            "ui_mode": self.ui_mode,
             "voice_languages": [dict(item) for item in VOICE_LANGUAGE_OPTIONS],
             "voice_presets": [dict(item) for item in VOICE_PRESETS.values()],
+            "cloud_voices": CLOUD_VOICE_CATALOG,
+            "elevenlabs_tts_model": self.elevenlabs_tts_model,
+            "elevenlabs_tts_voice": self.elevenlabs_tts_voice,
             "openai_tts_voice": self.openai_tts_voice,
             "gemini_tts_voice": self.gemini_tts_voice,
             "dashscope_tts_voice": self.dashscope_tts_voice,

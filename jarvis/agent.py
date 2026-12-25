@@ -53,6 +53,7 @@ Guidelines:
 - When the user asks to play a song, music, soundtrack, OST, or artist, call `play_music` (`source="spotify"` if they mention Spotify, `"youtube"` if YouTube, otherwise `"auto"`). For the user's Liked Songs / saved tracks on Spotify, pass `query="liked songs"` and `source="spotify"`; for a personal Spotify playlist, pass e.g. `query="my <name> playlist"` and `source="spotify"` (set `shuffle=True` if asked to shuffle). For pause, resume, stop, next, previous, skip, mute, or unmute, call `control_music`. Keep spoken confirmation to one brief sentence without reading URLs.
 - When the user asks to watch or play a YouTube video (e.g. a trailer, gameplay, tutorial, clip, music video, or YouTube URL), call `play_video` so the HUD opens its minimizable/maximizable video player. For pause, resume, stop, close, minimize, maximize, restore, mute, unmute, or next video commands, call `control_video`. Keep spoken replies short without reading URLs.
 - When the user asks to open a website (e.g. YouTube, Google, Gmail, GitHub, Reddit, or a domain like `openai.com`), call `open_website` (optionally with `search` if they say "open YouTube and search ..."). When asked to open an app on PC or phone (e.g. Spotify, WhatsApp, Discord, VS Code, Calculator), call `open_app`. Keep spoken replies short and note if a browser tap or local desktop run is needed.
+- When the user asks to enable Anime Mode, switch back to Jarvis Mode, or change voice style/preset (e.g. anime heroine, tsundere, senpai, soft kawaii, shonen, cool strategist, or J.A.R.V.I.S.), call `set_ui_mode` with `mode` (`"anime"` or `"jarvis"`) and optional `voice_preset`. Note that switching to Anime Mode automatically switches voice & replies to Japanese (`ja-JP`), and switching back to Classic/Jarvis Mode restores English (`en-GB`) unless the user explicitly specifies another `voice_language`.
 - Remember important personal preferences and facts using `remember_fact` when the user shares them.
 - For potentially destructive actions (editing files, writing files, running shell commands), explain briefly why you need permission so the user can approve or deny cleanly via voice or the HUD.
 - Never reveal API keys, tokens, or secrets.
@@ -131,6 +132,8 @@ class JarvisAgent:
         preset = VOICE_PRESETS.get(self.config.voice_preset)
         if preset and preset.get("persona_hint"):
             base += f"Voice Style: {preset['persona_hint']}\n"
+        if self.config.ui_mode == "anime":
+            base += "Interface Mode: Anime Mode is active — keep replies lively, natural, and crisp.\n"
         memories = self.store.list_memories(limit=12)
         if memories:
             lines = "\n".join(f"- [{m['category']}] {m['fact']}" for m in memories)

@@ -3,6 +3,8 @@
   "use strict";
 
   const CIRCUMFERENCE = 2 * Math.PI * 32; // r=32 SVG gauge
+  const initialUiMode = localStorage.getItem("jarvis_ui_mode") === "anime" ? "anime" : "jarvis";
+  document.documentElement.dataset.theme = initialUiMode;
 
   const state = {
     ws: null,
@@ -19,17 +21,23 @@
     activityCount: 0,
     pendingConfirm: null,
 
-    // Voice controls
+    // Voice & UI theme controls
+    uiMode: initialUiMode,
     ttsEnabled: true,
     sfxEnabled: false,
     wakeWordEnabled: false,
     autoListenAfterSpeak: false,
     micActive: false,
-    speechRate: Number(localStorage.getItem("jarvis_speech_rate") || 0.96),
-    speechPitch: Number(localStorage.getItem("jarvis_speech_pitch") || 0.86),
+    speechRate: Number(localStorage.getItem("jarvis_speech_rate") || (initialUiMode === "anime" ? 1.08 : 0.96)),
+    speechPitch: Number(localStorage.getItem("jarvis_speech_pitch") || (initialUiMode === "anime" ? 1.28 : 0.86)),
     selectedVoiceName: localStorage.getItem("jarvis_voice_name") || "",
     voiceLanguage: localStorage.getItem("jarvis_voice_language") || "auto",
-    voicePreset: localStorage.getItem("jarvis_voice_preset") || "jarvis",
+    voicePreset: localStorage.getItem("jarvis_voice_preset") || (initialUiMode === "anime" ? "anime_bright" : "jarvis"),
+    cloudTtsVoice: localStorage.getItem("jarvis_cloud_tts_voice") || "",
+    ttsBackendOverride: "",
+    elevenLabsModel: localStorage.getItem("jarvis_elevenlabs_model") || "eleven_multilingual_v2",
+    elevenLabsVoices: [],
+    hasSyncedLocalVoicePrefs: false,
     wakeWord: "jarvis",
     wakeArmed: false,
     wakeArmTimer: null,
@@ -42,6 +50,8 @@
     fftData: null,
     currentAudio: null,
     isSpeaking: false,
+    speakingToken: 0,
+    speechTimer: null,
 
     // Active reply streaming state
     activeReplyId: null,
@@ -227,18 +237,49 @@
 
   let orbPhase = 0;
   let orbLevel = 0;
+  let orbAnimeBlend = state.uiMode === "anime" ? 1 : 0;
 
   function statePalette(s) {
+    let jarvis;
+    let anime;
     switch (s) {
-      case "listening": return [45, 225, 166];
-      case "acting":    return [140, 238, 255];
-      case "confirm":   return [242, 169, 59];
-      case "error":     return [239, 99, 99];
-      default:          return [41, 211, 245];
+      case "listening":
+        jarvis = [46, 226, 168];
+        anime = [14, 159, 110];
+        break;
+      case "thinking":
+      case "acting":
+        jarvis = [132, 236, 255];
+        anime = [45, 127, 249];
+        break;
+      case "confirm":
+        jarvis = [238, 176, 78];
+        anime = [217, 119, 6];
+        break;
+      case "error":
+        jarvis = [242, 107, 107];
+        anime = [220, 38, 38];
+        break;
+      default:
+        jarvis = [56, 218, 248];
+        anime = [230, 72, 122];
+        break;
     }
+    const t = orbAnimeBlend;
+    return [
+      Math.round(jarvis[0] + (anime[0] - jarvis[0]) * t),
+      Math.round(jarvis[1] + (anime[1] - jarvis[1]) * t),
+      Math.round(jarvis[2] + (anime[2] - jarvis[2]) * t),
+    ];
   }
 
   function sampleAudioLevel() {
+    const targetBlend = state.uiMode === "anime" ? 1 : 0;
+    if (Math.abs(targetBlend - orbAnimeBlend) > 0.002) {
+      orbAnimeBlend += (targetBlend - orbAnimeBlend) * 0.08;
+    } else {
+      orbAnimeBlend = targetBlend;
+    }
     if (state.analyser && state.fftData && (state.micActive || state.wakeWordEnabled)) {
       state.analyser.getByteFrequencyData(state.fftData);
       let sum = 0;
@@ -258,6 +299,19 @@
     return 0.05 + 0.035 * Math.sin(orbPhase * 1.25);
   }
 
+  function drawStar(ctx, x, y, r, points = 4) {
+    ctx.beginPath();
+    for (let i = 0; i < points * 2; i++) {
+      const rad = i % 2 === 0 ? r : r * 0.28;
+      const a = (i / (points * 2)) * Math.PI * 2 - Math.PI / 2;
+      const px = x + Math.cos(a) * rad;
+      const py = y + Math.sin(a) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  }
+
   function drawOrb() {
     const cx = ORB_SIZE / 2;
     const cy = ORB_SIZE / 2;
@@ -271,175 +325,347 @@
     orbLevel += (targetLevel - orbLevel) * 0.16;
 
     const [r, g, b] = statePalette(state.hudState);
-    const col = (a) => `rgba(${r}, ${g}, ${b}, ${a})`;
-    const amber = (a) => `rgba(242, 169, 59, ${a})`;
+    const jarvisAlpha = Math.max(0, 1 - orbAnimeBlend);
+    const animeAlpha = Math.max(0, orbAnimeBlend);
 
     orbCtx.clearRect(0, 0, ORB_SIZE, ORB_SIZE);
 
-    // 1. Deep volumetric optical halo
-    const haloGrad = orbCtx.createRadialGradient(cx, cy, 18, cx, cy, 196 + orbLevel * 12);
-    haloGrad.addColorStop(0, col(0.2 + orbLevel * 0.22));
-    haloGrad.addColorStop(0.38, col(0.08 + orbLevel * 0.06));
-    haloGrad.addColorStop(0.68, amber(0.018));
-    haloGrad.addColorStop(1, "rgba(0,0,0,0)");
-    orbCtx.fillStyle = haloGrad;
-    orbCtx.beginPath();
-    orbCtx.arc(cx, cy, 206, 0, Math.PI * 2);
-    orbCtx.fill();
+    // =================================================================
+    // CLASSIC J.A.R.V.I.S. VOLUMETRIC OPTICAL HOLOGRAM
+    // =================================================================
+    if (jarvisAlpha > 0.015) {
+      orbCtx.save();
+      orbCtx.globalAlpha = jarvisAlpha;
+      const col = (a) => `rgba(${r}, ${g}, ${b}, ${a})`;
+      const amber = (a) => `rgba(238, 176, 78, ${a})`;
+      const sapphire = (a) => `rgba(74, 152, 255, ${a})`;
 
-    // 2. Outer calibrated hairline coordinate ring + degree ticks
-    orbCtx.save();
-    orbCtx.translate(cx, cy);
-    orbCtx.strokeStyle = col(0.14);
-    orbCtx.lineWidth = 1;
-    orbCtx.beginPath();
-    orbCtx.arc(0, 0, 186, 0, Math.PI * 2);
-    orbCtx.stroke();
-
-    // Cardinal reticle hairlines
-    for (let k = 0; k < 4; k++) {
-      const ang = (k * Math.PI) / 2;
-      orbCtx.strokeStyle = col(0.26);
+      // 1. Multi-layer volumetric studio glow
+      const haloGrad = orbCtx.createRadialGradient(cx, cy, 16, cx, cy, 206 + orbLevel * 12);
+      haloGrad.addColorStop(0, col(0.26 + orbLevel * 0.24));
+      haloGrad.addColorStop(0.32, sapphire(0.11 + orbLevel * 0.06));
+      haloGrad.addColorStop(0.62, amber(0.028));
+      haloGrad.addColorStop(1, "rgba(0,0,0,0)");
+      orbCtx.fillStyle = haloGrad;
       orbCtx.beginPath();
-      orbCtx.moveTo(Math.cos(ang) * 176, Math.sin(ang) * 176);
-      orbCtx.lineTo(Math.cos(ang) * 196, Math.sin(ang) * 196);
-      orbCtx.stroke();
-    }
+      orbCtx.arc(cx, cy, 212, 0, Math.PI * 2);
+      orbCtx.fill();
 
-    // Slow-drifting 120-tick dial
-    orbCtx.rotate(orbPhase * 0.14);
-    for (let i = 0; i < 120; i++) {
-      const ang = (i / 120) * Math.PI * 2;
-      const major = i % 10 === 0;
-      const mid = i % 5 === 0;
-      const r0 = major ? 166 : mid ? 170 : 173;
-      const r1 = major ? 178 : 176;
-      orbCtx.strokeStyle = major ? col(0.46) : col(mid ? 0.24 : 0.11);
-      orbCtx.lineWidth = major ? 1.3 : 0.85;
-      orbCtx.beginPath();
-      orbCtx.moveTo(Math.cos(ang) * r0, Math.sin(ang) * r0);
-      orbCtx.lineTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
-      orbCtx.stroke();
-    }
-    orbCtx.restore();
-
-    // 3. Processing / Executing radar sweep arcs
-    if (state.hudState === "thinking" || state.hudState === "acting" || state.hudState === "confirm") {
+      // 2. Outer calibrated ring + precision cardinal crosshairs + 120-tick dial
       orbCtx.save();
       orbCtx.translate(cx, cy);
-      orbCtx.rotate(orbPhase * 2.2);
-      orbCtx.strokeStyle = state.hudState === "confirm" ? amber(0.55) : col(0.55);
-      orbCtx.lineWidth = 1.8;
+      orbCtx.strokeStyle = col(0.16);
+      orbCtx.lineWidth = 1;
       orbCtx.beginPath();
-      orbCtx.arc(0, 0, 158, -0.55, 0.55);
+      orbCtx.arc(0, 0, 190, 0, Math.PI * 2);
       orbCtx.stroke();
+
+      orbCtx.strokeStyle = col(0.07);
       orbCtx.beginPath();
-      orbCtx.arc(0, 0, 158, Math.PI - 0.35, Math.PI + 0.35);
+      orbCtx.arc(0, 0, 199, 0, Math.PI * 2);
       orbCtx.stroke();
+
+      for (let k = 0; k < 4; k++) {
+        const ang = (k * Math.PI) / 2;
+        orbCtx.strokeStyle = k % 2 === 0 ? col(0.34) : amber(0.28);
+        orbCtx.lineWidth = 1.25;
+        orbCtx.beginPath();
+        orbCtx.moveTo(Math.cos(ang) * 176, Math.sin(ang) * 176);
+        orbCtx.lineTo(Math.cos(ang) * 203, Math.sin(ang) * 203);
+        orbCtx.stroke();
+      }
+
+      orbCtx.rotate(orbPhase * 0.14);
+      for (let i = 0; i < 120; i++) {
+        const ang = (i / 120) * Math.PI * 2;
+        const major = i % 10 === 0;
+        const mid = i % 5 === 0;
+        const r0 = major ? 168 : mid ? 172 : 175;
+        const r1 = major ? 182 : 179;
+        orbCtx.strokeStyle = major ? col(0.5) : col(mid ? 0.24 : 0.11);
+        orbCtx.lineWidth = major ? 1.4 : 0.85;
+        orbCtx.beginPath();
+        orbCtx.moveTo(Math.cos(ang) * r0, Math.sin(ang) * r0);
+        orbCtx.lineTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
+        orbCtx.stroke();
+      }
+      orbCtx.restore();
+
+      // 3. Active telemetry sweep arcs
+      if (state.hudState === "thinking" || state.hudState === "acting" || state.hudState === "confirm") {
+        orbCtx.save();
+        orbCtx.translate(cx, cy);
+        orbCtx.rotate(orbPhase * 2.25);
+        orbCtx.strokeStyle = state.hudState === "confirm" ? amber(0.7) : col(0.68);
+        orbCtx.lineWidth = 2.1;
+        orbCtx.beginPath();
+        orbCtx.arc(0, 0, 160, -0.58, 0.58);
+        orbCtx.stroke();
+        orbCtx.beginPath();
+        orbCtx.arc(0, 0, 160, Math.PI - 0.42, Math.PI + 0.42);
+        orbCtx.stroke();
+        orbCtx.restore();
+      }
+
+      // 4. 72-bar fluid acoustic waveform halo
+      const barCount = 72;
+      const baseR = 124;
+      for (let i = 0; i < barCount; i++) {
+        const ang = (i / barCount) * Math.PI * 2 - Math.PI / 2;
+        let amp = 0;
+        if (state.analyser && state.fftData && state.micActive) {
+          const bin = Math.floor((i / barCount) * 44);
+          amp = (state.fftData[bin] || 0) / 255;
+        } else if (state.hudState === "speaking") {
+          amp = 0.25 + 0.75 * Math.abs(Math.sin(i * 0.48 + orbPhase * 5.4) * Math.cos(i * 0.21 - orbPhase * 3.1));
+        } else if (state.hudState === "listening") {
+          amp = 0.16 + 0.42 * Math.abs(Math.sin(i * 0.32 + orbPhase * 3.8));
+        } else if (state.hudState === "thinking" || state.hudState === "acting") {
+          amp = 0.14 + 0.34 * Math.pow(0.5 + 0.5 * Math.sin(i * 0.28 - orbPhase * 4.2), 2);
+        } else if (state.hudState === "confirm") {
+          amp = 0.12 + 0.18 * Math.abs(Math.sin(orbPhase * 3 + i * 0.18));
+        } else {
+          amp = 0.04 + 0.05 * Math.sin(i * 0.35 + orbPhase * 1.4);
+        }
+        const len = 3 + amp * (23 + orbLevel * 20);
+        orbCtx.strokeStyle = col(0.26 + amp * 0.62);
+        orbCtx.lineWidth = 2;
+        orbCtx.lineCap = "round";
+        orbCtx.beginPath();
+        orbCtx.moveTo(cx + Math.cos(ang) * baseR, cy + Math.sin(ang) * baseR);
+        orbCtx.lineTo(cx + Math.cos(ang) * (baseR + len), cy + Math.sin(ang) * (baseR + len));
+        orbCtx.stroke();
+      }
+
+      // 5. Dual beveled gimbal arcs + glowing tip beacons
+      orbCtx.save();
+      orbCtx.translate(cx, cy);
+      orbCtx.rotate(-orbPhase * 0.54);
+      orbCtx.strokeStyle = col(0.68);
+      orbCtx.lineWidth = 2.8;
+      for (let k = 0; k < 3; k++) {
+        const start = k * ((Math.PI * 2) / 3) + 0.22;
+        const end = start + 1.24;
+        orbCtx.beginPath();
+        orbCtx.arc(0, 0, 110, start, end);
+        orbCtx.stroke();
+        orbCtx.fillStyle = "rgba(220, 250, 255, 0.9)";
+        orbCtx.beginPath();
+        orbCtx.arc(Math.cos(start) * 110, Math.sin(start) * 110, 2.2, 0, Math.PI * 2);
+        orbCtx.fill();
+      }
+      orbCtx.restore();
+
+      orbCtx.save();
+      orbCtx.translate(cx, cy);
+      orbCtx.rotate(orbPhase * 0.78);
+      orbCtx.strokeStyle = state.hudState === "confirm" ? amber(0.75) : amber(0.36);
+      orbCtx.lineWidth = 1.2;
+      for (let k = 0; k < 4; k++) {
+        const start = k * (Math.PI / 2) + 0.15;
+        orbCtx.beginPath();
+        orbCtx.arc(0, 0, 96, start, start + 0.74);
+        orbCtx.stroke();
+      }
+      orbCtx.restore();
+
+      // 6. Recessed iris + caustic crescent specular sheen
+      const irisR = 78 + orbLevel * 10;
+      orbCtx.save();
+      orbCtx.translate(cx, cy);
+      orbCtx.rotate(-orbPhase * 0.92);
+      orbCtx.strokeStyle = col(0.42);
+      orbCtx.lineWidth = 1.4;
+      orbCtx.setLineDash([12, 7, 3, 7]);
+      orbCtx.beginPath();
+      orbCtx.arc(0, 0, irisR, 0, Math.PI * 2);
+      orbCtx.stroke();
+      orbCtx.setLineDash([]);
+      orbCtx.restore();
+
+      // Optical lens sphere depth + crescent highlight
+      const sphereGrad = orbCtx.createRadialGradient(cx - 18, cy - 18, 6, cx, cy, 68 + orbLevel * 8);
+      sphereGrad.addColorStop(0, "rgba(220, 252, 255, 0.24)");
+      sphereGrad.addColorStop(0.5, col(0.14));
+      sphereGrad.addColorStop(1, "rgba(4, 12, 22, 0.45)");
+      orbCtx.fillStyle = sphereGrad;
+      orbCtx.beginPath();
+      orbCtx.arc(cx, cy, 64 + orbLevel * 7, 0, Math.PI * 2);
+      orbCtx.fill();
+
+      // 7. Stark luminous singularity core
+      const coreR = 40 + orbLevel * 14;
+      const coreGrad = orbCtx.createRadialGradient(cx, cy, 3, cx, cy, coreR + 14);
+      coreGrad.addColorStop(0, "rgba(246, 254, 255, 0.98)");
+      coreGrad.addColorStop(0.28, col(0.82));
+      coreGrad.addColorStop(0.64, col(0.22));
+      coreGrad.addColorStop(1, col(0.01));
+      orbCtx.fillStyle = coreGrad;
+      orbCtx.beginPath();
+      orbCtx.arc(cx, cy, coreR + 14, 0, Math.PI * 2);
+      orbCtx.fill();
+
+      orbCtx.strokeStyle = col(0.88);
+      orbCtx.lineWidth = 1.45;
+      orbCtx.beginPath();
+      orbCtx.arc(cx, cy, coreR - 4, 0, Math.PI * 2);
+      orbCtx.stroke();
+
+      orbCtx.fillStyle = "rgba(255, 255, 255, 0.96)";
+      orbCtx.beginPath();
+      orbCtx.arc(cx, cy, 4.2 + orbLevel * 2.5, 0, Math.PI * 2);
+      orbCtx.fill();
       orbCtx.restore();
     }
 
-    // 4. Fluid 72-bar acoustic waveform halo
-    const barCount = 72;
-    const baseR = 122;
-    for (let i = 0; i < barCount; i++) {
-      const ang = (i / barCount) * Math.PI * 2 - Math.PI / 2;
-      let amp = 0;
-      if (state.analyser && state.fftData && state.micActive) {
-        const bin = Math.floor((i / barCount) * 44);
-        amp = (state.fftData[bin] || 0) / 255;
-      } else if (state.hudState === "speaking") {
-        amp = 0.25 + 0.75 * Math.abs(Math.sin(i * 0.48 + orbPhase * 5.4) * Math.cos(i * 0.21 - orbPhase * 3.1));
-      } else if (state.hudState === "listening") {
-        amp = 0.16 + 0.42 * Math.abs(Math.sin(i * 0.32 + orbPhase * 3.8));
-      } else if (state.hudState === "thinking" || state.hudState === "acting") {
-        amp = 0.14 + 0.34 * Math.pow(0.5 + 0.5 * Math.sin(i * 0.28 - orbPhase * 4.2), 2);
-      } else if (state.hudState === "confirm") {
-        amp = 0.12 + 0.18 * Math.abs(Math.sin(orbPhase * 3 + i * 0.18));
-      } else {
-        amp = 0.04 + 0.05 * Math.sin(i * 0.35 + orbPhase * 1.4);
+    // =================================================================
+    // ANIME MODE: LUMINOUS SAKURA MANDALA & CELESTIAL STAR CREST
+    // =================================================================
+    if (animeAlpha > 0.015) {
+      orbCtx.save();
+      orbCtx.globalAlpha = animeAlpha;
+      const rose = (a) => `rgba(${r}, ${g}, ${b}, ${a})`;
+      const sky = (a) => `rgba(45, 127, 249, ${a})`;
+      const gold = (a) => `rgba(217, 152, 42, ${a})`;
+
+      // 1. Soft sunlit cherry-sky porcelain aura
+      const auraGrad = orbCtx.createRadialGradient(cx, cy, 20, cx, cy, 210 + orbLevel * 12);
+      auraGrad.addColorStop(0, rose(0.28 + orbLevel * 0.16));
+      auraGrad.addColorStop(0.45, sky(0.14 + orbLevel * 0.06));
+      auraGrad.addColorStop(0.75, "rgba(255, 224, 238, 0.12)");
+      auraGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
+      orbCtx.fillStyle = auraGrad;
+      orbCtx.beginPath();
+      orbCtx.arc(cx, cy, 214, 0, Math.PI * 2);
+      orbCtx.fill();
+
+      // 2. Celestial outer astral ring + orbiting starlight sparks
+      orbCtx.save();
+      orbCtx.translate(cx, cy);
+      orbCtx.strokeStyle = rose(0.22);
+      orbCtx.lineWidth = 1.1;
+      orbCtx.beginPath();
+      orbCtx.arc(0, 0, 186, 0, Math.PI * 2);
+      orbCtx.stroke();
+
+      orbCtx.rotate(orbPhase * 0.22);
+      for (let i = 0; i < 12; i++) {
+        const ang = (i / 12) * Math.PI * 2;
+        const dist = i % 2 === 0 ? 186 : 172;
+        orbCtx.fillStyle = i % 2 === 0 ? rose(0.72) : sky(0.65);
+        drawStar(orbCtx, Math.cos(ang) * dist, Math.sin(ang) * dist, i % 2 === 0 ? 5.2 : 3.5, 4);
+        orbCtx.fill();
       }
-      const len = 3 + amp * (22 + orbLevel * 20);
-      orbCtx.strokeStyle = col(0.24 + amp * 0.6);
-      orbCtx.lineWidth = 1.9;
-      orbCtx.lineCap = "round";
+      orbCtx.restore();
+
+      // 3. Sculpted 5-petal translucent sakura blossom crest
+      const petalSpan = 148 + orbLevel * 14;
+      orbCtx.save();
+      orbCtx.translate(cx, cy);
+      orbCtx.rotate(orbPhase * 0.28);
+      for (let p = 0; p < 5; p++) {
+        orbCtx.save();
+        orbCtx.rotate((p / 5) * Math.PI * 2);
+        const pGrad = orbCtx.createLinearGradient(0, -14, 0, -petalSpan);
+        pGrad.addColorStop(0, "rgba(255, 255, 255, 0.92)");
+        pGrad.addColorStop(0.52, "rgba(255, 198, 222, 0.62)");
+        pGrad.addColorStop(1, rose(0.32));
+        orbCtx.fillStyle = pGrad;
+        orbCtx.strokeStyle = rose(0.52);
+        orbCtx.lineWidth = 1.3;
+        orbCtx.beginPath();
+        orbCtx.moveTo(0, -18);
+        orbCtx.bezierCurveTo(-48, -42, -52, -petalSpan * 0.85, -14, -petalSpan);
+        orbCtx.lineTo(0, -petalSpan * 0.90);
+        orbCtx.lineTo(14, -petalSpan);
+        orbCtx.bezierCurveTo(52, -petalSpan * 0.85, 48, -42, 0, -18);
+        orbCtx.closePath();
+        orbCtx.fill();
+        orbCtx.stroke();
+        orbCtx.restore();
+      }
+      orbCtx.restore();
+
+      // 4. Harmonic 60-ray sakura -> cerulean audio crown
+      const rayCount = 60;
+      const rayBase = 116;
+      for (let i = 0; i < rayCount; i++) {
+        const ang = (i / rayCount) * Math.PI * 2 - Math.PI / 2;
+        let amp = 0;
+        if (state.analyser && state.fftData && state.micActive) {
+          const bin = Math.floor((i / rayCount) * 44);
+          amp = (state.fftData[bin] || 0) / 255;
+        } else if (state.hudState === "speaking") {
+          amp = 0.25 + 0.72 * Math.abs(Math.sin(i * 0.45 + orbPhase * 5.2) * Math.cos(i * 0.24 - orbPhase * 3.0));
+        } else if (state.hudState === "listening") {
+          amp = 0.18 + 0.4 * Math.abs(Math.sin(i * 0.34 + orbPhase * 3.6));
+        } else if (state.hudState === "thinking" || state.hudState === "acting") {
+          amp = 0.16 + 0.32 * Math.pow(0.5 + 0.5 * Math.sin(i * 0.3 - orbPhase * 4.0), 2);
+        } else {
+          amp = 0.05 + 0.06 * Math.sin(i * 0.32 + orbPhase * 1.4);
+        }
+        const blend = 0.5 + 0.5 * Math.sin(ang + orbPhase);
+        const cr = Math.round(r * (1 - blend) + 45 * blend);
+        const cg = Math.round(g * (1 - blend) + 127 * blend);
+        const cb = Math.round(b * (1 - blend) + 249 * blend);
+        const len = 3 + amp * (22 + orbLevel * 18);
+        orbCtx.strokeStyle = `rgba(${cr}, ${cg}, ${cb}, ${0.32 + amp * 0.56})`;
+        orbCtx.lineWidth = 2.1;
+        orbCtx.lineCap = "round";
+        orbCtx.beginPath();
+        orbCtx.moveTo(cx + Math.cos(ang) * rayBase, cy + Math.sin(ang) * rayBase);
+        orbCtx.lineTo(cx + Math.cos(ang) * (rayBase + len), cy + Math.sin(ang) * (rayBase + len));
+        orbCtx.stroke();
+      }
+
+      // 5. Rotating 8-point celestial starlight compass ring
+      orbCtx.save();
+      orbCtx.translate(cx, cy);
+      orbCtx.rotate(-orbPhase * 0.48);
+      orbCtx.strokeStyle = sky(0.45);
+      orbCtx.lineWidth = 1.4;
       orbCtx.beginPath();
-      orbCtx.moveTo(cx + Math.cos(ang) * baseR, cy + Math.sin(ang) * baseR);
-      orbCtx.lineTo(cx + Math.cos(ang) * (baseR + len), cy + Math.sin(ang) * (baseR + len));
+      orbCtx.arc(0, 0, 92, 0, Math.PI * 2);
       orbCtx.stroke();
-    }
 
-    // 5. Counter-rotating beveled gimbal arcs
-    orbCtx.save();
-    orbCtx.translate(cx, cy);
-    orbCtx.rotate(-orbPhase * 0.58);
-    orbCtx.strokeStyle = col(0.62);
-    orbCtx.lineWidth = 2.6;
-    for (let k = 0; k < 3; k++) {
-      const start = k * ((Math.PI * 2) / 3) + 0.22;
+      orbCtx.strokeStyle = gold(0.45);
+      orbCtx.lineWidth = 1.1;
+      for (let s = 0; s < 2; s++) {
+        orbCtx.save();
+        orbCtx.rotate(s * (Math.PI / 4));
+        orbCtx.strokeRect(-62, -62, 124, 124);
+        orbCtx.restore();
+      }
+      orbCtx.restore();
+
+      // 6. Luminous porcelain jewel core + faceted 4-point star sparkle
+      const gemR = 46 + orbLevel * 13;
+      const gemGrad = orbCtx.createRadialGradient(cx - 10, cy - 10, 4, cx, cy, gemR + 10);
+      gemGrad.addColorStop(0, "rgba(255, 255, 255, 0.99)");
+      gemGrad.addColorStop(0.42, "rgba(255, 214, 232, 0.92)");
+      gemGrad.addColorStop(0.78, rose(0.55));
+      gemGrad.addColorStop(1, rose(0.02));
+      orbCtx.fillStyle = gemGrad;
       orbCtx.beginPath();
-      orbCtx.arc(0, 0, 108, start, start + 1.28);
-      orbCtx.stroke();
-    }
-    orbCtx.restore();
+      orbCtx.arc(cx, cy, gemR + 10, 0, Math.PI * 2);
+      orbCtx.fill();
 
-    orbCtx.save();
-    orbCtx.translate(cx, cy);
-    orbCtx.rotate(orbPhase * 0.78);
-    orbCtx.strokeStyle = state.hudState === "confirm" ? amber(0.7) : amber(0.32);
-    orbCtx.lineWidth = 1.1;
-    for (let k = 0; k < 4; k++) {
-      const start = k * (Math.PI / 2) + 0.15;
+      orbCtx.strokeStyle = rose(0.78);
+      orbCtx.lineWidth = 1.6;
       orbCtx.beginPath();
-      orbCtx.arc(0, 0, 96, start, start + 0.75);
+      orbCtx.arc(cx, cy, gemR - 2, 0, Math.PI * 2);
       orbCtx.stroke();
+
+      orbCtx.save();
+      orbCtx.translate(cx, cy);
+      orbCtx.rotate(orbPhase * 0.4);
+      orbCtx.fillStyle = "rgba(255, 255, 255, 0.96)";
+      drawStar(orbCtx, 0, 0, 14 + orbLevel * 5, 4);
+      orbCtx.fill();
+      orbCtx.restore();
+
+      orbCtx.restore();
     }
-    orbCtx.restore();
-
-    // 6. Segmented precision iris ring (tightens/expands with amplitude)
-    const irisR = 78 + orbLevel * 10;
-    orbCtx.save();
-    orbCtx.translate(cx, cy);
-    orbCtx.rotate(-orbPhase * 0.95);
-    orbCtx.strokeStyle = col(0.38);
-    orbCtx.lineWidth = 1.4;
-    orbCtx.setLineDash([12, 7, 3, 7]);
-    orbCtx.beginPath();
-    orbCtx.arc(0, 0, irisR, 0, Math.PI * 2);
-    orbCtx.stroke();
-    orbCtx.setLineDash([]);
-    orbCtx.restore();
-
-    // 7. Inner hairline optical aperture ring
-    orbCtx.strokeStyle = col(0.24);
-    orbCtx.lineWidth = 1;
-    orbCtx.beginPath();
-    orbCtx.arc(cx, cy, 62 + orbLevel * 6, 0, Math.PI * 2);
-    orbCtx.stroke();
-
-    // 8. Luminous crystalline plasma core
-    const coreR = 40 + orbLevel * 14;
-    const coreGrad = orbCtx.createRadialGradient(cx, cy, 3, cx, cy, coreR + 12);
-    coreGrad.addColorStop(0, "rgba(240, 253, 255, 0.95)");
-    coreGrad.addColorStop(0.28, col(0.78));
-    coreGrad.addColorStop(0.62, col(0.2));
-    coreGrad.addColorStop(1, col(0.01));
-    orbCtx.fillStyle = coreGrad;
-    orbCtx.beginPath();
-    orbCtx.arc(cx, cy, coreR + 12, 0, Math.PI * 2);
-    orbCtx.fill();
-
-    orbCtx.strokeStyle = col(0.85);
-    orbCtx.lineWidth = 1.4;
-    orbCtx.beginPath();
-    orbCtx.arc(cx, cy, coreR - 4, 0, Math.PI * 2);
-    orbCtx.stroke();
-
-    // Optical pinhole center
-    orbCtx.fillStyle = "rgba(255, 255, 255, 0.94)";
-    orbCtx.beginPath();
-    orbCtx.arc(cx, cy, 4 + orbLevel * 2.5, 0, Math.PI * 2);
-    orbCtx.fill();
 
     requestAnimationFrame(drawOrb);
   }
@@ -454,20 +680,23 @@
   state.lastInterim = "";
   state.gotFinalInTurn = false;
 
+  let sharedAudioUnlocked = false;
   const SILENT_WAV = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
   function unlockSpeechSynthesis() {
-    if (speechUnlocked) return;
-    speechUnlocked = true;
-    if ("speechSynthesis" in window) {
-      try {
-        const prime = new SpeechSynthesisUtterance(" ");
-        prime.volume = 0;
-        prime.rate = 2;
-        window.speechSynthesis.speak(prime);
-      } catch {
-        // ignore
+    if (!speechUnlocked) {
+      speechUnlocked = true;
+      if ("speechSynthesis" in window) {
+        try {
+          const prime = new SpeechSynthesisUtterance(" ");
+          prime.volume = 0;
+          prime.rate = 2;
+          window.speechSynthesis.speak(prime);
+        } catch {
+          // ignore
+        }
       }
     }
+    if (sharedAudioUnlocked) return;
     try {
       const audio = state.sharedAudio || new Audio();
       state.sharedAudio = audio;
@@ -475,8 +704,15 @@
       audio.volume = 0.01;
       const p = audio.play();
       if (p && typeof p.then === "function") {
-        p.then(() => { audio.pause(); audio.volume = 1; }).catch(() => { audio.volume = 1; });
+        p.then(() => {
+          sharedAudioUnlocked = true;
+          audio.pause();
+          audio.volume = 1;
+        }).catch(() => {
+          audio.volume = 1;
+        });
       } else {
+        sharedAudioUnlocked = true;
         audio.volume = 1;
       }
     } catch {
@@ -576,8 +812,9 @@
   const VOICE_PRESET_DEFAULTS = {
     jarvis: { rate: 0.96, pitch: 0.86, preferFemale: false },
     anime_bright: { rate: 1.08, pitch: 1.28, preferFemale: true },
-    anime_soft: { rate: 0.99, pitch: 1.20, preferFemale: true },
-    anime_tsundere: { rate: 1.05, pitch: 1.16, preferFemale: true },
+    anime_soft: { rate: 0.99, pitch: 1.22, preferFemale: true },
+    anime_tsundere: { rate: 1.06, pitch: 1.16, preferFemale: true },
+    anime_senpai: { rate: 0.98, pitch: 1.08, preferFemale: true },
     anime_shonen: { rate: 1.08, pitch: 1.06, preferFemale: false },
     anime_cool: { rate: 0.98, pitch: 0.90, preferFemale: false },
     warm: { rate: 1.0, pitch: 1.0, preferFemale: false },
@@ -605,6 +842,7 @@
     const preset = VOICE_PRESET_DEFAULTS[state.voicePreset] || VOICE_PRESET_DEFAULTS.jarvis;
     const lang = (voice.lang || "").toLowerCase();
     const name = (voice.name || "").toLowerCase();
+    const id = `${name} ${(voice.voiceURI || "").toLowerCase()}`;
 
     // Exact Jarvis British Male scoring when English UK/auto + Jarvis preset
     if (state.voicePreset === "jarvis" && (targetLang === "auto" || targetLang.startsWith("en"))) {
@@ -621,16 +859,18 @@
       score += 30;
     }
 
-    const femaleHint = /\b(female|woman|girl|nanami|haruka|ayumi|kyoko|samantha|aria|jenny|sonia|libby|zira|ava|allison|google 日本語)\b|#female/.test(name);
-    const maleHint = /\b(male|man|boy|keita|ichiro|otoya|daniel|ryan|george|david|mark|guy|rishi|prabhat|neeraj|puck|fenrir)\b|#male/.test(name);
+    const maleHint = /\b(male|man|boy|keita|ichiro|otoya|hattori|daniel|ryan|george|oliver|arthur|david|mark|guy|christopher|eric|andrew|brian|rishi|prabhat|neeraj|hemant|puck|fenrir|liam|callum|google uk english male|google us english male)\b|#male|-(gbb|gbd|iom|iol|tpd|iog)\b/.test(id);
+    const isPlainGoogleUS = name.trim() === "google us english";
+    const femaleHint = isPlainGoogleUS || /\b(female|woman|girl|nanami|haruka|ayumi|kyoko|o-ren|sayaka|samantha|aria|jenny|sonia|libby|zira|hazel|susan|kate|serena|martha|ava|allison|nicky|victoria|karen|moira|tessa|fiona|veena|lekha|sangeeta|aditi|raveena|heera|kalpana|monica|paulina|helena|sabina|amelie|audrey|katrin|petra|yuna|ting|meijia|sinji|google uk english female|google 日本語|google हिन्दी)\b|#female|-(gba|gbc|sfg|tpf|ena|enc|inb)\b/.test(id);
+
     if (preset.preferFemale) {
-      if (femaleHint) score += 60;
-      else if (maleHint) score -= 40;
+      if (femaleHint && !maleHint) score += 80;
+      else if (maleHint) score -= 75;
     } else {
-      if (maleHint) score += 60;
-      else if (femaleHint) score -= 40;
+      if (maleHint && !femaleHint) score += 80;
+      else if (femaleHint) score -= 60;
     }
-    if (/natural|neural|enhanced|premium|network/.test(name)) score += 18;
+    if (/natural|neural|enhanced|premium|network/.test(id)) score += 18;
     return score;
   }
 
@@ -686,12 +926,15 @@
     sel.value = prev && [...sel.options].some((o) => o.value === prev) ? prev : "";
 
     if (hint) {
-      if (targetLang !== "auto" && !voices.some((v) => (v.lang || "").toLowerCase().startsWith(targetBase))) {
-        hint.textContent = `No local browser voice found for ${state.voiceLanguage} — Gemini/OpenAI TTS works in the cloud, or install this language pack on your device.`;
+      const activeCloud = effectiveTtsBackend();
+      if (activeCloud !== "browser") {
+        hint.textContent = `Cloud TTS active (${activeCloud.toUpperCase()}). Browser voice acts as instant fallback.`;
+      } else if (targetLang !== "auto" && !voices.some((v) => (v.lang || "").toLowerCase().startsWith(targetBase))) {
+        hint.textContent = `No local browser voice found for ${state.voiceLanguage} — ElevenLabs/Gemini/OpenAI TTS works in the cloud, or install this language pack on your device.`;
       } else if (state.voicePreset === "jarvis" && voices.length && recommended && scoreBritishVoice(recommended) < 0 && (targetLang === "auto" || targetLang.startsWith("en"))) {
-        hint.textContent = "Your browser only exposes female/default voices right now — select Gemini TTS (supports Charon + anime voices) or install an English (UK) male voice on your phone.";
+        hint.textContent = "Your browser only exposes female/default voices right now — use ElevenLabs/Gemini TTS or install an English (UK) male voice.";
       } else if (recommended) {
-        hint.textContent = `Active Auto voice: ${recommended.name} (${recommended.lang}).`;
+        hint.textContent = `Active Auto browser voice: ${recommended.name} (${recommended.lang}).`;
       } else {
         hint.textContent = "";
       }
@@ -1026,6 +1269,11 @@
   }
 
   function stopSpeaking() {
+    state.speakingToken += 1;
+    if (state.speechTimer) {
+      clearTimeout(state.speechTimer);
+      state.speechTimer = null;
+    }
     if (state.currentAudio) {
       state.currentAudio.pause();
       state.currentAudio = null;
@@ -1058,7 +1306,7 @@
     return utter;
   }
 
-  function pumpSpeechQueue() {
+  function pumpSpeechQueue(delayMs = 0) {
     if (!("speechSynthesis" in window) || state.speechQueueActive) return;
     const next = state.speechQueue.shift();
     if (!next) {
@@ -1067,33 +1315,51 @@
       return;
     }
     state.speechQueueActive = true;
+    const myToken = state.speakingToken;
     const utter = makeBrowserUtterance(next);
     utter.onstart = () => {
+      if (myToken !== state.speakingToken) return;
       state.isSpeaking = true;
       setHudState("speaking", "Speaking reply… (Esc or speak to interrupt)");
     };
     const done = () => {
       state.speechQueueActive = false;
-      pumpSpeechQueue();
+      if (myToken !== state.speakingToken) return;
+      pumpSpeechQueue(0);
     };
     utter.onend = done;
     utter.onerror = done;
-    window.speechSynthesis.speak(utter);
+    if (delayMs > 0) {
+      if (state.speechTimer) clearTimeout(state.speechTimer);
+      state.speechTimer = setTimeout(() => {
+        state.speechTimer = null;
+        if (myToken !== state.speakingToken) return;
+        window.speechSynthesis.speak(utter);
+      }, delayMs);
+    } else {
+      window.speechSynthesis.speak(utter);
+    }
   }
 
   function enqueueBrowserSpeech(chunk) {
     if (!state.ttsEnabled || !("speechSynthesis" in window)) return;
     const clean = cleanForSpeech(chunk);
     if (!clean) return;
-    if (!state.speechQueueActive && !state.speechQueue.length) {
+    const needReset = !state.speechQueueActive && !state.speechQueue.length;
+    if (needReset) {
+      if (state.speechTimer) {
+        clearTimeout(state.speechTimer);
+        state.speechTimer = null;
+      }
+      state.speakingToken += 1;
       window.speechSynthesis.cancel();
     }
     state.speechQueue.push(clean);
-    pumpSpeechQueue();
+    pumpSpeechQueue(needReset ? 30 : 0);
   }
 
   function flushSpeechChunks(final = false) {
-    if (!state.ttsEnabled || (state.config.active_tts_backend || "browser") !== "browser") return false;
+    if (!state.ttsEnabled || effectiveTtsBackend() !== "browser") return false;
     const buf = state.activeTextBuffer;
     let queuedAny = false;
     while (state.spokenLen < buf.length) {
@@ -1125,20 +1391,32 @@
   function speakWithBrowser(text) {
     if (!("speechSynthesis" in window)) return;
     stopSpeaking();
+    if (state.speechTimer) {
+      clearTimeout(state.speechTimer);
+      state.speechTimer = null;
+    }
+    const myToken = ++state.speakingToken;
     const utter = makeBrowserUtterance(text);
     utter.onstart = () => {
+      if (myToken !== state.speakingToken) return;
       state.isSpeaking = true;
       setHudState("speaking", "Speaking reply… (Esc or speak to interrupt)");
     };
     utter.onend = () => {
+      if (myToken !== state.speakingToken) return;
       state.isSpeaking = false;
       onFinishSpeaking();
     };
     utter.onerror = () => {
+      if (myToken !== state.speakingToken) return;
       state.isSpeaking = false;
       onFinishSpeaking();
     };
-    window.speechSynthesis.speak(utter);
+    state.speechTimer = setTimeout(() => {
+      state.speechTimer = null;
+      if (myToken !== state.speakingToken) return;
+      window.speechSynthesis.speak(utter);
+    }, 35);
   }
 
   function onFinishSpeaking() {
@@ -1159,7 +1437,9 @@
   }
 
   async function speakText(text) {
-    if (!state.ttsEnabled) {
+    const previewOpts = state.pendingVoicePreview || {};
+    state.pendingVoicePreview = null;
+    if (!state.ttsEnabled && !previewOpts.bypassTtsMute) {
       onFinishSpeaking();
       return;
     }
@@ -1169,12 +1449,21 @@
       return;
     }
 
-    const backend = state.config.active_tts_backend || "browser";
+    stopSpeaking();
+    const myToken = ++state.speakingToken;
+
+    const reqBackend = (previewOpts.backend || state.ttsBackendOverride || "").toLowerCase();
+    const backend = reqBackend === "browser"
+      ? "browser"
+      : (reqBackend && reqBackend !== "auto")
+        ? effectiveTtsBackend({ ...state.config, tts_provider: reqBackend })
+        : effectiveTtsBackend(state.config);
     if (backend === "browser") {
       speakWithBrowser(clean);
       return;
     }
 
+    const reqVoiceId = previewOpts.voiceId !== undefined ? previewOpts.voiceId : state.cloudTtsVoice;
     try {
       state.isSpeaking = true;
       setHudState("speaking", `Synthesizing voice (${backend})…`);
@@ -1185,11 +1474,16 @@
           text: clean,
           language: state.voiceLanguage || "auto",
           preset: state.voicePreset || "jarvis",
+          backend,
+          voice_id: reqVoiceId || "",
         }),
       });
+      if (myToken !== state.speakingToken) return;
       const ct = res.headers.get("content-type") || "";
+      const actualBackend = res.headers.get("x-jarvis-tts-backend") || backend;
       if (ct.includes("audio/")) {
         const blob = await res.blob();
+        if (myToken !== state.speakingToken) return;
         const url = URL.createObjectURL(blob);
         const audio = state.sharedAudio || new Audio();
         state.sharedAudio = audio;
@@ -1198,35 +1492,60 @@
         audio.volume = 1;
         state.currentAudio = audio;
         audio.onplaying = () => {
+          if (myToken !== state.speakingToken) return;
           state.isSpeaking = true;
-          setHudState("speaking", `Speaking (${backend})… (Esc or tap to interrupt)`);
+          setHudState("speaking", `Speaking (${actualBackend})… (Esc or tap to interrupt)`);
         };
         audio.onended = () => {
           URL.revokeObjectURL(url);
+          if (myToken !== state.speakingToken) return;
           state.currentAudio = null;
           state.isSpeaking = false;
           onFinishSpeaking();
         };
         audio.onerror = () => {
           URL.revokeObjectURL(url);
+          if (myToken !== state.speakingToken) return;
           state.currentAudio = null;
           state.isSpeaking = false;
+          toast(`Audio decode failed (${actualBackend}) — using browser voice fallback.`, "warn");
           speakWithBrowser(clean);
         };
         await audio.play();
         return;
       }
+      let warnMsg = "";
       try {
         const data = await res.json();
         if (data?.warning) {
-          addActivity(`Cloud TTS fallback (${backend}): ${data.warning}`, "evt-warn");
+          warnMsg = String(data.warning);
+          addActivity(`Cloud TTS fallback (${backend}): ${warnMsg}`, "evt-warn");
         }
       } catch {
         // ignore
       }
+      if (myToken !== state.speakingToken) return;
+      if (warnMsg) {
+        const nowTs = Date.now();
+        if (!state.lastTtsWarnAt || (nowTs - state.lastTtsWarnAt) > 10000) {
+          state.lastTtsWarnAt = nowTs;
+          toast(`Cloud TTS (${backend}) unavailable: ${warnMsg.slice(0, 120)} — falling back to browser voice.`, "warn");
+        }
+      }
       speakWithBrowser(clean);
     } catch (err) {
-      addActivity(`Cloud TTS unavailable (${backend}): ${err?.message || err}`, "evt-warn");
+      if (myToken !== state.speakingToken) return;
+      const errMsg = err?.message || String(err);
+      addActivity(`Cloud TTS unavailable (${backend}): ${errMsg}`, "evt-warn");
+      if (err?.name === "NotAllowedError") {
+        toast("Browser blocked auto-play after reply — tap orb once or click TEST VOICE to unlock cloud audio.", "warn");
+      } else {
+        const nowTs = Date.now();
+        if (!state.lastTtsWarnAt || (nowTs - state.lastTtsWarnAt) > 10000) {
+          state.lastTtsWarnAt = nowTs;
+          toast(`Cloud TTS (${backend}) failed: ${errMsg.slice(0, 120)}`, "warn");
+        }
+      }
       speakWithBrowser(clean);
     }
   }
@@ -1350,8 +1669,9 @@
         if (msg.ok) {
           applyConfigUI(msg.config);
           $("cfg-api-key").value = "";
+          if ($("cfg-elevenlabs-key")) $("cfg-elevenlabs-key").value = "";
           elCfgFeedback.className = "cfg-feedback";
-          elCfgFeedback.textContent = `Applied (${msg.config.mode === "llm" ? `${msg.config.active_provider} · ${msg.config.active_model}` : "Local Command Mode"}).`;
+          elCfgFeedback.textContent = `Applied (${msg.config.mode === "llm" ? `${msg.config.active_provider} · ${msg.config.active_model}` : "Local Command Mode"} · TTS: ${msg.config.active_tts_backend}).`;
         } else {
           elCfgFeedback.className = "cfg-feedback err";
           elCfgFeedback.textContent = msg.error || "Failed to update configuration.";
@@ -1670,6 +1990,21 @@
             } catch {
               // ignore non-JSON tool output
             }
+          } else if (ok && tc.name === "set_ui_mode" && tc.output) {
+            try {
+              const parsed = JSON.parse(tc.output);
+              if (parsed?.action === "set_ui_mode" && parsed?.mode) {
+                setUiMode(parsed.mode, {
+                  presetOverride: parsed.voice_preset || "",
+                  languageOverride: parsed.voice_language || "",
+                  persistToServer: true,
+                  speakSample: false,
+                  announce: false,
+                });
+              }
+            } catch {
+              // ignore non-JSON tool output
+            }
           } else if (ok && (tc.name === "open_website" || tc.name === "open_app") && tc.output && state.turnInitiatedHere) {
             try {
               const parsed = JSON.parse(tc.output);
@@ -1727,7 +2062,7 @@
         const finalSpeech = state.activeTextBuffer.trim();
         const finalImgs = extractMarkdownImages(finalSpeech);
         if (finalImgs.length) showReplyMedia(finalImgs);
-        const isBrowserTts = (state.config.active_tts_backend || "browser") === "browser";
+        const isBrowserTts = effectiveTtsBackend(state.config) === "browser";
         const alreadyStarted = state.spokenLen > 0;
         if (!state.pendingConfirm && isBrowserTts && state.ttsEnabled && finalSpeech) {
           flushSpeechChunks(true);
@@ -2148,7 +2483,24 @@
     $("cfg-openai-base").value = cfg.openai_base_url || "";
     const ollamaHost = cfg.ollama_host || "";
     $("cfg-ollama-host").value = ollamaHost.replace(/\/$/, "") === "http://127.0.0.1:11434" ? "" : ollamaHost;
+    state.ttsBackendOverride = "";
     $("cfg-tts").value = cfg.tts_provider || "auto";
+    if ($("cfg-elevenlabs-key")) $("cfg-elevenlabs-key").value = "";
+    const elevenReady = Boolean(cfg.configured_tts_providers?.elevenlabs);
+    if ($("cfg-eleven-key-status")) {
+      $("cfg-eleven-key-status").textContent = elevenReady
+        ? "ElevenLabs API key configured on server (ready for expressive anime voices)."
+        : "Optional: add your ElevenLabs key for ultra-expressive anime voices.";
+    }
+    if ($("cfg-elevenlabs-model")) {
+      $("cfg-elevenlabs-model").value = cfg.elevenlabs_tts_model || state.elevenLabsModel || "eleven_multilingual_v2";
+    }
+    if (state.configLoadedOnce || !localStorage.getItem("jarvis_ui_mode")) {
+      if (cfg.ui_mode === "anime" || cfg.ui_mode === "jarvis") {
+        state.uiMode = cfg.ui_mode;
+        localStorage.setItem("jarvis_ui_mode", cfg.ui_mode);
+      }
+    }
     if (state.configLoadedOnce || !localStorage.getItem("jarvis_voice_language")) {
       if (cfg.voice_language) {
         state.voiceLanguage = cfg.voice_language;
@@ -2161,7 +2513,23 @@
         localStorage.setItem("jarvis_voice_preset", cfg.voice_preset);
       }
     }
+    if (state.configLoadedOnce || localStorage.getItem("jarvis_cloud_tts_voice") === null) {
+      state.cloudTtsVoice = cfg.cloud_tts_voice || "";
+      localStorage.setItem("jarvis_cloud_tts_voice", state.cloudTtsVoice);
+    }
+    if ($("cfg-voice-language")) $("cfg-voice-language").value = state.voiceLanguage || "auto";
+    if ($("cfg-voice-preset")) $("cfg-voice-preset").value = state.voicePreset || "jarvis";
+    if ($("cfg-custom-voice-id")) {
+      $("cfg-custom-voice-id").value = state.cloudTtsVoice.length >= 10 ? state.cloudTtsVoice : "";
+    }
     state.configLoadedOnce = true;
+    updateThemeToggleButton();
+    populateCloudVoices();
+    loadVoices();
+    if (elevenReady && !state.elevenLabsVoices.length) {
+      syncElevenLabsVoices(false);
+    }
+    pushLocalPrefsIfFreshServer(cfg);
     const elVoiceLang = $("cfg-voice-language");
     const elVoicePreset = $("cfg-voice-preset");
     if (elVoiceLang) elVoiceLang.value = state.voiceLanguage || "auto";
@@ -2456,8 +2824,16 @@
   $("cfg-voice-preset")?.addEventListener("change", (e) => {
     state.voicePreset = e.target.value || "jarvis";
     state.selectedVoiceName = "";
+    state.cloudTtsVoice = "";
+    if ($("cfg-custom-voice-id")) $("cfg-custom-voice-id").value = "";
     localStorage.setItem("jarvis_voice_preset", state.voicePreset);
     localStorage.setItem("jarvis_voice_name", "");
+    localStorage.setItem("jarvis_cloud_tts_voice", "");
+    if (state.voicePreset.startsWith("anime_")) {
+      localStorage.setItem("jarvis_anime_preset", state.voicePreset);
+    } else {
+      localStorage.setItem("jarvis_jarvis_preset", state.voicePreset);
+    }
     const preset = VOICE_PRESET_DEFAULTS[state.voicePreset];
     if (preset) {
       state.speechRate = preset.rate;
@@ -2471,7 +2847,38 @@
       localStorage.setItem("jarvis_speech_rate", String(preset.rate));
       localStorage.setItem("jarvis_speech_pitch", String(preset.pitch));
     }
+    populateCloudVoices();
     loadVoices();
+  });
+  $("cfg-tts")?.addEventListener("change", (e) => {
+    state.ttsBackendOverride = e.target.value || "auto";
+    state.cloudTtsVoice = "";
+    if ($("cfg-custom-voice-id")) $("cfg-custom-voice-id").value = "";
+    localStorage.setItem("jarvis_cloud_tts_voice", "");
+    populateCloudVoices();
+    loadVoices();
+  });
+  $("cfg-elevenlabs-model")?.addEventListener("change", (e) => {
+    state.elevenLabsModel = e.target.value || "eleven_multilingual_v2";
+    localStorage.setItem("jarvis_elevenlabs_model", state.elevenLabsModel);
+  });
+  $("cfg-cloud-voice")?.addEventListener("change", (e) => {
+    state.cloudTtsVoice = (e.target.value || "").trim();
+    if ($("cfg-custom-voice-id")) {
+      $("cfg-custom-voice-id").value = state.cloudTtsVoice.length >= 10 ? state.cloudTtsVoice : "";
+    }
+    localStorage.setItem("jarvis_cloud_tts_voice", state.cloudTtsVoice);
+  });
+  $("cfg-custom-voice-id")?.addEventListener("input", (e) => {
+    const val = (e.target.value || "").trim();
+    if (val) {
+      state.cloudTtsVoice = val;
+      localStorage.setItem("jarvis_cloud_tts_voice", val);
+      populateCloudVoices();
+    } else if ($("cfg-cloud-voice")) {
+      state.cloudTtsVoice = $("cfg-cloud-voice").value || "";
+      localStorage.setItem("jarvis_cloud_tts_voice", state.cloudTtsVoice);
+    }
   });
   $("btn-test-voice").addEventListener("click", () => {
     unlockSpeechSynthesis();
@@ -2479,6 +2886,13 @@
       || (state.voicePreset.startsWith("anime_")
         ? `Hey ${state.config.user_name || "there"}! All systems are glowing and ready to go!`
         : `Good day, ${state.config.user_name || "Sir"}. All core systems are online and awaiting your command.`);
+    const selectedBackend = $("cfg-tts")?.value || state.ttsBackendOverride || state.config.tts_provider || "auto";
+    const selectedVoice = ($("cfg-custom-voice-id")?.value || $("cfg-cloud-voice")?.value || state.cloudTtsVoice || "").trim();
+    state.pendingVoicePreview = {
+      backend: selectedBackend,
+      voiceId: selectedVoice,
+      bypassTtsMute: true,
+    };
     speakText(phrase);
   });
   $("cfg-provider").addEventListener("change", () => {
@@ -2523,6 +2937,7 @@
     elCfgFeedback.textContent = "Applying…";
     elCfgFeedback.className = "cfg-feedback";
 
+    const chosenCloudVoice = ($("cfg-custom-voice-id")?.value || $("cfg-cloud-voice")?.value || "").trim();
     const payload = {
       provider: $("cfg-provider").value,
       model: $("cfg-model").value.trim(),
@@ -2530,7 +2945,11 @@
       api_key_provider: $("cfg-provider").value,
       openai_base_url: $("cfg-openai-base").value.trim(),
       ollama_host: $("cfg-ollama-host").value.trim(),
+      ui_mode: $("cfg-ui-mode")?.value || state.uiMode || "jarvis",
       tts_provider: $("cfg-tts").value,
+      elevenlabs_api_key: $("cfg-elevenlabs-key")?.value.trim() || "",
+      elevenlabs_tts_model: $("cfg-elevenlabs-model")?.value || "eleven_multilingual_v2",
+      cloud_tts_voice: chosenCloudVoice,
       voice_language: $("cfg-voice-language")?.value || "auto",
       voice_preset: $("cfg-voice-preset")?.value || "jarvis",
       wake_word: $("cfg-wake-word").value.trim() || "jarvis",
@@ -2556,7 +2975,8 @@
       }
       applyConfigUI(data);
       $("cfg-api-key").value = "";
-      elCfgFeedback.textContent = `Applied (${data.mode === "llm" ? `${data.active_provider} · ${data.active_model}` : "Local Command Mode"}).`;
+      if ($("cfg-elevenlabs-key")) $("cfg-elevenlabs-key").value = "";
+      elCfgFeedback.textContent = `Applied (${data.mode === "llm" ? `${data.active_provider} · ${data.active_model}` : "Local Command Mode"} · TTS: ${data.active_tts_backend}).`;
     } catch (err) {
       elCfgFeedback.textContent = `Request failed: ${err.message}`;
       elCfgFeedback.className = "cfg-feedback err";
@@ -2705,7 +3125,368 @@
     window.addEventListener("load", bindCloud, { once: true });
   }
 
+  // ------------------------------------------------------------------
+  // Anime Mode Theme Controller, Cloud Voices & Sakura Starlight Layer
+  // ------------------------------------------------------------------
+  const elBtnThemeMode = $("btn-theme-mode");
+  const elPetalsCanvas = $("anime-petals");
+
+  function effectiveTtsBackend(cfg = state.config) {
+    const chosen = (state.ttsBackendOverride || $("cfg-tts")?.value || cfg.tts_provider || "auto").toLowerCase();
+    const keyed = cfg.configured_tts_providers || {};
+    if (chosen === "browser") return "browser";
+    if (chosen === "auto") {
+      if (keyed.elevenlabs) return "elevenlabs";
+      if (keyed.openai) return "openai";
+      if (keyed.gemini) return "gemini";
+      if (keyed.dashscope) return "dashscope";
+      return cfg.active_tts_backend || "browser";
+    }
+    if (keyed[chosen] || chosen === cfg.active_tts_backend) return chosen;
+    return cfg.active_tts_backend || "browser";
+  }
+
+  function populateCloudVoices() {
+    const sel = $("cfg-cloud-voice");
+    if (!sel) return;
+    const chosen = (state.ttsBackendOverride || $("cfg-tts")?.value || state.config.tts_provider || "auto").toLowerCase();
+    const keyed = state.config?.configured_tts_providers || {};
+    const backend = (chosen === "elevenlabs" || chosen === "gemini" || chosen === "openai")
+      ? chosen
+      : effectiveTtsBackend();
+    const catalog = (state.config && state.config.cloud_voices) || {};
+    let options = [];
+    if (backend === "elevenlabs") {
+      const defaults = Array.isArray(catalog.elevenlabs) ? catalog.elevenlabs : [];
+      const synced = Array.isArray(state.elevenLabsVoices) ? state.elevenLabsVoices : [];
+      if (synced.length) {
+        const sortedSynced = [...synced].sort((a, b) => {
+          const catA = (a.category || "").toLowerCase() === "professional" ? 1 : 0;
+          const catB = (b.category || "").toLowerCase() === "professional" ? 1 : 0;
+          return catA - catB;
+        });
+        options = sortedSynced.map((v) => ({
+          id: v.id,
+          name: `${v.name}${v.gender ? ` · ${v.gender}` : ""}${v.accent ? ` (${v.accent})` : ""}`,
+        }));
+      } else {
+        options = defaults;
+      }
+    } else if (backend === "gemini") {
+      options = Array.isArray(catalog.gemini) ? catalog.gemini : [];
+    } else if (backend === "openai") {
+      options = Array.isArray(catalog.openai) ? catalog.openai : [];
+    }
+    const prev = state.cloudTtsVoice || "";
+    sel.innerHTML = "";
+    const autoOpt = document.createElement("option");
+    autoOpt.value = "";
+    if (backend === "browser") {
+      autoOpt.textContent = "Auto · Using Browser TTS";
+    } else if ((chosen === "elevenlabs" || chosen === "gemini" || chosen === "openai") && !keyed[chosen] && chosen !== state.config?.active_tts_backend) {
+      autoOpt.textContent = `Auto · Match Voice Style (${backend} — add key above)`;
+    } else {
+      autoOpt.textContent = `Auto · Match Voice Style (${backend})`;
+    }
+    sel.appendChild(autoOpt);
+    for (const item of options) {
+      const opt = document.createElement("option");
+      opt.value = item.id;
+      opt.textContent = item.name || item.id;
+      sel.appendChild(opt);
+    }
+    if (prev && ![...sel.options].some((o) => o.value === prev)) {
+      const customOpt = document.createElement("option");
+      customOpt.value = prev;
+      customOpt.textContent = `Custom ID · ${prev}`;
+      sel.appendChild(customOpt);
+    }
+    sel.value = prev;
+  }
+
+  async function syncElevenLabsVoices(announce = false) {
+    const btn = $("btn-refresh-eleven-voices");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch("/api/voice/elevenlabs/voices");
+      const data = await res.json();
+      if (Array.isArray(data.voices)) {
+        state.elevenLabsVoices = data.voices;
+        populateCloudVoices();
+      }
+      if (announce) {
+        if (!data.configured) {
+          toast("Paste an ElevenLabs API key and click Apply first to sync your account library.", "warn");
+        } else if (data.error) {
+          toast(data.error, "warn");
+        } else {
+          toast(`Synced ${data.voices?.length || 0} ElevenLabs voices.`);
+        }
+      }
+    } catch {
+      if (announce) toast("Could not reach ElevenLabs voices endpoint.", "warn");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function updateThemeToggleButton() {
+    const isAnime = state.uiMode === "anime";
+    document.documentElement.dataset.theme = state.uiMode;
+    if (elBtnThemeMode) {
+      elBtnThemeMode.setAttribute("aria-pressed", String(isAnime));
+      const ico = elBtnThemeMode.querySelector(".theme-pill-icon");
+      if (ico) ico.textContent = isAnime ? "🌸" : "✦";
+      const lbl = elBtnThemeMode.querySelector(".theme-pill-label");
+      if (lbl) lbl.textContent = isAnime ? "ANIME ON" : "ANIME";
+      elBtnThemeMode.title = isAnime
+        ? "Switch back to Classic J.A.R.V.I.S. HUD & English voice"
+        : "Switch to Anime Mode (Sakura OS + Japanese anime voice)";
+    }
+    if ($("brand-sub")) $("brand-sub").textContent = isAnime ? "SAKURA // JP" : "MARK VII";
+    if ($("vitals-kicker")) $("vitals-kicker").textContent = isAnime ? "SYSTEM MONITOR" : "TELEMETRY";
+    if (elInputCmd) {
+      elInputCmd.placeholder = isAnime
+        ? "コマンドや質問を入力… (日本語 / English)"
+        : "Ask J.A.R.V.I.S. anything or issue a command…";
+    }
+    if ($("cfg-ui-mode")) $("cfg-ui-mode").value = state.uiMode;
+    if (!state.micActive && !state.isSpeaking && state.hudState === "idle") {
+      setHudState(
+        "idle",
+        isAnime ? "日本語ボイス待機中 — コアをタップして話す" : "Tap core or press Space to speak"
+      );
+    }
+  }
+
+  function setUiMode(
+    mode,
+    { presetOverride = "", languageOverride = "", persistToServer = true, speakSample = false, announce = true } = {}
+  ) {
+    const nextMode = mode === "anime" ? "anime" : "jarvis";
+    const prevMode = state.uiMode;
+    if (prevMode !== nextMode) {
+      if (prevMode === "anime" && state.voicePreset.startsWith("anime_")) {
+        localStorage.setItem("jarvis_anime_preset", state.voicePreset);
+      } else if (prevMode === "jarvis" && !state.voicePreset.startsWith("anime_")) {
+        localStorage.setItem("jarvis_jarvis_preset", state.voicePreset);
+      }
+    }
+    state.uiMode = nextMode;
+    localStorage.setItem("jarvis_ui_mode", nextMode);
+
+    let nextPreset = (presetOverride || "").trim().toLowerCase();
+    if (!nextPreset) {
+      if (nextMode === "anime") {
+        nextPreset = state.voicePreset.startsWith("anime_")
+          ? state.voicePreset
+          : (localStorage.getItem("jarvis_anime_preset") || "anime_bright");
+      } else {
+        nextPreset = !state.voicePreset.startsWith("anime_")
+          ? state.voicePreset
+          : (localStorage.getItem("jarvis_jarvis_preset") || "jarvis");
+      }
+    }
+    state.voicePreset = nextPreset;
+    localStorage.setItem("jarvis_voice_preset", nextPreset);
+    if (nextMode === "anime" && nextPreset.startsWith("anime_")) {
+      localStorage.setItem("jarvis_anime_preset", nextPreset);
+    } else if (nextMode === "jarvis" && !nextPreset.startsWith("anime_")) {
+      localStorage.setItem("jarvis_jarvis_preset", nextPreset);
+    }
+
+    const nextLanguage = (languageOverride || "").trim() || (nextMode === "anime" ? "ja-JP" : "en-GB");
+    state.voiceLanguage = nextLanguage;
+    localStorage.setItem("jarvis_voice_language", nextLanguage);
+    if ($("cfg-voice-language")) $("cfg-voice-language").value = nextLanguage;
+    if (state.recognition) state.recognition.lang = preferredRecLang();
+
+    const def = VOICE_PRESET_DEFAULTS[nextPreset] || VOICE_PRESET_DEFAULTS.jarvis;
+    state.speechRate = def.rate;
+    state.speechPitch = def.pitch;
+    state.selectedVoiceName = "";
+    state.cloudTtsVoice = "";
+    localStorage.setItem("jarvis_speech_rate", String(def.rate));
+    localStorage.setItem("jarvis_speech_pitch", String(def.pitch));
+    localStorage.setItem("jarvis_voice_name", "");
+    localStorage.setItem("jarvis_cloud_tts_voice", "");
+
+    if ($("cfg-voice-preset")) $("cfg-voice-preset").value = nextPreset;
+    if ($("cfg-speech-rate")) {
+      $("cfg-speech-rate").value = String(def.rate);
+      syncRangePct($("cfg-speech-rate"));
+    }
+    if ($("val-speech-rate")) $("val-speech-rate").textContent = `${def.rate.toFixed(2)}x`;
+    if ($("cfg-speech-pitch")) {
+      $("cfg-speech-pitch").value = String(def.pitch);
+      syncRangePct($("cfg-speech-pitch"));
+    }
+    if ($("val-speech-pitch")) $("val-speech-pitch").textContent = def.pitch.toFixed(2);
+    if ($("cfg-custom-voice-id")) $("cfg-custom-voice-id").value = "";
+
+    updateThemeToggleButton();
+    populateCloudVoices();
+    loadVoices();
+
+    if (persistToServer) {
+      const updates = {
+        ui_mode: nextMode,
+        voice_preset: nextPreset,
+        voice_language: nextLanguage,
+        cloud_tts_voice: "",
+      };
+      if (!wsSend({ type: "update_config", payload: updates })) {
+        fetch("/api/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(updates),
+        }).catch(() => {});
+      }
+    }
+
+    if (announce) {
+      toast(
+        nextMode === "anime"
+          ? "Anime Mode active — switched to Japanese voice & Sakura OS."
+          : "Classic J.A.R.V.I.S. restored — switched back to English voice."
+      );
+    }
+    if (speakSample && state.ttsEnabled) {
+      unlockSpeechSynthesis();
+      const phrase =
+        nextMode === "anime"
+          ? "こんにちは！アニメモードを起動しました。日本語でお話しできますよ。"
+          : `Welcome back, ${state.config.user_name || "Sir"}. Classic J.A.R.V.I.S. HUD and English voice restored.`;
+      speakText(phrase);
+    }
+  }
+
+  function pushLocalPrefsIfFreshServer(cfg) {
+    if (state.hasSyncedLocalVoicePrefs) return;
+    state.hasSyncedLocalVoicePrefs = true;
+    const savedMode = localStorage.getItem("jarvis_ui_mode");
+    const savedLang = localStorage.getItem("jarvis_voice_language");
+    const savedPreset = localStorage.getItem("jarvis_voice_preset");
+    const savedCloudVoice = localStorage.getItem("jarvis_cloud_tts_voice");
+    const updates = {};
+    if (savedMode && (savedMode === "anime" || savedMode === "jarvis") && cfg.ui_mode === "jarvis" && savedMode !== cfg.ui_mode) {
+      updates.ui_mode = savedMode;
+    }
+    if (savedLang && cfg.voice_language === "auto" && savedLang !== "auto") {
+      updates.voice_language = savedLang;
+    }
+    if (savedPreset && cfg.voice_preset === "jarvis" && savedPreset !== "jarvis") {
+      updates.voice_preset = savedPreset;
+    }
+    if (savedCloudVoice && !cfg.cloud_tts_voice) {
+      updates.cloud_tts_voice = savedCloudVoice;
+    }
+    if (Object.keys(updates).length) {
+      wsSend({ type: "update_config", payload: updates });
+    }
+  }
+
+  // Subtle ambient sakura petal & starlight canvas (active only when uiMode === "anime")
+  (function initSakuraCanvas() {
+    if (!elPetalsCanvas) return;
+    const ctx = elPetalsCanvas.getContext("2d");
+    if (!ctx) return;
+    let w = 0;
+    let h = 0;
+    const count = isMobile ? 16 : 26;
+    const petals = Array.from({ length: count }, (_, i) => ({
+      x: Math.random() * 1400,
+      y: Math.random() * 900,
+      size: 4.5 + (i % 5) * 1.4,
+      vy: 0.44 + (i % 4) * 0.16,
+      vx: -0.22 + (i % 3) * 0.22,
+      rot: Math.random() * Math.PI * 2,
+      vr: (Math.random() - 0.5) * 0.028,
+      sway: Math.random() * Math.PI * 2,
+      sparkle: i % 5 === 0,
+    }));
+
+    function resize() {
+      const ratio = Math.min(window.devicePixelRatio || 1, 1.5);
+      w = window.innerWidth;
+      h = window.innerHeight;
+      elPetalsCanvas.width = Math.floor(w * ratio);
+      elPetalsCanvas.height = Math.floor(h * ratio);
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    }
+    resize();
+    window.addEventListener("resize", resize);
+
+    function stepPetals() {
+      ctx.clearRect(0, 0, w, h);
+      if (state.uiMode === "anime" || orbAnimeBlend > 0.03) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, Math.min(1, orbAnimeBlend)) * 0.8;
+        for (const p of petals) {
+          p.y += p.vy;
+          p.sway += 0.018;
+          p.x += p.vx + Math.sin(p.sway) * 0.42;
+          p.rot += p.vr;
+          if (p.y > h + 20) {
+            p.y = -18;
+            p.x = Math.random() * w;
+          }
+          if (p.x < -20) p.x = w + 15;
+          if (p.x > w + 20) p.x = -15;
+
+          ctx.save();
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rot);
+          if (p.sparkle) {
+            ctx.fillStyle = "rgba(217, 152, 42, 0.72)";
+            ctx.beginPath();
+            ctx.moveTo(0, -p.size * 0.85);
+            ctx.lineTo(p.size * 0.22, -p.size * 0.22);
+            ctx.lineTo(p.size * 0.85, 0);
+            ctx.lineTo(p.size * 0.22, p.size * 0.22);
+            ctx.lineTo(0, p.size * 0.85);
+            ctx.lineTo(-p.size * 0.22, p.size * 0.22);
+            ctx.lineTo(-p.size * 0.85, 0);
+            ctx.lineTo(-p.size * 0.22, -p.size * 0.22);
+            ctx.closePath();
+            ctx.fill();
+          } else {
+            const grad = ctx.createLinearGradient(-p.size, -p.size, p.size, p.size);
+            grad.addColorStop(0, "rgba(255, 198, 222, 0.86)");
+            grad.addColorStop(1, "rgba(230, 72, 122, 0.48)");
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.moveTo(0, -p.size * 0.8);
+            ctx.bezierCurveTo(p.size * 0.9, -p.size * 0.35, p.size * 0.75, p.size * 0.75, 0, p.size);
+            ctx.bezierCurveTo(-p.size * 0.75, p.size * 0.75, -p.size * 0.9, -p.size * 0.35, 0, -p.size * 0.8);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+        ctx.restore();
+      }
+      requestAnimationFrame(stepPetals);
+    }
+    requestAnimationFrame(stepPetals);
+  })();
+
+  elBtnThemeMode?.addEventListener("click", () => {
+    setUiMode(state.uiMode === "anime" ? "jarvis" : "anime", {
+      speakSample: true,
+      persistToServer: true,
+    });
+  });
+
+  $("cfg-ui-mode")?.addEventListener("change", (e) => {
+    setUiMode(e.target.value, { speakSample: false, persistToServer: true, announce: false });
+  });
+
+  $("btn-refresh-eleven-voices")?.addEventListener("click", () => {
+    syncElevenLabsVoices(true);
+  });
+
   // Boot
+  updateThemeToggleButton();
   syncVoiceButtons();
   connectWS();
 })();

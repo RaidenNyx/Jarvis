@@ -354,7 +354,8 @@ def test_voice_languages_and_anime_presets(tmp_path: Path) -> None:
 
     cfg.apply_updates({"voice_language": "ja-JP", "voice_preset": "anime_bright"})
     p_anime = resolve_tts_profile(cfg)
-    assert p_anime["gemini_voice"] == "Zephyr"
+    assert p_anime["gemini_voice"] == "Leda"
+    assert p_anime["elevenlabs_voice"] == "g7LVvkPWALzPxOQbF6OE"
     assert p_anime["openai_voice"] == "nova"
     assert p_anime["whisper_language"] == "ja"
     assert "Japanese" in p_anime["style"]
@@ -363,10 +364,17 @@ def test_voice_languages_and_anime_presets(tmp_path: Path) -> None:
     # Override per call
     p_shonen = resolve_tts_profile(cfg, language="hi-IN", preset="anime_shonen")
     assert p_shonen["gemini_voice"] == "Puck"
+    assert p_shonen["elevenlabs_voice"] == "ktkP7Nsj67dw2zcplQYt"
     assert p_shonen["whisper_language"] == "hi"
     assert "Hindi" in p_shonen["style"]
 
-    # System prompt reflects configured language and anime style cue
+    # Senpai preset check
+    p_senpai = resolve_tts_profile(cfg, preset="anime_senpai")
+    assert p_senpai["gemini_voice"] == "Aoede"
+    assert p_senpai["elevenlabs_voice"] == "22N9cF8z0o7y23njdyaY"
+
+    # System prompt reflects configured language, anime style cue, and anime UI mode
+    cfg.apply_updates({"ui_mode": "anime"})
     agent = JarvisAgent(cfg)
     prompt = agent._build_system_prompt()
     assert "ja-JP" in prompt
@@ -376,6 +384,8 @@ def test_voice_languages_and_anime_presets(tmp_path: Path) -> None:
         cfg.apply_updates({"voice_language": "xx-BAD"})
     with pytest.raises(ValueError, match="Unsupported voice preset"):
         cfg.apply_updates({"voice_preset": "unknown_voice"})
+    with pytest.raises(ValueError, match="Unsupported UI mode"):
+        cfg.apply_updates({"ui_mode": "sepia"})
 
 
 async def test_youtube_video_tools_and_routing(tmp_path: Path) -> None:
@@ -418,3 +428,150 @@ async def test_youtube_video_tools_and_routing(tmp_path: Path) -> None:
     toolkit = build_toolkit(services, workspace_dir=tmp_path, include_workspace_tools=False)
     compact_names = {s["function"]["name"] for s in await toolkit.get_tool_schemas()}
     assert "play_video" in compact_names and "control_video" in compact_names
+
+
+async def test_elevenlabs_tts_and_ui_mode_routing(tmp_path: Path) -> None:
+    from unittest.mock import patch
+    import pytest
+
+    from jarvis.local_fallback import handle_local_command
+    from jarvis.voice import _ELEVENLABS_VOICES_CACHE, resolve_tts_profile, synthesize_speech
+
+    _ELEVENLABS_VOICES_CACHE.clear()
+    cfg = JarvisConfig(workspace_dir=tmp_path, data_dir=tmp_path / "data", env_file_path=tmp_path / ".env")
+    fake_el_key = "sk_" + "fake_elevenlabs_key_0000"
+
+    # Pasting sk_ in LLM api_key box with auto provider gives helpful ElevenLabs hint
+    with pytest.raises(ValueError, match="ElevenLabs"):
+        cfg.apply_updates({"provider": "auto", "api_key": fake_el_key, "api_key_provider": "auto"})
+
+    cfg.apply_updates({"elevenlabs_api_key": fake_el_key, "voice_preset": "anime_tsundere", "voice_language": "ja-JP"})
+    assert cfg.has_key("elevenlabs") is True
+    assert cfg.active_tts_backend() == "elevenlabs"
+    assert fake_el_key not in str(cfg.public_dict())
+
+    # Voice ID isolation: ElevenLabs ID must not override Gemini voice, and vice versa
+    p_el_override = resolve_tts_profile(cfg, preset="anime_bright", voice_id="OZ0L6eISlOejga3XjDFt")
+    assert p_el_override["elevenlabs_voice"] == "OZ0L6eISlOejga3XjDFt"
+    assert p_el_override["gemini_voice"] == "Leda"
+
+    p_gem_override = resolve_tts_profile(cfg, preset="anime_bright", voice_id="Kore")
+    assert p_gem_override["gemini_voice"] == "Kore"
+    assert p_gem_override["elevenlabs_voice"] == "g7LVvkPWALzPxOQbF6OE"
+
+    captured_calls: list[dict] = []
+
+    class _FakeResp:
+        def __init__(self, status_code: int = 200, content: bytes = b"ID3-MP3-DATA", payload=None) -> None:
+            self.status_code = status_code
+            self.content = content
+            self._payload = payload or {}
+            self.text = str(self._payload)
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args) -> None:
+            return None
+
+        async def get(self, url: str, headers=None):
+            return _FakeResp(
+                200,
+                payload={
+                    "voices": [
+                        {"voice_id": "cgSgspJ2msm6clMCkdW9", "name": "Jessica", "category": "premade", "labels": {"gender": "female"}},
+                    ]
+                },
+            )
+
+        async def post(self, url: str, headers=None, json=None):
+            captured_calls.append({"url": url, "headers": headers, "json": json})
+            if "voiceBlockedFree123" in url:
+                return _FakeResp(402, payload={"detail": {"message": "Free users cannot use library voices via the API."}})
+            return _FakeResp(200)
+
+    with patch("jarvis.voice.httpx.AsyncClient", _FakeAsyncClient):
+        audio = await synthesize_speech("Ohayo!", cfg, backend="elevenlabs", preset="anime_bright")
+        assert audio is not None
+        assert audio.backend == "elevenlabs"
+        assert audio.media_type == "audio/mpeg"
+        assert "g7LVvkPWALzPxOQbF6OE" in captured_calls[0]["url"]
+        assert captured_calls[0]["json"]["model_id"] == "eleven_multilingual_v2"
+        assert "language_code" not in captured_calls[0]["json"]
+        assert "style" in captured_calls[0]["json"]["voice_settings"]
+
+        # Switch to eleven_flash_v2_5 and verify ISO language_code is passed
+        cfg.apply_updates({"elevenlabs_tts_model": "eleven_flash_v2_5"})
+        await synthesize_speech("Ohayo!", cfg, backend="elevenlabs", preset="anime_bright")
+        assert captured_calls[1]["json"]["model_id"] == "eleven_flash_v2_5"
+        assert captured_calls[1]["json"]["language_code"] == "ja"
+
+        # Switch to eleven_v3 and check discrete stability-only payload
+        cfg.apply_updates({"elevenlabs_tts_model": "eleven_v3"})
+        await synthesize_speech("Sugoi!", cfg, backend="elevenlabs", preset="anime_tsundere")
+        assert captured_calls[2]["json"]["voice_settings"] == {"stability": 0.0}
+
+        # 402 Library block automatically retries using accessible premade account voice
+        _ELEVENLABS_VOICES_CACHE.clear()
+        cfg.apply_updates({"elevenlabs_tts_model": "eleven_multilingual_v2"})
+        recovered = await synthesize_speech("Yatta!", cfg, backend="elevenlabs", preset="anime_bright", voice_id="voiceBlockedFree123")
+        assert recovered is not None
+        assert recovered.backend == "elevenlabs"
+        assert "cgSgspJ2msm6clMCkdW9" in captured_calls[-1]["url"]
+
+        # Explicit browser backend override bypasses cloud synthesis cleanly
+        browser_res = await synthesize_speech("Hi", cfg, backend="browser")
+        assert browser_res is None
+
+    # UI mode tool and local routing (including automatic ja-JP <-> en-GB switching)
+    services = AssistantServices(JarvisStore(tmp_path), TimerManager())
+    r_on = await handle_local_command("switch to tsundere anime mode", services)
+    assert r_on.tool_name == "set_ui_mode"
+    assert r_on.tool_output == {
+        "action": "set_ui_mode",
+        "mode": "anime",
+        "voice_preset": "anime_tsundere",
+        "voice_language": "ja-JP",
+    }
+
+    r_jp_on = await handle_local_command("アニメモードにして", services)
+    assert r_jp_on.tool_name == "set_ui_mode"
+    assert r_jp_on.tool_output == {
+        "action": "set_ui_mode",
+        "mode": "anime",
+        "voice_preset": "anime_bright",
+        "voice_language": "ja-JP",
+    }
+
+    r_off = await handle_local_command("turn off anime mode", services)
+    assert r_off.tool_name == "set_ui_mode"
+    assert r_off.tool_output == {
+        "action": "set_ui_mode",
+        "mode": "jarvis",
+        "voice_preset": "jarvis",
+        "voice_language": "en-GB",
+    }
+
+    r_jp_off = await handle_local_command("クラシックモードに戻して", services)
+    assert r_jp_off.tool_name == "set_ui_mode"
+    assert r_jp_off.tool_output == {
+        "action": "set_ui_mode",
+        "mode": "jarvis",
+        "voice_preset": "jarvis",
+        "voice_language": "en-GB",
+    }
+
+    toolkit = build_toolkit(services, workspace_dir=tmp_path, include_workspace_tools=False)
+    compact_names = {s["function"]["name"] for s in await toolkit.get_tool_schemas()}
+    assert "set_ui_mode" in compact_names

@@ -1093,6 +1093,36 @@ class AssistantServices:
             raise ValueError(f"Unsupported music command '{command}'. Choose one of: {', '.join(sorted(allowed))}.")
         return {"action": "control", "command": normalized}
 
+    def set_ui_mode(self, mode: str, voice_preset: str = "", voice_language: str = "") -> dict[str, Any]:
+        """Switch HUD interface theme between 'anime' (Sakura OS + Japanese anime voice) and 'jarvis' (classic HUD + British English voice)."""
+        from .config import VOICE_LANGUAGE_OPTIONS, VOICE_PRESETS
+
+        normalized = (mode or "").strip().lower()
+        if normalized in ("anime", "otaku", "sakura", "kawaii", "on"):
+            target_mode = "anime"
+        elif normalized in ("jarvis", "classic", "default", "normal", "standard", "off"):
+            target_mode = "jarvis"
+        else:
+            raise ValueError(f"Unsupported UI mode '{mode}'. Choose 'anime' or 'jarvis'.")
+
+        target_preset = (voice_preset or "").strip().lower()
+        if target_preset and target_preset not in VOICE_PRESETS:
+            target_preset = ""
+        if not target_preset:
+            target_preset = "anime_bright" if target_mode == "anime" else "jarvis"
+
+        valid_languages = {item["code"].lower(): item["code"] for item in VOICE_LANGUAGE_OPTIONS}
+        target_language = valid_languages.get((voice_language or "").strip().lower(), "")
+        if not target_language:
+            target_language = "ja-JP" if target_mode == "anime" else "en-GB"
+
+        return {
+            "action": "set_ui_mode",
+            "mode": target_mode,
+            "voice_preset": target_preset,
+            "voice_language": target_language,
+        }
+
     async def fetch_url(self, url: str) -> dict[str, Any]:
         """Fetch a public http(s) web page and extract readable text (SSRF-protected)."""
         safe_url = validate_public_url(url)
@@ -1262,6 +1292,7 @@ def build_toolkit(
         JarvisTool(services.control_video, is_read_only=True, auto_allow=True),
         JarvisTool(services.open_website, is_read_only=True, auto_allow=True),
         JarvisTool(services.open_app, is_read_only=True, auto_allow=True),
+        JarvisTool(services.set_ui_mode, is_read_only=True, auto_allow=True),
         JarvisTool(services.web_search, is_read_only=True, auto_allow=True),
         JarvisTool(services.fetch_url, is_read_only=True, auto_allow=True),
         JarvisTool(services.remember_fact, is_read_only=False, is_concurrency_safe=False, auto_allow=True),

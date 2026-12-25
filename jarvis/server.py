@@ -21,7 +21,7 @@ from .config import JarvisConfig
 from .store import JarvisStore
 from .telemetry import TimerManager, collect_system_telemetry
 from .tools import parse_due_timestamp
-from .voice import synthesize_speech, transcribe_audio
+from .voice import fetch_elevenlabs_voices, synthesize_speech, transcribe_audio
 
 WEB_DIR = Path(__file__).parent / "web"
 
@@ -400,13 +400,24 @@ def create_app(
             text = str(body.get("text", "")).strip()
             language = str(body.get("language", "")).strip() or None
             preset = str(body.get("preset", "")).strip() or None
+            backend = str(body.get("backend", "")).strip() or None
+            voice_id = str(body.get("voice_id", "")).strip() or None
         except Exception:
             return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
         if not text:
             return JSONResponse({"error": "Text is required."}, status_code=400)
         try:
-            audio = await synthesize_speech(text, cfg, language=language, preset=preset)
+            audio = await synthesize_speech(
+                text,
+                cfg,
+                language=language,
+                preset=preset,
+                backend=backend,
+                voice_id=voice_id,
+            )
         except Exception as exc:
+            import logging
+            logging.getLogger("jarvis.server").warning("Cloud TTS (%s) failed: %s", backend or cfg.active_tts_backend(), exc)
             return JSONResponse({"mode": "browser", "warning": str(exc)})
         if audio is None:
             return JSONResponse({"mode": "browser"})
@@ -414,6 +425,37 @@ def create_app(
             content=audio.audio_bytes,
             media_type=audio.media_type,
             headers={"X-Jarvis-TTS-Backend": audio.backend},
+        )
+
+    async def voice_elevenlabs_voices(_request: Request) -> JSONResponse:
+        from .config import CLOUD_VOICE_CATALOG
+
+        if not cfg.has_key("elevenlabs"):
+            return JSONResponse(
+                {
+                    "configured": False,
+                    "voices": [],
+                    "catalog": CLOUD_VOICE_CATALOG.get("elevenlabs", []),
+                }
+            )
+        try:
+            voices = await fetch_elevenlabs_voices(cfg)
+        except Exception as exc:
+            return JSONResponse(
+                {
+                    "configured": True,
+                    "error": f"Failed to fetch ElevenLabs voices: {exc}",
+                    "voices": [],
+                    "catalog": CLOUD_VOICE_CATALOG.get("elevenlabs", []),
+                },
+                status_code=502,
+            )
+        return JSONResponse(
+            {
+                "configured": True,
+                "voices": voices,
+                "catalog": CLOUD_VOICE_CATALOG.get("elevenlabs", []),
+            }
         )
 
     async def voice_stt(request: Request) -> JSONResponse:
@@ -537,7 +579,7 @@ def create_app(
                     resolved_store.delete_note(str(msg.get("id", "")))
                     await hub.broadcast({"type": "data_sync", "notes": resolved_store.list_notes(limit=30)})
                 elif msg_type == "update_config":
-                    updates = dict(msg.get("payload") or {})
+                    updates = dict(msg.get("payload") or msg.get("updates") or {})
                     persist = bool(updates.pop("persist", False))
                     try:
                         cfg.apply_updates(updates, persist=persist)
@@ -577,6 +619,7 @@ def create_app(
         Route("/api/sessions", list_sessions, methods=["GET"]),
         Route("/api/sessions/new", new_session, methods=["POST"]),
         Route("/api/voice/tts", voice_tts, methods=["POST"]),
+        Route("/api/voice/elevenlabs/voices", voice_elevenlabs_voices, methods=["GET"]),
         Route("/api/voice/stt", voice_stt, methods=["POST"]),
         WebSocketRoute("/ws", ws_endpoint),
         Mount("/static", app=_RevalidatingStaticFiles(directory=str(WEB_DIR)), name="static"),

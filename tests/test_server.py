@@ -99,6 +99,7 @@ def test_websocket_snapshot_and_local_reply(tmp_path: Path) -> None:
             else:
                 raise AssertionError("Did not receive telemetry with WS Timer")
 
+
             ws.send_text(json.dumps({"type": "create_memory", "fact": "Prefers cyan HUD", "category": "preference"}))
             for _ in range(10):
                 pkt = json.loads(ws.receive_text())
@@ -107,3 +108,60 @@ def test_websocket_snapshot_and_local_reply(tmp_path: Path) -> None:
                     break
             else:
                 raise AssertionError("Did not receive data_sync with memory")
+
+
+def test_elevenlabs_config_voices_and_tts_endpoint(tmp_path: Path) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from jarvis.voice import SynthesizedAudio
+
+    app = create_app(_make_config(tmp_path))
+    with TestClient(app) as client:
+        # Unkeyed voices endpoint still returns built-in catalog safely
+        unkeyed = client.get("/api/voice/elevenlabs/voices")
+        assert unkeyed.status_code == 200
+        assert unkeyed.json()["configured"] is False
+        assert len(unkeyed.json()["catalog"]) >= 8
+
+        fake_el_key = "sk_" + "fake-el-server-key-999"
+        upd = client.post(
+            "/api/config",
+            json={
+                "elevenlabs_api_key": fake_el_key,
+                "tts_provider": "elevenlabs",
+                "ui_mode": "anime",
+                "voice_preset": "anime_bright",
+                "cloud_tts_voice": "g7LVvkPWALzPxOQbF6OE",
+                "persist": False,
+            },
+        )
+        assert upd.status_code == 200
+        assert fake_el_key not in upd.text
+        data = upd.json()
+        assert data["configured_tts_providers"]["elevenlabs"] is True
+        assert data["active_tts_backend"] == "elevenlabs"
+        assert data["ui_mode"] == "anime"
+        assert data["voice_preset"] == "anime_bright"
+        assert data["cloud_tts_voice"] == "g7LVvkPWALzPxOQbF6OE"
+
+        mocked_voices = [{"id": "customVoice123", "name": "Hana", "category": "cloned", "accent": "japanese", "gender": "female", "description": "Anime", "preview_url": ""}]
+        with patch("jarvis.server.fetch_elevenlabs_voices", new=AsyncMock(return_value=mocked_voices)):
+            v_res = client.get("/api/voice/elevenlabs/voices")
+            assert v_res.status_code == 200
+            assert v_res.json()["configured"] is True
+            assert v_res.json()["voices"][0]["name"] == "Hana"
+
+        mocked_audio = SynthesizedAudio(audio_bytes=b"MP3BYTES", media_type="audio/mpeg", backend="elevenlabs")
+        with patch("jarvis.server.synthesize_speech", new=AsyncMock(return_value=mocked_audio)):
+            tts_res = client.post(
+                "/api/voice/tts",
+                json={"text": "Konichiwa!", "preset": "anime_bright", "backend": "elevenlabs", "voice_id": "g7LVvkPWALzPxOQbF6OE"},
+            )
+            assert tts_res.status_code == 200
+            assert tts_res.headers.get("x-jarvis-tts-backend") == "elevenlabs"
+            assert tts_res.content == b"MP3BYTES"
+
+        # Explicit browser override in live preview returns browser mode
+        browser_res = client.post("/api/voice/tts", json={"text": "Test", "backend": "browser"})
+        assert browser_res.status_code == 200
+        assert browser_res.json()["mode"] == "browser"
