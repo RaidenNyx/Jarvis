@@ -698,42 +698,51 @@
   state.gotFinalInTurn = false;
 
   let sharedAudioUnlocked = false;
+  let sharedAudioUnlockPending = false;
   const SILENT_WAV = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
   function unlockSpeechSynthesis() {
-    if (!speechUnlocked) {
-      speechUnlocked = true;
-      if ("speechSynthesis" in window) {
-        try {
-          const prime = new SpeechSynthesisUtterance(" ");
+    if ("speechSynthesis" in window) {
+      try {
+        if (window.speechSynthesis.paused) window.speechSynthesis.resume();
+        if (!speechUnlocked) {
+          speechUnlocked = true;
+          const prime = new SpeechSynthesisUtterance("");
           prime.volume = 0;
-          prime.rate = 2;
           window.speechSynthesis.speak(prime);
-        } catch {
-          // ignore
         }
+      } catch {
+        // ignore
       }
     }
-    if (sharedAudioUnlocked) return;
+    if (sharedAudioUnlocked || sharedAudioUnlockPending || state.currentAudio) return;
     try {
       const audio = state.sharedAudio || new Audio();
       state.sharedAudio = audio;
+      audio.muted = false;
       audio.src = SILENT_WAV;
       audio.volume = 0.01;
+      sharedAudioUnlockPending = true;
       const p = audio.play();
       if (p && typeof p.then === "function") {
         p.then(() => {
+          sharedAudioUnlockPending = false;
           sharedAudioUnlocked = true;
-          audio.pause();
-          audio.volume = 1;
+          // Never pause if a real TTS clip already took over state.sharedAudio
+          if (!state.currentAudio && audio.src === SILENT_WAV) {
+            audio.pause();
+            audio.volume = 1;
+          }
         }).catch(() => {
-          audio.volume = 1;
+          sharedAudioUnlockPending = false;
+          if (!state.currentAudio) audio.volume = 1;
         });
       } else {
+        sharedAudioUnlockPending = false;
         sharedAudioUnlocked = true;
         audio.volume = 1;
       }
     } catch {
-      // ignore
+      sharedAudioUnlockPending = false;
     }
   }
 
@@ -1524,14 +1533,24 @@
       state.speechTimer = setTimeout(() => {
         state.speechTimer = null;
         if (myToken !== state.speakingToken) return;
-        window.speechSynthesis.speak(utter);
+        try {
+          if (window.speechSynthesis.paused) window.speechSynthesis.resume();
+          window.speechSynthesis.speak(utter);
+        } catch {
+          done();
+        }
       }, delayMs);
     } else {
-      window.speechSynthesis.speak(utter);
+      try {
+        if (window.speechSynthesis.paused) window.speechSynthesis.resume();
+        window.speechSynthesis.speak(utter);
+      } catch {
+        done();
+      }
     }
   }
 
-  function enqueueBrowserSpeech(chunk) {
+  function enqueueBrowserSpeech(chunk, { preserveToken = false } = {}) {
     if (!state.ttsEnabled || !("speechSynthesis" in window)) return;
     const clean = cleanForSpeech(chunk);
     if (!clean) return;
@@ -1541,11 +1560,20 @@
         clearTimeout(state.speechTimer);
         state.speechTimer = null;
       }
-      state.speakingToken += 1;
-      window.speechSynthesis.cancel();
+      if (!preserveToken) {
+        state.speakingToken += 1;
+      }
+      try {
+        if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
+          window.speechSynthesis.cancel();
+        }
+        if (window.speechSynthesis.paused) window.speechSynthesis.resume();
+      } catch {
+        // ignore
+      }
     }
     state.speechQueue.push(clean);
-    pumpSpeechQueue(needReset ? 30 : 0);
+    pumpSpeechQueue(needReset ? 80 : 0);
   }
 
   function findSentenceEnd(rest) {
@@ -1663,8 +1691,18 @@
       if (state.activeReplyId === null) onFinishSpeaking();
       return;
     }
-    if (state.replyForcedBrowserTts === myToken || isTtsOnCooldown(item.backend)) {
-      enqueueBrowserSpeech(item.text);
+    if (state.replyForcedBrowserTts === myToken) {
+      enqueueBrowserSpeech(item.text, { preserveToken: true });
+      if (state.cloudAudioQueue.length) {
+        pumpCloudSpeechQueue(myToken);
+      }
+      return;
+    }
+    const effectiveItemBackend = isTtsOnCooldown(item.backend)
+      ? (item.backend !== "edge" && !isTtsOnCooldown("edge") ? "edge" : "browser")
+      : item.backend;
+    if (effectiveItemBackend === "browser") {
+      enqueueBrowserSpeech(item.text, { preserveToken: true });
       if (state.cloudAudioQueue.length) {
         pumpCloudSpeechQueue(myToken);
       }
@@ -1672,8 +1710,10 @@
     }
     state.cloudAudioPlaying = true;
     state.isSpeaking = true;
-    setHudState("speaking", `Synthesizing voice (${item.backend})…`);
-    const reqPromise = item.promise || fetchCloudAudio(item.text, item.backend, item.voiceId || "");
+    setHudState("speaking", `Synthesizing voice (${effectiveItemBackend})…`);
+    const reqPromise = (effectiveItemBackend === item.backend && item.promise)
+      ? item.promise
+      : fetchCloudAudio(item.text, effectiveItemBackend, effectiveItemBackend === item.backend ? (item.voiceId || "") : "");
     reqPromise
       .then(async (res) => {
         if (myToken !== state.speakingToken) return;
@@ -1682,6 +1722,7 @@
           const audio = state.sharedAudio || new Audio();
           state.sharedAudio = audio;
           audio.pause();
+          audio.muted = false;
           audio.src = url;
           audio.volume = 1;
           state.currentAudio = audio;
@@ -1711,28 +1752,44 @@
             state.cloudAudioPlaying = false;
             state.activeSpokenText = "";
             state.replyForcedBrowserTts = myToken;
-            enqueueBrowserSpeech(res.text);
+            enqueueBrowserSpeech(res.text, { preserveToken: true });
             if (state.cloudAudioQueue.length) pumpCloudSpeechQueue(myToken);
           };
           await audio.play();
           return;
         }
         if (res.warnMsg || res.code) {
-          handleCloudTtsFailure(res.actualBackend || item.backend, res.warnMsg, res.code, res.retryAfterSeconds);
+          handleCloudTtsFailure(res.actualBackend || effectiveItemBackend, res.warnMsg, res.code, res.retryAfterSeconds);
         }
         state.cloudAudioPlaying = false;
+        if (effectiveItemBackend !== "edge" && !isTtsOnCooldown("edge")) {
+          // Retry automatically with free zero-quota Edge Neural TTS before dropping to browser voice
+          state.cloudAudioQueue.unshift({ promise: null, backend: "edge", voiceId: "", text: item.text });
+          pumpCloudSpeechQueue(myToken);
+          return;
+        }
         state.replyForcedBrowserTts = myToken;
-        enqueueBrowserSpeech(res.text);
+        enqueueBrowserSpeech(res.text, { preserveToken: true });
         if (state.cloudAudioQueue.length) pumpCloudSpeechQueue(myToken);
       })
       .catch((err) => {
         if (myToken !== state.speakingToken) return;
         state.cloudAudioPlaying = false;
-        state.replyForcedBrowserTts = myToken;
+        state.currentAudio = null;
         if (err?.name === "NotAllowedError") {
-          toast("Browser blocked auto-play — tap orb once or click TEST VOICE to unlock cloud audio.", "warn");
+          toast("Browser blocked auto-play — tap orb once or click TEST VOICE to unlock audio.", "warn");
+          state.replyForcedBrowserTts = myToken;
+          enqueueBrowserSpeech(item.text, { preserveToken: true });
+          if (state.cloudAudioQueue.length) pumpCloudSpeechQueue(myToken);
+          return;
         }
-        enqueueBrowserSpeech(item.text);
+        if (effectiveItemBackend !== "edge" && !isTtsOnCooldown("edge")) {
+          state.cloudAudioQueue.unshift({ promise: null, backend: "edge", voiceId: "", text: item.text });
+          pumpCloudSpeechQueue(myToken);
+          return;
+        }
+        state.replyForcedBrowserTts = myToken;
+        enqueueBrowserSpeech(item.text, { preserveToken: true });
         if (state.cloudAudioQueue.length) pumpCloudSpeechQueue(myToken);
       });
   }
@@ -1742,14 +1799,21 @@
     const clean = cleanForSpeech(chunk);
     if (!clean) return false;
     const myToken = state.speakingToken;
-    if (state.replyForcedBrowserTts === myToken || isTtsOnCooldown(backend)) {
-      enqueueBrowserSpeech(clean);
+    if (state.replyForcedBrowserTts === myToken) {
+      enqueueBrowserSpeech(clean, { preserveToken: true });
+      return true;
+    }
+    const targetBackend = isTtsOnCooldown(backend)
+      ? (backend !== "edge" && !isTtsOnCooldown("edge") ? "edge" : "browser")
+      : backend;
+    if (targetBackend === "browser") {
+      enqueueBrowserSpeech(clean, { preserveToken: true });
       return true;
     }
     state.cloudAudioQueue.push({
       promise: null,
-      backend,
-      voiceId: state.cloudTtsVoice || "",
+      backend: targetBackend,
+      voiceId: targetBackend === backend ? (state.cloudTtsVoice || "") : "",
       text: clean,
     });
     if (!state.cloudAudioPlaying) {
@@ -1762,13 +1826,17 @@
     if (!state.ttsEnabled || state.pendingConfirm) return false;
     const rawBackend = effectiveTtsBackend(state.config);
     const myToken = state.speakingToken;
-    const forceBrowser = state.replyForcedBrowserTts === myToken || (rawBackend !== "browser" && isTtsOnCooldown(rawBackend));
-    const backend = forceBrowser ? "browser" : rawBackend;
+    let backend = rawBackend;
+    if (state.replyForcedBrowserTts === myToken) {
+      backend = "browser";
+    } else if (rawBackend !== "browser" && isTtsOnCooldown(rawBackend)) {
+      backend = rawBackend !== "edge" && !isTtsOnCooldown("edge") ? "edge" : "browser";
+    }
     const buf = state.activeTextBuffer;
     let queuedAny = false;
 
     if (backend !== "browser") {
-      // Pipeline first completed sentence immediately so ElevenLabs/Gemini starts speaking while LLM streams the rest
+      // Pipeline first completed sentence immediately so ElevenLabs/Gemini/Edge starts speaking while LLM streams the rest
       if (!final && !state.cloudFirstChunkSent && state.spokenLen < buf.length) {
         const rest = buf.slice(state.spokenLen);
         const end = findSentenceEnd(rest);
@@ -1792,7 +1860,7 @@
       if (end > 0) {
         const candidate = rest.slice(0, end).trim();
         state.spokenLen += end;
-        enqueueBrowserSpeech(candidate);
+        enqueueBrowserSpeech(candidate, { preserveToken: true });
         queuedAny = true;
         continue;
       }
@@ -1802,7 +1870,7 @@
       const tail = buf.slice(state.spokenLen).trim();
       state.spokenLen = buf.length;
       if (tail) {
-        enqueueBrowserSpeech(tail);
+        enqueueBrowserSpeech(tail, { preserveToken: true });
         queuedAny = true;
       }
     }
@@ -1821,23 +1889,33 @@
     utter.onstart = () => {
       if (myToken !== state.speakingToken) return;
       state.isSpeaking = true;
+      state.activeSpokenText = text;
       setHudState("speaking", "Speaking reply… (Esc or speak to interrupt)");
     };
     utter.onend = () => {
       if (myToken !== state.speakingToken) return;
       state.isSpeaking = false;
+      state.activeSpokenText = "";
       onFinishSpeaking();
     };
     utter.onerror = () => {
       if (myToken !== state.speakingToken) return;
       state.isSpeaking = false;
+      state.activeSpokenText = "";
       onFinishSpeaking();
     };
     state.speechTimer = setTimeout(() => {
       state.speechTimer = null;
       if (myToken !== state.speakingToken) return;
-      window.speechSynthesis.speak(utter);
-    }, 35);
+      try {
+        if (window.speechSynthesis.paused) window.speechSynthesis.resume();
+        window.speechSynthesis.speak(utter);
+      } catch {
+        state.isSpeaking = false;
+        state.activeSpokenText = "";
+        onFinishSpeaking();
+      }
+    }, 80);
   }
 
   function onFinishSpeaking() {
@@ -1875,20 +1953,26 @@
 
     const reqBackend = (previewOpts.backend || state.ttsBackendOverride || "").toLowerCase();
     const isManualPreview = Boolean(previewOpts.backend || previewOpts.bypassTtsMute);
-    const backend = reqBackend === "browser"
+    const chosenBackend = reqBackend === "browser"
       ? "browser"
       : (reqBackend && reqBackend !== "auto")
         ? effectiveTtsBackend({ ...state.config, tts_provider: reqBackend })
         : effectiveTtsBackend(state.config);
-    if (backend === "browser" || (!isManualPreview && isTtsOnCooldown(backend))) {
+    let backend = chosenBackend;
+    if (!isManualPreview && backend !== "browser" && isTtsOnCooldown(backend)) {
+      backend = backend !== "edge" && !isTtsOnCooldown("edge") ? "edge" : "browser";
+    }
+    if (backend === "browser") {
       speakWithBrowser(clean);
       return;
     }
 
-    const reqVoiceId = previewOpts.voiceId !== undefined ? previewOpts.voiceId : state.cloudTtsVoice;
-    try {
+    const reqVoiceId = backend === chosenBackend
+      ? (previewOpts.voiceId !== undefined ? previewOpts.voiceId : state.cloudTtsVoice)
+      : "";
+    async function tryPlayCloud(targetBackend, targetVoiceId) {
       state.isSpeaking = true;
-      setHudState("speaking", `Synthesizing voice (${backend})…`);
+      setHudState("speaking", `Synthesizing voice (${targetBackend})…`);
       const res = await fetch("/api/voice/tts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1896,26 +1980,28 @@
           text: clean,
           language: state.voiceLanguage || "auto",
           preset: state.voicePreset || "jarvis",
-          backend,
-          voice_id: reqVoiceId || "",
+          backend: targetBackend,
+          voice_id: targetVoiceId || "",
         }),
       });
-      if (myToken !== state.speakingToken) return;
+      if (myToken !== state.speakingToken) return "cancelled";
       const ct = res.headers.get("content-type") || "";
-      const actualBackend = res.headers.get("x-jarvis-tts-backend") || backend;
+      const actualBackend = res.headers.get("x-jarvis-tts-backend") || targetBackend;
       if (ct.includes("audio/")) {
         const blob = await res.blob();
-        if (myToken !== state.speakingToken) return;
+        if (myToken !== state.speakingToken) return "cancelled";
         const url = URL.createObjectURL(blob);
         const audio = state.sharedAudio || new Audio();
         state.sharedAudio = audio;
         audio.pause();
+        audio.muted = false;
         audio.src = url;
         audio.volume = 1;
         state.currentAudio = audio;
         audio.onplaying = () => {
           if (myToken !== state.speakingToken) return;
           state.isSpeaking = true;
+          state.activeSpokenText = clean;
           setHudState("speaking", `Speaking (${actualBackend})… (Esc or tap to interrupt)`);
         };
         audio.onended = () => {
@@ -1923,6 +2009,7 @@
           if (myToken !== state.speakingToken) return;
           state.currentAudio = null;
           state.isSpeaking = false;
+          state.activeSpokenText = "";
           onFinishSpeaking();
         };
         audio.onerror = () => {
@@ -1930,11 +2017,12 @@
           if (myToken !== state.speakingToken) return;
           state.currentAudio = null;
           state.isSpeaking = false;
+          state.activeSpokenText = "";
           toast(`Audio decode failed (${actualBackend}) — using browser voice fallback.`, "warn");
           speakWithBrowser(clean);
         };
         await audio.play();
-        return;
+        return "played";
       }
       let warnMsg = "";
       let code = "";
@@ -1947,17 +2035,35 @@
       } catch {
         // ignore
       }
-      if (myToken !== state.speakingToken) return;
+      if (myToken !== state.speakingToken) return "cancelled";
       if (warnMsg || code) {
-        handleCloudTtsFailure(actualBackend || backend, warnMsg, code, retryAfterSeconds);
+        handleCloudTtsFailure(actualBackend || targetBackend, warnMsg, code, retryAfterSeconds);
+      }
+      return "failed";
+    }
+
+    try {
+      const outcome = await tryPlayCloud(backend, reqVoiceId);
+      if (outcome === "played" || outcome === "cancelled") return;
+      if (backend !== "edge" && !isTtsOnCooldown("edge")) {
+        const edgeOutcome = await tryPlayCloud("edge", "");
+        if (edgeOutcome === "played" || edgeOutcome === "cancelled") return;
       }
       speakWithBrowser(clean);
     } catch (err) {
       if (myToken !== state.speakingToken) return;
+      state.currentAudio = null;
       const errMsg = (err?.message || String(err)).split("{", 1)[0].trim();
       addActivity(`Cloud TTS unavailable (${backend}): ${errMsg}`, "evt-warn");
       if (err?.name === "NotAllowedError") {
-        toast("Browser blocked auto-play after reply — tap orb once or click TEST VOICE to unlock cloud audio.", "warn");
+        toast("Browser blocked auto-play after reply — tap orb once or click TEST VOICE to unlock audio.", "warn");
+      } else if (backend !== "edge" && !isTtsOnCooldown("edge")) {
+        try {
+          const edgeOutcome = await tryPlayCloud("edge", "");
+          if (edgeOutcome === "played" || edgeOutcome === "cancelled") return;
+        } catch {
+          // fall through to browser
+        }
       } else {
         const nowTs = Date.now();
         if (!state.lastTtsWarnAt || (nowTs - state.lastTtsWarnAt) > 10000) {
@@ -2559,14 +2665,14 @@
         state.cloudFirstChunkSent = false;
         state.turnInitiatedHere = false;
         if (!state.pendingConfirm) {
-          if (isBrowserTts) {
-            if (!state.ttsEnabled || (!finalSpeech && !alreadyStarted) || (!state.speechQueueActive && !state.speechQueue.length)) {
-              onFinishSpeaking();
-            }
-          } else {
-            if (!state.ttsEnabled || (!finalSpeech && !alreadyStarted) || (!state.cloudAudioPlaying && !state.cloudAudioQueue.length)) {
-              onFinishSpeaking();
-            }
+          const anySpeechActive = Boolean(
+            state.cloudAudioPlaying ||
+            state.cloudAudioQueue.length ||
+            state.speechQueueActive ||
+            state.speechQueue.length
+          );
+          if (!state.ttsEnabled || (!finalSpeech && !alreadyStarted) || !anySpeechActive) {
+            onFinishSpeaking();
           }
         }
         break;
