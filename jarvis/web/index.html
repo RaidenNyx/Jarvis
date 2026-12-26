@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+JP:wght@400;500;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=26" />
+  <link rel="stylesheet" href="/static/styles.css?v=27" />
 </head>
 <body>
   <div class="hud-backdrop" aria-hidden="true"></div>
@@ -59,6 +59,10 @@
         <button id="btn-drawer-console" class="ghost-btn" type="button" title="Open transcript, tasks, memory, notes, and logs" aria-expanded="false" aria-controls="drawer-console">
           <span>ARCHIVE</span>
           <span id="badge-console" class="tiny-badge" hidden>0</span>
+        </button>
+
+        <button id="btn-pwa-install" class="ghost-btn pwa-install-btn" type="button" title="Install Jarvis app on this device" hidden>
+          <span>INSTALL</span>
         </button>
 
         <button id="btn-theme-mode" class="theme-pill-btn" type="button" title="Toggle Anime Mode (sakura theme + anime voice)" aria-pressed="false">
@@ -215,6 +219,10 @@
 
         <!-- Main Stage: Dictation (while listening) & Requested Images (full transcript lives in ARCHIVE) -->
         <div class="subtitle-zone" aria-live="polite">
+          <div id="voice-wave" class="voice-wave" data-mode="listening" aria-hidden="true" hidden>
+            <span></span><span></span><span></span><span></span><span></span><span></span>
+            <span></span><span></span><span></span><span></span><span></span><span></span>
+          </div>
           <div id="interim-transcript" class="interim-line"></div>
           <div id="live-media" class="live-media" aria-label="Related images" hidden></div>
         </div>
@@ -511,6 +519,12 @@
       </div>
 
       <div class="field-group">
+        <label class="field-label" for="cfg-tavily-key">Web Search API Key — Tavily (optional, write-only)</label>
+        <input id="cfg-tavily-key" class="hud-input full-width" type="password" placeholder="Paste Tavily key (tvly-...) for richer web answers" autocomplete="new-password" />
+        <small id="cfg-tavily-status" class="field-hint">Optional: uses DuckDuckGo &amp; Wikipedia automatically when blank.</small>
+      </div>
+
+      <div class="field-group">
         <label class="field-label" for="cfg-openai-base">OpenAI-Compatible Base URL (optional)</label>
         <input id="cfg-openai-base" class="hud-input full-width" type="url" placeholder="https://api.openai.com/v1" />
       </div>
@@ -646,6 +660,11 @@
         </div>
       </div>
 
+      <div class="field-group">
+        <label class="field-label" for="cfg-user-city">Default City (Daily Briefing &amp; Weather)</label>
+        <input id="cfg-user-city" class="hud-input full-width" type="text" placeholder="Bengaluru" />
+      </div>
+
       <div class="divider"></div>
 
       <div class="field-group">
@@ -677,6 +696,14 @@
         <small id="cfg-youtube-status" class="field-hint">Embedded YouTube player works immediately; link Google/YouTube to grant playlist scope.</small>
       </div>
 
+      <div class="field-group">
+        <label class="field-label">
+          <span>Google Calendar &amp; Gmail (read-only)</span>
+          <button id="btn-workspace-link" class="mini-chip" type="button">LINK WORKSPACE</button>
+        </label>
+        <small id="cfg-workspace-status" class="field-hint">Optional: ask "what's on my schedule?" or "check my email" after linking.</small>
+      </div>
+
       <div class="divider"></div>
 
       <label class="check-row">
@@ -703,6 +730,11 @@
           <button id="btn-export-settings" class="action-btn btn-secondary full-width" type="button">EXPORT SETTINGS</button>
           <button id="btn-import-settings" class="action-btn btn-secondary full-width" type="button">IMPORT SETTINGS</button>
           <input id="input-import-settings" type="file" accept="application/json,.json" hidden />
+        </div>
+        <div class="field-row">
+          <button id="btn-export-enc-keys" class="action-btn btn-secondary full-width" type="button">BACKUP KEYS (ENC)</button>
+          <button id="btn-import-enc-keys" class="action-btn btn-secondary full-width" type="button">RESTORE KEYS (ENC)</button>
+          <input id="input-import-enc-keys" type="file" accept="application/json,.json" hidden />
         </div>
       </div>
     </form>
@@ -789,10 +821,10 @@
 
   <div id="toast-stack" class="toast-stack" aria-live="assertive"></div>
 
-  <script type="module" src="/static/firebase-client.js?v=20"></script>
+  <script type="module" src="/static/firebase-client.js?v=21"></script>
   <script src="/static/music-player.js?v=16"></script>
   <script src="/static/video-player.js?v=22"></script>
-  <script src="/static/app.js?v=30"></script>
+  <script src="/static/app.js?v=31"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {

@@ -62,8 +62,11 @@
     fftData: null,
     currentAudio: null,
     isSpeaking: false,
+    activeSpokenText: "",
     speakingToken: 0,
     speechTimer: null,
+    waveRaf: null,
+    deferredInstallPrompt: null,
 
     // Active reply streaming state
     activeReplyId: null,
@@ -91,6 +94,8 @@
   const elOrbState = $("orb-state-label");
   const elOrbSub = $("orb-substatus");
   const elInterim = $("interim-transcript");
+  const elVoiceWave = $("voice-wave");
+  const elBtnPwaInstall = $("btn-pwa-install");
   const elBtnMic = $("btn-mic");
   const elLabelMic = $("label-mic");
   const elBtnWake = $("btn-wake");
@@ -871,9 +876,9 @@
       score += 30;
     }
 
-    const maleHint = /\b(male|man|boy|keita|ichiro|otoya|hattori|daniel|ryan|george|oliver|arthur|david|mark|guy|christopher|eric|andrew|brian|rishi|prabhat|neeraj|hemant|puck|fenrir|liam|callum|google uk english male|google us english male)\b|#male|-(gbb|gbd|iom|iol|tpd|iog)\b/.test(id);
+    const maleHint = /\b(male|man|boy|keita|ichiro|otoya|hattori|daniel|ryan|george|oliver|arthur|david|mark|guy|christopher|eric|andrew|brian|rishi|prabhat|neeraj|hemant|puck|fenrir|liam|callum|yves|henri|thomas|paul|christoph|conrad|stefan|diego|alvaro|jorge|injoon|yunxi|yunjian|google uk english male|google us english male)\b|#male|-(gbb|gbd|iom|iol|tpd|iog)\b/.test(id);
     const isPlainGoogleUS = name.trim() === "google us english";
-    const femaleHint = isPlainGoogleUS || /\b(female|woman|girl|nanami|haruka|ayumi|kyoko|o-ren|sayaka|samantha|aria|jenny|sonia|libby|zira|hazel|susan|kate|serena|martha|ava|allison|nicky|victoria|karen|moira|tessa|fiona|veena|lekha|sangeeta|aditi|raveena|heera|kalpana|monica|paulina|helena|sabina|amelie|audrey|katrin|petra|yuna|ting|meijia|sinji|google uk english female|google 日本語|google हिन्दी)\b|#female|-(gba|gbc|sfg|tpf|ena|enc|inb)\b/.test(id);
+    const femaleHint = isPlainGoogleUS || /\b(female|woman|girl|nanami|haruka|ayumi|kyoko|o-ren|sayaka|samantha|aria|jenny|sonia|libby|zira|hazel|susan|kate|serena|martha|ava|allison|nicky|victoria|karen|moira|tessa|fiona|veena|lekha|sangeeta|aditi|raveena|heera|kalpana|monica|paulina|helena|sabina|amelie|audrey|katrin|petra|yvette|denise|julie|tanja|katja|hedda|isabella|elsa|elvira|carmen|laura|sunhi|xiaoxiao|xiaoyi|yuna|ting|meijia|sinji|google uk english female|google 日本語|google हिन्दी)\b|#female|-(gba|gbc|sfg|tpf|ena|enc|inb)\b/.test(id);
 
     if (preset.preferFemale) {
       if (femaleHint && !maleHint) score += 80;
@@ -988,6 +993,19 @@
     return "en-US";
   }
 
+  function isEchoOfActiveSpeech(candidate) {
+    const active = String(state.activeSpokenText || "").toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, " ").replace(/\s+/g, " ").trim();
+    const heard = String(candidate || "").toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, " ").replace(/\s+/g, " ").trim();
+    if (!active || heard.length < 3) return false;
+    if (active.includes(heard)) return true;
+    const words = heard.split(" ").filter((w) => w.length >= 2);
+    if (words.length >= 2) {
+      const hits = words.filter((w) => active.includes(w)).length;
+      if (hits / words.length >= 0.75) return true;
+    }
+    return false;
+  }
+
   function ensureRecognition() {
     if (!SpeechRec) {
       const msg = isMobile
@@ -1023,8 +1041,8 @@
 
       if (interim.trim()) {
         state.lastInterim = interim.trim();
-        // Barge-in when speaking
-        if (state.isSpeaking && state.lastInterim.length > 2) {
+        // Echo-safe barge-in: ignore speaker bleed matching Jarvis's active utterance
+        if (state.isSpeaking && state.lastInterim.length > 2 && !isEchoOfActiveSpeech(state.lastInterim)) {
           stopSpeaking();
         }
         if (state.micActive || state.wakeArmed) {
@@ -1111,7 +1129,7 @@
 
   function isJapaneseActive() {
     const lang = (state.voiceLanguage || "").toLowerCase();
-    return lang.startsWith("ja") || state.uiMode === "anime";
+    return lang.startsWith("ja") || (lang === "auto" && state.uiMode === "anime");
   }
 
   function idleWakeHint() {
@@ -1161,14 +1179,14 @@
     const low = phrase.toLowerCase().trim();
     elInterim.textContent = "";
 
-    // Hands-free voice confirmation when an approval dialog is open
+    // Hands-free voice confirmation when an approval dialog is open (English + Japanese)
     if (state.pendingConfirm) {
-      if (/\b(approve|confirm|yes|allow|go ahead|proceed)\b/.test(low)) {
-        const allowAlways = /\balways\b/.test(low);
+      if (/\b(approve|confirm|yes|allow|go ahead|proceed)\b/.test(low) || /(はい|承認|許可|オッケー|進めて|お願いします)/.test(phrase)) {
+        const allowAlways = /\balways\b/.test(low) || /(常に|毎回)/.test(phrase);
         submitConfirmation(true, allowAlways);
         return;
       }
-      if (/\b(deny|cancel|no|reject|stop|don'?t)\b/.test(low)) {
+      if (/\b(deny|cancel|no|reject|stop|don'?t)\b/.test(low) || /(いいえ|キャンセル|中止|拒否|やめて|だめ|ダメ)/.test(phrase)) {
         submitConfirmation(false, false);
         return;
       }
@@ -1317,15 +1335,18 @@
   // ------------------------------------------------------------------
   function convertLatexBody(expr) {
     let s = String(expr || "");
-    // Unwrap formatting macros (\text{...}, \mathrm{...}, etc.)
+    s = s.replace(/\\(?:begin|end)\{[^{}]+\}/g, " ");
+    // Unwrap formatting macros (\text{...}, \mathrm{...}, \boxed{...}, \overline{...}, etc.)
     for (let i = 0; i < 3; i++) {
-      s = s.replace(/\\(?:text|mathrm|mathbf|mathit|operatorname|textbf|textit)\{([^{}]*)\}/g, "$1");
+      s = s.replace(/\\(?:text|mathrm|mathbf|mathit|operatorname|textbf|textit|boxed|overline)\{([^{}]*)\}/g, "$1");
     }
-    // Convert simple fractions \frac{a}{b} -> a / b (repeat once for shallow nesting)
+    // Convert fractions \frac{a}{b} and unbraced \frac12 -> a / b (repeat once for shallow nesting)
     for (let i = 0; i < 2; i++) {
       s = s.replace(/\\d?frac\{([^{}]+)\}\{([^{}]+)\}/g, "$1 / $2");
     }
+    s = s.replace(/\\d?frac\s*([0-9a-zA-Z])\s*([0-9a-zA-Z])/g, "$1 / $2");
     s = s.replace(/\\sqrt\{([^{}]+)\}/g, "√($1)");
+    s = s.replace(/\\sqrt\s*(\d+(?:\.\d+)?|[a-zA-Z])/g, "√($1)");
     s = s.replace(/\^\\circ|\\degree/g, "°");
     s = s.replace(/\\(?:left|right)(?![a-zA-Z])/g, "");
     const symbolMap = [
@@ -1356,8 +1377,8 @@
     out = out.replace(/\\\[([\s\S]+?)\\\]/g, (_, inner) => convertLatexBody(inner));
     // Inline math: \(...\)
     out = out.replace(/\\\(([\s\S]+?)\\\)/g, (_, inner) => convertLatexBody(inner));
-    // Balanced inline $...$ math (leaves normal currency pairs like "$5 and $10" intact!)
-    out = out.replace(/(?<!\\)\$(?!\s)([^$\n]{1,120}?)(?<!\s)\$/g, (full, inner) => {
+    // Balanced inline $...$ math — closing $(?!\d) avoids eating currency pairs like "$5+$10" or "$20/$4"
+    out = out.replace(/(?<!\\)\$(?!\s)([^$\n]{1,120}?)(?<!\s)\$(?!\d)/g, (full, inner) => {
       const trimmed = inner.trim();
       const hasLatexOrOp = /\\[a-zA-Z%]|[=+*^_×÷≤≥≠≈±√π∞°(){}]/.test(trimmed);
       const isSingleMathToken = !/\s/.test(trimmed) && /[0-9a-zA-Z]/.test(trimmed);
@@ -1366,8 +1387,10 @@
       }
       return full;
     });
+    // Strip any stray unmatched $$ delimiter
+    out = out.replace(/\$\$/g, "");
     // Handle stray LaTeX operators even if delimiters were omitted
-    if (/\\(?:times|div|cdot|frac|dfrac|sqrt|approx|neq|leq|geq|pm|pi|text|mathrm)\b|\^\\circ/.test(out)) {
+    if (/\\(?:times|div|cdot|frac|dfrac|sqrt|approx|neq|leq|geq|pm|pi|text|mathrm|boxed|overline|begin|end)\b|\^\\circ/.test(out)) {
       out = convertLatexBody(out);
     }
     // Unescape explicit dollar prices like \$100 -> $100
@@ -1375,25 +1398,57 @@
     return out;
   }
 
+  function detectScriptLang(text) {
+    const s = String(text || "");
+    if (/[\u3040-\u30ff]/.test(s)) return "ja-JP";
+    if (/[\u4e00-\u9fff]/.test(s)) return "zh-CN";
+    if (/[\uac00-\ud7af]/.test(s)) return "ko-KR";
+    if (/[\u0900-\u097f]/.test(s)) return "hi-IN";
+    if (/[\u0b80-\u0bff]/.test(s)) return "ta-IN";
+    if (/[\u0980-\u09ff]/.test(s)) return "bn-IN";
+    if (/[\u0600-\u06ff]/.test(s)) return "ar-SA";
+    if (/[\u0400-\u04ff]/.test(s)) return "ru-RU";
+    return "";
+  }
+
   function cleanForSpeech(text) {
-    return stripLatexMath(text || "")
+    const stripped = stripLatexMath(text || "")
       .replace(/```[\s\S]*?```/g, "code block omitted.")
       .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
       .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-      .replace(/https?:\/\/\S+/g, "")
-      .replace(/×/g, " times ")
-      .replace(/÷/g, " divided by ")
-      .replace(/≈/g, " approximately ")
-      .replace(/±/g, " plus or minus ")
-      .replace(/≤/g, " less than or equal to ")
-      .replace(/≥/g, " greater than or equal to ")
-      .replace(/≠/g, " not equal to ")
-      .replace(/√\(/g, " square root of (")
-      .replace(/√/g, " square root of ")
-      .replace(/π/g, " pi ")
-      .replace(/[#*_`>]/g, "")
-      .replace(/\s+/g, " ")
-      .trim();
+      .replace(/https?:\/\/\S+/g, "");
+    const speakJp = isJapaneseActive() || /[\u3040-\u30ff]/.test(stripped);
+    let out = stripped;
+    if (speakJp) {
+      out = out
+        .replace(/([a-zA-Z0-9)])\s*\^\s*([0-9]+|[a-zA-Z])/g, "$1の$2乗")
+        .replace(/×/g, " かける ")
+        .replace(/÷/g, " わる ")
+        .replace(/≈/g, " およそ ")
+        .replace(/±/g, " プラスマイナス ")
+        .replace(/≤/g, " 以下 ")
+        .replace(/≥/g, " 以上 ")
+        .replace(/≠/g, " イコールではない ")
+        .replace(/√\(/g, " ルート(")
+        .replace(/√/g, " ルート ")
+        .replace(/π/g, " パイ ");
+    } else {
+      out = out
+        .replace(/([a-zA-Z0-9)])\s*\^\s*2\b/g, "$1 squared")
+        .replace(/([a-zA-Z0-9)])\s*\^\s*3\b/g, "$1 cubed")
+        .replace(/([a-zA-Z0-9)])\s*\^\s*([0-9]+|[a-zA-Z])/g, "$1 to the power of $2")
+        .replace(/×/g, " times ")
+        .replace(/÷/g, " divided by ")
+        .replace(/≈/g, " approximately ")
+        .replace(/±/g, " plus or minus ")
+        .replace(/≤/g, " less than or equal to ")
+        .replace(/≥/g, " greater than or equal to ")
+        .replace(/≠/g, " not equal to ")
+        .replace(/√\(/g, " square root of (")
+        .replace(/√/g, " square root of ")
+        .replace(/π/g, " pi ");
+    }
+    return out.replace(/[#*_`>]/g, "").replace(/\s+/g, " ").trim();
   }
 
   function stopSpeaking() {
@@ -1415,6 +1470,7 @@
       window.speechSynthesis.cancel();
     }
     state.isSpeaking = false;
+    state.activeSpokenText = "";
     if (state.hudState === "speaking") {
       setHudState("idle", state.wakeWordEnabled ? idleWakeHint() : "Click orb or press Space to speak");
     }
@@ -1432,7 +1488,7 @@
     } else if (state.voiceLanguage && state.voiceLanguage !== "auto") {
       utter.lang = state.voiceLanguage;
     } else {
-      utter.lang = "en-GB";
+      utter.lang = detectScriptLang(text) || (isJapaneseActive() ? "ja-JP" : "en-GB");
     }
     return utter;
   }
@@ -1442,6 +1498,7 @@
     const next = state.speechQueue.shift();
     if (!next) {
       state.isSpeaking = false;
+      state.activeSpokenText = "";
       if (state.activeReplyId === null) onFinishSpeaking();
       return;
     }
@@ -1451,11 +1508,13 @@
     utter.onstart = () => {
       if (myToken !== state.speakingToken) return;
       state.isSpeaking = true;
+      state.activeSpokenText = next;
       setHudState("speaking", "Speaking reply… (Esc or speak to interrupt)");
     };
     const done = () => {
       state.speechQueueActive = false;
       if (myToken !== state.speakingToken) return;
+      state.activeSpokenText = "";
       pumpSpeechQueue(0);
     };
     utter.onend = done;
@@ -1600,6 +1659,7 @@
     const item = state.cloudAudioQueue.shift();
     if (!item) {
       state.isSpeaking = false;
+      state.activeSpokenText = "";
       if (state.activeReplyId === null) onFinishSpeaking();
       return;
     }
@@ -1628,6 +1688,7 @@
           audio.onplaying = () => {
             if (myToken !== state.speakingToken) return;
             state.isSpeaking = true;
+            state.activeSpokenText = res.text || item.text || "";
             setHudState("speaking", `Speaking (${res.actualBackend})… (Esc or tap to interrupt)`);
             // Prefetch next chunk only after this chunk succeeded and started playing
             const next = state.cloudAudioQueue[0];
@@ -1640,6 +1701,7 @@
             if (myToken !== state.speakingToken) return;
             state.currentAudio = null;
             state.cloudAudioPlaying = false;
+            state.activeSpokenText = "";
             pumpCloudSpeechQueue(myToken);
           };
           audio.onerror = () => {
@@ -1647,6 +1709,7 @@
             if (myToken !== state.speakingToken) return;
             state.currentAudio = null;
             state.cloudAudioPlaying = false;
+            state.activeSpokenText = "";
             state.replyForcedBrowserTts = myToken;
             enqueueBrowserSpeech(res.text);
             if (state.cloudAudioQueue.length) pumpCloudSpeechQueue(myToken);
@@ -1921,6 +1984,7 @@
       addActivity("WebSocket link established", "evt-ok");
       syncCloudMemoriesToServer();
       flushPendingShortcut();
+      flushOfflineQueue();
     };
 
     ws.onmessage = (e) => {
@@ -2038,12 +2102,14 @@
             state.ttsQuotaCooldownUntil = {};
             state.failedSilentSyncLlm = "";
             state.failedSilentSyncEleven = "";
+            state.failedSilentSyncTavily = "";
             addActivity("Restored saved API key on server.", "evt-ok");
             applyConfigUI(msg.config);
           } else {
             state.lastKeySyncAt = Date.now();
             if (meta?.syncLlmSig) state.failedSilentSyncLlm = meta.syncLlmSig;
             if (meta?.syncElevenSig) state.failedSilentSyncEleven = meta.syncElevenSig;
+            if (meta?.syncTavilySig) state.failedSilentSyncTavily = meta.syncTavilySig;
             addActivity(`Saved API key restore skipped: ${msg.error || "invalid config"}`, "evt-warn");
             updateKeyStatusHints(state.config);
           }
@@ -2066,10 +2132,14 @@
               state.ttsQuotaCooldownUntil = {};
               state.failedSilentSyncEleven = "";
             }
+            if (pendingKeys.tavily_api_key) {
+              state.failedSilentSyncTavily = "";
+            }
           }
           applyConfigUI(msg.config);
           $("cfg-api-key").value = "";
           if ($("cfg-elevenlabs-key")) $("cfg-elevenlabs-key").value = "";
+          if ($("cfg-tavily-key")) $("cfg-tavily-key").value = "";
           elCfgFeedback.className = "cfg-feedback";
           elCfgFeedback.textContent = `Applied (${msg.config.mode === "llm" ? `${msg.config.active_provider} · ${msg.config.active_model}` : "Local Command Mode"} · TTS: ${msg.config.active_tts_backend}).`;
         } else {
@@ -2425,6 +2495,10 @@
             } catch {
               // ignore non-JSON tool output
             }
+          } else if (ok && tc.name === "calendar_check" && state.turnInitiatedHere) {
+            handleCalendarCheck();
+          } else if (ok && tc.name === "email_check" && state.turnInitiatedHere) {
+            handleEmailCheck();
           } else if (
             ok &&
             (tc.name === "add_note" || tc.name === "add_reminder" || tc.name === "remember_fact") &&
@@ -2469,6 +2543,7 @@
 
       case "REPLY_END": {
         const finalSpeech = state.activeTextBuffer.trim();
+        if (finalSpeech) saveChatTurn("assistant", finalSpeech);
         const finalImgs = extractMarkdownImages(finalSpeech);
         if (finalImgs.length) showReplyMedia(finalImgs);
         const isBrowserTts = effectiveTtsBackend(state.config) === "browser";
@@ -2574,7 +2649,7 @@
     if (hint) hint.remove();
   }
 
-  function appendUserMessage(text, source = "text") {
+  function appendUserMessage(text, source = "text", { persist = true } = {}) {
     removeWelcome();
     const wrap = document.createElement("div");
     wrap.className = "msg-entry";
@@ -2583,6 +2658,7 @@
     wrap.querySelector(".msg-text").textContent = text;
     elTranscript.appendChild(wrap);
     scrollTranscript();
+    if (persist) saveChatTurn("user", text, source);
   }
 
   function createAssistantNode() {
@@ -2613,6 +2689,7 @@
     if (text === "/clear") {
       wsSend({ type: "new_session" });
       elTranscript.innerHTML = "";
+      clearChatHistory();
       clearLiveMedia();
       if (elWelcome) elWelcome.hidden = false;
       appendSystemNote("Started a fresh session.", { preserveWelcome: true });
@@ -2631,6 +2708,13 @@
 
     stopSpeaking();
     unlockSpeechSynthesis();
+    if (!state.wsConnected || !state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      enqueueOfflinePrompt(text, source);
+      appendSystemNote(`Queued while offline: ${text}`);
+      toast("Offline — message queued and will send when reconnected.", "warn");
+      addActivity("Queued message while offline", "evt-warn");
+      return;
+    }
     state.turnInitiatedHere = Boolean(wsSend({ type: "message", text, source }));
   }
 
@@ -2947,6 +3031,7 @@
     loadVoices();
     $("cfg-wake-word").value = cfg.wake_word || "jarvis";
     $("cfg-user-name").value = cfg.user_name || "Sir";
+    if ($("cfg-user-city")) $("cfg-user-city").value = cfg.user_city || "Bengaluru";
     updateKeyStatusHints(cfg);
     syncModelPlaceholder();
   }
@@ -3041,6 +3126,7 @@
     stopSpeaking();
     wsSend({ type: "new_session" });
     elTranscript.innerHTML = "";
+    clearChatHistory();
     clearLiveMedia();
     if (elWelcome) elWelcome.hidden = false;
     appendSystemNote("New session initialized.", { preserveWelcome: true });
@@ -3217,13 +3303,28 @@
     state.selectedVoiceName = e.target.value;
     localStorage.setItem("jarvis_voice_name", state.selectedVoiceName);
   });
+  function syncVoicePrefToServer(updates) {
+    if (!sendConfigUpdate(updates, { kind: "prefs" })) {
+      fetch("/api/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(updates),
+      }).catch(() => {});
+    }
+  }
   $("cfg-voice-language")?.addEventListener("change", (e) => {
     state.voiceLanguage = e.target.value || "auto";
     state.selectedVoiceName = "";
     localStorage.setItem("jarvis_voice_language", state.voiceLanguage);
     localStorage.setItem("jarvis_voice_name", "");
+    localStorage.setItem(state.uiMode === "anime" ? "jarvis_anime_lang" : "jarvis_jarvis_lang", state.voiceLanguage);
     if (state.recognition) state.recognition.lang = preferredRecLang();
+    if (state.hudState === "idle" && state.wakeWordEnabled) {
+      setHudState("idle", idleWakeHint());
+    }
+    populateCloudVoices();
     loadVoices();
+    syncVoicePrefToServer({ voice_language: state.voiceLanguage });
   });
   $("cfg-voice-preset")?.addEventListener("change", (e) => {
     state.voicePreset = e.target.value || "jarvis";
@@ -3253,6 +3354,7 @@
     }
     populateCloudVoices();
     loadVoices();
+    syncVoicePrefToServer({ voice_preset: state.voicePreset, cloud_tts_voice: "" });
   });
   $("cfg-tts")?.addEventListener("change", (e) => {
     state.ttsBackendOverride = e.target.value || "auto";
@@ -3261,6 +3363,7 @@
     localStorage.setItem("jarvis_cloud_tts_voice", "");
     populateCloudVoices();
     loadVoices();
+    syncVoicePrefToServer({ tts_provider: state.ttsBackendOverride, cloud_tts_voice: "" });
   });
   $("cfg-elevenlabs-model")?.addEventListener("change", (e) => {
     state.elevenLabsModel = e.target.value || "eleven_flash_v2_5";
@@ -3356,6 +3459,35 @@
     });
   }
 
+  const elBtnWorkspaceLink = $("btn-workspace-link");
+  const elWorkspaceStatus = $("cfg-workspace-status");
+  if (elBtnWorkspaceLink) {
+    elBtnWorkspaceLink.addEventListener("click", async () => {
+      if (!window.JarvisCloud?.linkCalendarGmail) {
+        if (elWorkspaceStatus) elWorkspaceStatus.textContent = "Google auth client is still loading — try again in a moment.";
+        return;
+      }
+      elBtnWorkspaceLink.disabled = true;
+      try {
+        const res = await window.JarvisCloud.linkCalendarGmail();
+        if (res?.ok) {
+          if (elWorkspaceStatus) {
+            elWorkspaceStatus.textContent = res.hasToken
+              ? `Workspace linked: ${res.user} (Calendar & Gmail read-only active for this session).`
+              : `Linked Google account: ${res.user}. Re-link if Calendar/Gmail token was not granted.`;
+          }
+          elBtnWorkspaceLink.textContent = "LINKED";
+          toast("Google Calendar & Gmail linked.");
+        } else {
+          if (elWorkspaceStatus) elWorkspaceStatus.textContent = res?.error || "Could not link Calendar & Gmail.";
+          toast(res?.error || "Could not link Calendar & Gmail.", "warn");
+        }
+      } finally {
+        elBtnWorkspaceLink.disabled = false;
+      }
+    });
+  }
+
   $("form-settings").addEventListener("submit", async (e) => {
     e.preventDefault();
     elCfgFeedback.textContent = "Applying…";
@@ -3367,6 +3499,7 @@
       model: $("cfg-model").value.trim(),
       api_key: $("cfg-api-key").value.trim(),
       api_key_provider: $("cfg-provider").value,
+      tavily_api_key: $("cfg-tavily-key")?.value.trim() || "",
       openai_base_url: $("cfg-openai-base").value.trim(),
       ollama_host: $("cfg-ollama-host").value.trim(),
       ui_mode: $("cfg-ui-mode")?.value || state.uiMode || "jarvis",
@@ -3378,11 +3511,13 @@
       voice_preset: $("cfg-voice-preset")?.value || "jarvis",
       wake_word: $("cfg-wake-word").value.trim() || "jarvis",
       user_name: $("cfg-user-name").value.trim() || "Sir",
+      user_city: $("cfg-user-city")?.value.trim() || "Bengaluru",
       persist: $("cfg-persist-env").checked,
     };
     const pendingKeys = {
       api_key: payload.api_key,
       api_key_provider: payload.api_key_provider,
+      tavily_api_key: payload.tavily_api_key,
       provider: payload.provider,
       model: payload.model,
       openai_base_url: payload.openai_base_url,
@@ -3391,6 +3526,7 @@
       elevenlabs_tts_model: payload.elevenlabs_tts_model,
       tts_provider: payload.tts_provider,
       cloud_tts_voice: payload.cloud_tts_voice,
+      user_city: payload.user_city,
     };
 
     if (sendConfigUpdate(payload, { kind: "manual", pendingKeys })) {
@@ -3418,9 +3554,13 @@
         state.ttsQuotaCooldownUntil = {};
         state.failedSilentSyncEleven = "";
       }
+      if (pendingKeys.tavily_api_key) {
+        state.failedSilentSyncTavily = "";
+      }
       applyConfigUI(data);
       $("cfg-api-key").value = "";
       if ($("cfg-elevenlabs-key")) $("cfg-elevenlabs-key").value = "";
+      if ($("cfg-tavily-key")) $("cfg-tavily-key").value = "";
       elCfgFeedback.textContent = `Applied (${data.mode === "llm" ? `${data.active_provider} · ${data.active_model}` : "Local Command Mode"} · TTS: ${data.active_tts_backend}).`;
     } catch (err) {
       elCfgFeedback.textContent = `Request failed: ${err.message}`;
@@ -3719,6 +3859,9 @@
       } else if (prevMode === "jarvis" && !state.voicePreset.startsWith("anime_")) {
         localStorage.setItem("jarvis_jarvis_preset", state.voicePreset);
       }
+      if (state.voiceLanguage) {
+        localStorage.setItem(prevMode === "anime" ? "jarvis_anime_lang" : "jarvis_jarvis_lang", state.voiceLanguage);
+      }
     }
     state.uiMode = nextMode;
     localStorage.setItem("jarvis_ui_mode", nextMode);
@@ -3743,9 +3886,11 @@
       localStorage.setItem("jarvis_jarvis_preset", nextPreset);
     }
 
-    const nextLanguage = (languageOverride || "").trim() || (nextMode === "anime" ? "ja-JP" : "en-GB");
+    const savedModeLang = localStorage.getItem(nextMode === "anime" ? "jarvis_anime_lang" : "jarvis_jarvis_lang") || "";
+    const nextLanguage = (languageOverride || "").trim() || savedModeLang || (nextMode === "anime" ? "ja-JP" : "en-GB");
     state.voiceLanguage = nextLanguage;
     localStorage.setItem("jarvis_voice_language", nextLanguage);
+    localStorage.setItem(nextMode === "anime" ? "jarvis_anime_lang" : "jarvis_jarvis_lang", nextLanguage);
     if ($("cfg-voice-language")) $("cfg-voice-language").value = nextLanguage;
     if (state.recognition) state.recognition.lang = preferredRecLang();
 
@@ -3829,6 +3974,10 @@
     return key ? `eleven:${key.slice(-6)}` : "";
   }
 
+  function tavilyKeySig(key) {
+    return key ? `tavily:${key.slice(-6)}` : "";
+  }
+
   function loadSavedDeviceKeys() {
     try {
       const raw = localStorage.getItem(DEVICE_KEYS_STORAGE_KEY);
@@ -3862,6 +4011,9 @@
     if (submitted.elevenlabs_api_key) {
       saved.elevenlabs_api_key = submitted.elevenlabs_api_key;
     }
+    if (submitted.tavily_api_key) {
+      saved.tavily_api_key = submitted.tavily_api_key;
+    }
 
     saved.provider_keys = providerKeys;
     const requestedProv = String(submitted.provider || "").toLowerCase();
@@ -3877,8 +4029,9 @@
     saved.tts_provider = submitted.tts_provider || saved.tts_provider || "auto";
     saved.elevenlabs_tts_model = submitted.elevenlabs_tts_model || saved.elevenlabs_tts_model || "eleven_flash_v2_5";
     saved.cloud_tts_voice = submitted.cloud_tts_voice ?? saved.cloud_tts_voice ?? "";
+    if (submitted.user_city) saved.user_city = submitted.user_city;
 
-    const hasAnyKey = Object.values(providerKeys).some(Boolean) || Boolean(saved.elevenlabs_api_key);
+    const hasAnyKey = Object.values(providerKeys).some(Boolean) || Boolean(saved.elevenlabs_api_key) || Boolean(saved.tavily_api_key);
     if (!hasAnyKey) return;
     try {
       localStorage.setItem(DEVICE_KEYS_STORAGE_KEY, JSON.stringify(saved));
@@ -3890,6 +4043,7 @@
   function clearSavedDeviceKeys() {
     state.failedSilentSyncLlm = "";
     state.failedSilentSyncEleven = "";
+    state.failedSilentSyncTavily = "";
     try {
       localStorage.removeItem(DEVICE_KEYS_STORAGE_KEY);
     } catch {
@@ -3950,6 +4104,26 @@
         elElevenStatus.textContent = "Optional: add your ElevenLabs key for ultra-expressive anime voices.";
       }
     }
+    const tavilyReady = Boolean(cfg?.configured_search_providers?.tavily);
+    const tavilyFailed = Boolean(
+      saved.tavily_api_key &&
+      state.failedSilentSyncTavily &&
+      state.failedSilentSyncTavily === tavilyKeySig(saved.tavily_api_key)
+    );
+    const elTavilyStatus = $("cfg-tavily-status");
+    if (elTavilyStatus) {
+      if (tavilyReady) {
+        elTavilyStatus.textContent = state.rememberKeys && saved.tavily_api_key
+          ? "Tavily search key configured (remembered on this device)."
+          : "Tavily search key active on server.";
+      } else if (state.rememberKeys && saved.tavily_api_key) {
+        elTavilyStatus.textContent = tavilyFailed
+          ? "Saved Tavily key could not be restored — re-enter it in Settings."
+          : "Saved Tavily key on this device — restoring…";
+      } else {
+        elTavilyStatus.textContent = "Optional: uses DuckDuckGo & Wikipedia automatically when blank.";
+      }
+    }
   }
 
   function pushLocalPrefsIfFreshServer(cfg) {
@@ -3982,6 +4156,7 @@
     let syncingKeys = false;
     let syncLlmSig = "";
     let syncElevenSig = "";
+    let syncTavilySig = "";
 
     if (state.rememberKeys && !state.silentKeySyncInFlight && (Date.now() - state.lastKeySyncAt) > 15000) {
       const saved = loadSavedDeviceKeys();
@@ -3991,6 +4166,7 @@
         : Object.keys(providerKeys).find((p) => Boolean(providerKeys[p]));
       const rawLlmSig = preferredProv ? llmKeySig(preferredProv, providerKeys[preferredProv]) : "";
       const rawElevenSig = elevenKeySig(saved.elevenlabs_api_key);
+      const rawTavilySig = tavilyKeySig(saved.tavily_api_key);
 
       const needLlmKey = Boolean(
         preferredProv &&
@@ -4003,6 +4179,12 @@
         !cfg?.configured_tts_providers?.elevenlabs &&
         rawElevenSig &&
         state.failedSilentSyncEleven !== rawElevenSig
+      );
+      const needTavilyKey = Boolean(
+        saved.tavily_api_key &&
+        !cfg?.configured_search_providers?.tavily &&
+        rawTavilySig &&
+        state.failedSilentSyncTavily !== rawTavilySig
       );
 
       if (needLlmKey) {
@@ -4030,6 +4212,14 @@
       } else if (needLlmKey && cfg?.tts_provider === "auto" && saved.tts_provider && saved.tts_provider !== "auto") {
         updates.tts_provider = saved.tts_provider;
       }
+      if (needTavilyKey) {
+        updates.tavily_api_key = saved.tavily_api_key;
+        syncTavilySig = rawTavilySig;
+        syncingKeys = true;
+      }
+      if (saved.user_city && cfg?.user_city === "Bengaluru" && saved.user_city !== "Bengaluru") {
+        updates.user_city = saved.user_city;
+      }
     }
 
     if (!Object.keys(updates).length) return;
@@ -4040,7 +4230,7 @@
     const ok = sendConfigUpdate(
       updates,
       syncingKeys
-        ? { kind: "silent_sync", syncLlmSig, syncElevenSig }
+        ? { kind: "silent_sync", syncLlmSig, syncElevenSig, syncTavilySig }
         : { kind: "prefs" }
     );
     if (!ok && syncingKeys) {
@@ -4224,6 +4414,384 @@
     }
   }
 
+  // ------------------------------------------------------------------
+  // Persistent Chat History (device-local, last 30 turns)
+  // ------------------------------------------------------------------
+  const CHAT_HISTORY_KEY = "jarvis_chat_history";
+  const OFFLINE_QUEUE_KEY = "jarvis_offline_queue";
+
+  function loadChatHistory() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(CHAT_HISTORY_KEY) || "[]");
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveChatTurn(role, text, source = "text") {
+    const clean = String(text || "").trim();
+    if (!clean) return;
+    const hist = loadChatHistory();
+    hist.push({
+      role: role === "assistant" ? "assistant" : "user",
+      text: clean.slice(0, 4000),
+      source: String(source || "text"),
+      ts: timeLabel(),
+    });
+    try {
+      localStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify(hist.slice(-30)));
+    } catch {
+      // ignore storage quota
+    }
+  }
+
+  function clearChatHistory() {
+    try {
+      localStorage.removeItem(CHAT_HISTORY_KEY);
+    } catch {
+      // ignore
+    }
+  }
+
+  function restoreChatHistory() {
+    const hist = loadChatHistory();
+    if (!hist.length || !elTranscript) return;
+    removeWelcome();
+    for (const item of hist) {
+      if (!item || !item.text) continue;
+      if (item.role === "user") {
+        appendUserMessage(item.text, item.source || "text", { persist: false });
+      } else {
+        const node = createAssistantNode();
+        const textEl = node.querySelector(".msg-text");
+        if (textEl) textEl.textContent = item.text;
+        const timeEl = node.querySelector(".msg-time");
+        if (timeEl && item.ts) timeEl.textContent = item.ts;
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Offline Prompt Queue (auto-flushes sequentially on WS reconnect)
+  // ------------------------------------------------------------------
+  function loadOfflineQueue() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || "[]");
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveOfflineQueue(items) {
+    try {
+      localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(items.slice(-20)));
+    } catch {
+      // ignore
+    }
+  }
+
+  function enqueueOfflinePrompt(text, source = "text") {
+    const q = loadOfflineQueue();
+    q.push({ text: String(text || "").trim(), source: String(source || "text"), at: Date.now() });
+    saveOfflineQueue(q);
+  }
+
+  function flushOfflineQueue() {
+    const q = loadOfflineQueue();
+    if (!q.length || !state.wsConnected || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+    saveOfflineQueue([]);
+    toast(`Reconnected — sending ${q.length} queued message(s).`);
+    q.forEach((item, idx) => {
+      setTimeout(() => {
+        if (!item?.text) return;
+        if (!wsSend({ type: "message", text: item.text, source: item.source || "text" })) {
+          enqueueOfflinePrompt(item.text, item.source || "text");
+        }
+      }, idx * 650);
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Read-only Google Calendar & Gmail Helpers (via Workspace OAuth token)
+  // ------------------------------------------------------------------
+  async function handleCalendarCheck() {
+    const token = window.JarvisCloud?.getGoogleWorkspaceToken?.() || "";
+    if (!token) {
+      const msg = "Link Google Calendar & Gmail in Settings (LINK WORKSPACE) to read your upcoming events.";
+      appendSystemNote(msg);
+      toast(msg, "warn");
+      return;
+    }
+    try {
+      const nowIso = new Date().toISOString();
+      const res = await fetch(
+        `https://www.googleapis.com/calendar/v3/calendars/primary/events?maxResults=5&singleEvents=true&orderBy=startTime&timeMin=${encodeURIComponent(nowIso)}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          throw new Error("Calendar token expired or lacks permission — click LINK WORKSPACE in Settings again.");
+        }
+        throw new Error(`Calendar API returned HTTP ${res.status}.`);
+      }
+      const data = await res.json();
+      const events = data.items || [];
+      if (!events.length) {
+        const msg = "No upcoming events found on your primary Google Calendar.";
+        appendSystemNote(msg);
+        speakText(msg);
+        return;
+      }
+      const lines = events.map((ev) => {
+        const whenRaw = ev.start?.dateTime || ev.start?.date || "";
+        const whenLabel = whenRaw ? new Date(whenRaw).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+        return `• ${ev.summary || "Untitled event"}${whenLabel ? ` (${whenLabel})` : ""}`;
+      });
+      const summary = `Upcoming Calendar events:\n${lines.join("\n")}`;
+      appendSystemNote(summary);
+      speakText(`Your next event is ${events[0].summary || "untitled"}. You have ${events.length} upcoming events.`);
+    } catch (err) {
+      const msg = err?.message || "Could not fetch Calendar events.";
+      appendSystemNote(msg);
+      toast(msg, "warn");
+    }
+  }
+
+  async function handleEmailCheck() {
+    const token = window.JarvisCloud?.getGoogleWorkspaceToken?.() || "";
+    if (!token) {
+      const msg = "Link Google Calendar & Gmail in Settings (LINK WORKSPACE) to check your latest emails.";
+      appendSystemNote(msg);
+      toast(msg, "warn");
+      return;
+    }
+    try {
+      const listRes = await fetch(
+        "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=5&q=in:inbox",
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (!listRes.ok) {
+        if (listRes.status === 401 || listRes.status === 403) {
+          throw new Error("Gmail token expired or lacks permission — click LINK WORKSPACE in Settings again.");
+        }
+        throw new Error(`Gmail API returned HTTP ${listRes.status}.`);
+      }
+      const listData = await listRes.json();
+      const refs = listData.messages || [];
+      if (!refs.length) {
+        const msg = "Your inbox appears empty.";
+        appendSystemNote(msg);
+        speakText(msg);
+        return;
+      }
+      const details = await Promise.all(
+        refs.slice(0, 5).map(async (m) => {
+          const r = await fetch(
+            `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(m.id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From`,
+            { headers: { Authorization: `Bearer ${token}` } }
+          );
+          if (!r.ok) return null;
+          const d = await r.json();
+          const hdrs = d.payload?.headers || [];
+          const subj = hdrs.find((h) => h.name === "Subject")?.value || "(No subject)";
+          const from = (hdrs.find((h) => h.name === "From")?.value || "").replace(/<[^>]+>/g, "").trim();
+          return `• ${subj}${from ? ` — ${from}` : ""}`;
+        })
+      );
+      const lines = details.filter(Boolean);
+      const summary = lines.length ? `Latest inbox messages:\n${lines.join("\n")}` : "Could not load email details.";
+      appendSystemNote(summary);
+      if (lines.length) speakText(`You have ${lines.length} recent emails in your inbox.`);
+    } catch (err) {
+      const msg = err?.message || "Could not fetch Gmail inbox.";
+      appendSystemNote(msg);
+      toast(msg, "warn");
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Live Acoustic Waveform Meter (FFT on desktop mic, smooth cadence on mobile/TTS)
+  // ------------------------------------------------------------------
+  function startVoiceWaveLoop() {
+    if (!elVoiceWave) return;
+    const bars = [...elVoiceWave.querySelectorAll("span")];
+    if (!bars.length) return;
+    let phase = 0;
+    const tick = () => {
+      const activeMode = state.isSpeaking
+        ? "speaking"
+        : (state.hudState === "listening" || state.micActive ? "listening" : "");
+      if (!activeMode) {
+        if (!elVoiceWave.hidden) elVoiceWave.hidden = true;
+      } else {
+        if (elVoiceWave.hidden) elVoiceWave.hidden = false;
+        if (elVoiceWave.dataset.mode !== activeMode) elVoiceWave.dataset.mode = activeMode;
+        phase += activeMode === "speaking" ? 0.22 : 0.14;
+        const hasFft = activeMode === "listening" && state.analyser && state.fftData && !isMobile;
+        if (hasFft) {
+          state.analyser.getByteFrequencyData(state.fftData);
+          const step = Math.max(1, Math.floor(state.fftData.length / bars.length));
+          bars.forEach((bar, i) => {
+            const raw = state.fftData[Math.min(state.fftData.length - 1, i * step)] || 0;
+            const h = Math.max(4, Math.min(18, Math.round(4 + (raw / 255) * 14)));
+            bar.style.height = `${h}px`;
+          });
+        } else {
+          bars.forEach((bar, i) => {
+            const center = (bars.length - 1) / 2;
+            const env = 1 - Math.abs(i - center) / (center + 1.5);
+            const osc = 0.5 + 0.5 * Math.sin(phase + i * 0.75) * Math.cos(phase * 0.45 - i * 0.35);
+            const amp = activeMode === "speaking" ? 13 : 9;
+            const h = Math.max(4, Math.min(18, Math.round(4 + env * osc * amp)));
+            bar.style.height = `${h}px`;
+          });
+        }
+      }
+      state.waveRaf = requestAnimationFrame(tick);
+    };
+    state.waveRaf = requestAnimationFrame(tick);
+  }
+
+  // ------------------------------------------------------------------
+  // PWA Install Prompt
+  // ------------------------------------------------------------------
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    state.deferredInstallPrompt = e;
+    if (elBtnPwaInstall) elBtnPwaInstall.hidden = false;
+  });
+  window.addEventListener("appinstalled", () => {
+    state.deferredInstallPrompt = null;
+    if (elBtnPwaInstall) elBtnPwaInstall.hidden = true;
+    toast("J.A.R.V.I.S. installed on this device.");
+  });
+  elBtnPwaInstall?.addEventListener("click", async () => {
+    const promptEvt = state.deferredInstallPrompt;
+    if (!promptEvt) return;
+    promptEvt.prompt();
+    try {
+      await promptEvt.userChoice;
+    } catch {
+      // ignore
+    }
+    state.deferredInstallPrompt = null;
+    elBtnPwaInstall.hidden = true;
+  });
+
+  // ------------------------------------------------------------------
+  // Passphrase-Encrypted Device Key Backup / Restore (Web Crypto PBKDF2 + AES-GCM)
+  // ------------------------------------------------------------------
+  function bytesToBase64(bytes) {
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+  function base64ToBytes(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  async function deriveAesKey(passphrase, saltBytes) {
+    const enc = new TextEncoder();
+    const baseKey = await crypto.subtle.importKey(
+      "raw",
+      enc.encode(passphrase),
+      "PBKDF2",
+      false,
+      ["deriveKey"]
+    );
+    return crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt: saltBytes, iterations: 100000, hash: "SHA-256" },
+      baseKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  }
+
+  $("btn-export-enc-keys")?.addEventListener("click", async () => {
+    const saved = loadSavedDeviceKeys();
+    const hasAny = Object.values(saved.provider_keys || {}).some(Boolean) || Boolean(saved.elevenlabs_api_key) || Boolean(saved.tavily_api_key);
+    if (!hasAny) {
+      toast("No saved device API keys to back up yet.", "warn");
+      return;
+    }
+    const passphrase = window.prompt("Enter a passphrase (at least 6 characters) to encrypt your API key backup:");
+    if (!passphrase || passphrase.length < 6) {
+      if (passphrase !== null) toast("Backup cancelled — passphrase must be at least 6 characters.", "warn");
+      return;
+    }
+    try {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const key = await deriveAesKey(passphrase, salt);
+      const plaintext = new TextEncoder().encode(JSON.stringify(saved));
+      const cipherBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plaintext);
+      const bundle = {
+        format: "jarvis-encrypted-keys-v1",
+        kdf: "PBKDF2-SHA256-100000",
+        cipher: "AES-GCM-256",
+        salt: bytesToBase64(salt),
+        iv: bytesToBase64(iv),
+        ciphertext: bytesToBase64(new Uint8Array(cipherBuf)),
+      };
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "jarvis-keys-backup.enc.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast("Exported encrypted backup to jarvis-keys-backup.enc.json.");
+    } catch (err) {
+      toast(`Could not encrypt key backup: ${err?.message || err}`, "warn");
+    }
+  });
+
+  $("btn-import-enc-keys")?.addEventListener("click", () => {
+    $("input-import-enc-keys")?.click();
+  });
+
+  $("input-import-enc-keys")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const passphrase = window.prompt("Enter the passphrase used to encrypt this key backup:");
+    if (!passphrase) return;
+    try {
+      const bundle = JSON.parse(await file.text());
+      if (bundle?.format !== "jarvis-encrypted-keys-v1" || !bundle.salt || !bundle.iv || !bundle.ciphertext) {
+        throw new Error("Unsupported encrypted backup format.");
+      }
+      const key = await deriveAesKey(passphrase, base64ToBytes(bundle.salt));
+      const plainBuf = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: base64ToBytes(bundle.iv) },
+        key,
+        base64ToBytes(bundle.ciphertext)
+      );
+      const restored = JSON.parse(new TextDecoder().decode(plainBuf));
+      if (!restored || typeof restored !== "object") throw new Error("Decrypted payload is invalid.");
+      state.rememberKeys = true;
+      localStorage.setItem("jarvis_remember_keys", "true");
+      if ($("cfg-remember-keys")) $("cfg-remember-keys").checked = true;
+      localStorage.setItem(DEVICE_KEYS_STORAGE_KEY, JSON.stringify(restored));
+      state.failedSilentSyncLlm = "";
+      state.failedSilentSyncEleven = "";
+      state.failedSilentSyncTavily = "";
+      state.lastKeySyncAt = 0;
+      syncSavedDeviceKeysIfMissing(state.config);
+      updateKeyStatusHints(state.config);
+      toast("Encrypted API keys restored on this device.");
+    } catch {
+      toast("Could not decrypt backup — check your passphrase and file.", "warn");
+    }
+  });
+
   $("btn-export-settings")?.addEventListener("click", () => {
     const data = {
       version: 1,
@@ -4238,6 +4806,7 @@
       model: $("cfg-model")?.value.trim() || "",
       wake_word: $("cfg-wake-word")?.value.trim() || "jarvis",
       user_name: $("cfg-user-name")?.value.trim() || "Sir",
+      user_city: $("cfg-user-city")?.value.trim() || "Bengaluru",
       auto_listen: Boolean(state.autoListenAfterSpeak),
       remember_keys: Boolean(state.rememberKeys),
     };
@@ -4273,11 +4842,13 @@
         updates.voice_language = parsed.voice_language;
         state.voiceLanguage = parsed.voice_language;
         localStorage.setItem("jarvis_voice_language", parsed.voice_language);
+        if ($("cfg-voice-language")) $("cfg-voice-language").value = parsed.voice_language;
       }
       if (typeof parsed.voice_preset === "string") {
         updates.voice_preset = parsed.voice_preset;
         state.voicePreset = parsed.voice_preset;
         localStorage.setItem("jarvis_voice_preset", parsed.voice_preset);
+        if ($("cfg-voice-preset")) $("cfg-voice-preset").value = parsed.voice_preset;
       }
       if (typeof parsed.tts_provider === "string") updates.tts_provider = parsed.tts_provider;
       if (typeof parsed.elevenlabs_tts_model === "string") updates.elevenlabs_tts_model = parsed.elevenlabs_tts_model;
@@ -4285,6 +4856,10 @@
       if (typeof parsed.model === "string") updates.model = parsed.model;
       if (typeof parsed.wake_word === "string" && parsed.wake_word.trim()) updates.wake_word = parsed.wake_word.trim();
       if (typeof parsed.user_name === "string" && parsed.user_name.trim()) updates.user_name = parsed.user_name.trim();
+      if (typeof parsed.user_city === "string" && parsed.user_city.trim()) {
+        updates.user_city = parsed.user_city.trim();
+        if ($("cfg-user-city")) $("cfg-user-city").value = updates.user_city;
+      }
       if (typeof parsed.speech_rate === "number") {
         state.speechRate = parsed.speech_rate;
         localStorage.setItem("jarvis_speech_rate", String(parsed.speech_rate));
@@ -4319,6 +4894,8 @@
           });
         }
       }
+      populateCloudVoices();
+      loadVoices();
       toast("Imported settings (API keys are never exported/overwritten).");
     } catch (err) {
       toast(`Could not import settings: ${err?.message || err}`, "warn");
@@ -4328,5 +4905,7 @@
   // Boot
   updateThemeToggleButton();
   syncVoiceButtons();
+  restoreChatHistory();
+  startVoiceWaveLoop();
   connectWS();
 })();

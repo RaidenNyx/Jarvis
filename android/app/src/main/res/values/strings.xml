@@ -12,4 +12,8 @@
             }
         }]
     </string>
+    <string name="shortcut_talk_short">Talk</string>
+    <string name="shortcut_talk_long">Talk to Jarvis</string>
+    <string name="shortcut_briefing_short">Briefing</string>
+    <string name="shortcut_briefing_long">Daily Briefing</string>
 </resources>

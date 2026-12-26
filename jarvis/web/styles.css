@@ -736,6 +736,55 @@ html, body {
   min-height: 18px;
 }
 
+.voice-wave {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: rgba(56, 218, 248, 0.08);
+  border: 1px solid rgba(56, 218, 248, 0.18);
+  transition: opacity 0.2s var(--ease);
+}
+.voice-wave[hidden] { display: none; }
+.voice-wave span {
+  display: block;
+  width: 2.5px;
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, var(--cyan-ice), var(--cyan));
+  transition: height 65ms linear, opacity 120ms ease;
+  opacity: 0.78;
+}
+.voice-wave[data-mode="speaking"] span {
+  background: linear-gradient(180deg, var(--mint), var(--cyan));
+}
+.voice-wave[data-mode="listening"] span {
+  background: linear-gradient(180deg, var(--cyan-ice), var(--mint));
+}
+html[data-theme="anime"] .voice-wave {
+  background: rgba(230, 72, 122, 0.10);
+  border-color: rgba(230, 72, 122, 0.26);
+}
+html[data-theme="anime"] .voice-wave span {
+  background: linear-gradient(180deg, #ff7eb3, #e6487a);
+}
+html[data-theme="anime"] .voice-wave[data-mode="speaking"] span {
+  background: linear-gradient(180deg, #ff99c2, #6f7bf7);
+}
+
+.pwa-install-btn {
+  border-color: rgba(45, 225, 166, 0.34);
+  color: var(--mint);
+}
+.pwa-install-btn[hidden] { display: none; }
+html[data-theme="anime"] .pwa-install-btn {
+  border-color: rgba(230, 72, 122, 0.36);
+  color: #b81d52;
+}
+
 .mobile-player-slot {
   width: min(440px, 100%);
   max-width: 100%;
@@ -1888,7 +1937,7 @@ input[type="range"]::-moz-range-thumb {
   /* Collapse empty dictation area on mobile so vertical space stays tight */
   .subtitle-zone { min-height: 0; margin-bottom: 0; gap: 4px; flex-shrink: 0; }
   .interim-line:empty { display: none; }
-  .subtitle-zone:not(:has(#live-media:not([hidden]))):has(#interim-transcript:empty) { display: none; }
+  .subtitle-zone:not(:has(#live-media:not([hidden]))):not(:has(#voice-wave:not([hidden]))):has(#interim-transcript:empty) { display: none; }
 
   .stage-bottom, .mobile-player-slot { width: 100%; max-width: 100%; min-width: 0; flex-shrink: 0; }
   .mobile-player-slot { margin-top: 8px; margin-bottom: 2px; }

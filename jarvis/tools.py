@@ -77,7 +77,28 @@ _SAFE_CONSTS: dict[str, float] = {
 
 def safe_calculate(expression: str) -> float | int:
     """Safely evaluate a mathematical expression via AST without using eval()."""
-    expr = expression.strip().replace("^", "**").replace("×", "*").replace("÷", "/")
+    expr = (
+        expression.strip()
+        .rstrip("=?.! ")
+        .replace("^", "**")
+        .replace("×", "*")
+        .replace("÷", "/")
+        .replace("−", "-")
+        .replace("·", "*")
+        .replace("√(", "sqrt(")
+    )
+    # Strip thousands-separator commas inside numbers (e.g., 1,200.5 -> 1200.5)
+    expr = re.sub(r"(?<=\d),(?=\d{3}\b)", "", expr)
+    # Support "15% of 200" and standalone "50%"
+    expr = re.sub(
+        r"(\d+(?:\.\d+)?)\s*%\s*(?:of\s+)?(\d+(?:\.\d+)?)",
+        r"((\1/100)*\2)",
+        expr,
+        flags=re.I,
+    )
+    expr = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"(\1/100)", expr)
+    # Support √144 without parentheses
+    expr = re.sub(r"√\s*(\d+(?:\.\d+)?)", r"sqrt(\1)", expr)
     if not expr or len(expr) > 200:
         raise ValueError("Expression must be between 1 and 200 characters.")
 
@@ -99,10 +120,13 @@ def safe_calculate(expression: str) -> float | int:
                 raise ValueError("Exponent is too large.")
             return _SAFE_BINOPS[type(node.op)](left, right)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            fn = _SAFE_FUNCS.get(node.func.id.lower())
+            fn_name = node.func.id.lower()
+            fn = _SAFE_FUNCS.get(fn_name)
             if fn is None or node.keywords:
                 raise ValueError(f"Unsupported function: {node.func.id}")
             args = [_eval(a) for a in node.args]
+            if fn_name == "factorial" and args and (not isinstance(args[0], int) or args[0] < 0 or args[0] > 170):
+                raise ValueError("Factorial input must be an integer between 0 and 170.")
             return fn(*args)
         raise ValueError("Unsupported syntax in mathematical expression.")
 
@@ -652,6 +676,8 @@ class AssistantServices:
         self.store = store
         self.timers = timers
         self.youtube_api_key: Any = None
+        self.tavily_api_key: Any = None
+        self.default_city: str = "Bengaluru"
         self._geo_cache: dict[str, tuple[float, float, str]] = {}
 
     def get_datetime(self) -> dict[str, Any]:
@@ -722,37 +748,72 @@ class AssistantServices:
             }
 
     async def web_search(self, query: str) -> dict[str, Any]:
-        """Search the web via DuckDuckGo Instant Answer API and return concise results."""
+        """Search the web via Tavily (when keyed), DuckDuckGo Instant Answer API, or Wikipedia fallback."""
         clean_q = (query or "").strip()
         if not clean_q:
             raise ValueError("Search query cannot be empty.")
+        tavily_raw = getattr(self, "tavily_api_key", None)
+        tavily_key = (
+            tavily_raw.get_secret_value()
+            if hasattr(tavily_raw, "get_secret_value")
+            else (str(tavily_raw) if tavily_raw else "")
+        ).strip()
         async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
-            res = await client.get(
-                "https://api.duckduckgo.com/",
-                params={"q": clean_q, "format": "json", "no_html": "1", "skip_disambig": "1"},
-                headers={"User-Agent": "Jarvis-Assistant/0.1"},
-            )
-            res.raise_for_status()
-            data = res.json()
             snippets: list[dict[str, str]] = []
-            if data.get("AbstractText"):
-                snippets.append(
-                    {
-                        "title": data.get("Heading") or clean_q,
-                        "snippet": data["AbstractText"],
-                        "url": data.get("AbstractURL") or "",
-                    },
-                )
-            for item in data.get("RelatedTopics", [])[:6]:
-                if isinstance(item, dict) and item.get("Text"):
-                    snippets.append(
-                        {
-                            "title": item["Text"].split(" - ")[0][:80],
-                            "snippet": item["Text"][:240],
-                            "url": item.get("FirstURL") or "",
+            provider = "duckduckgo"
+            if tavily_key:
+                try:
+                    tv_res = await client.post(
+                        "https://api.tavily.com/search",
+                        json={
+                            "api_key": tavily_key,
+                            "query": clean_q,
+                            "max_results": 5,
+                            "search_depth": "basic",
                         },
+                        headers={"User-Agent": "Jarvis-Assistant/1.0"},
                     )
+                    if tv_res.status_code == 200:
+                        for item in (tv_res.json().get("results") or [])[:6]:
+                            title = str(item.get("title") or "").strip()
+                            snip = str(item.get("content") or "").strip()[:280]
+                            url = str(item.get("url") or "").strip()
+                            if title or snip:
+                                snippets.append({"title": title or clean_q, "snippet": snip, "url": url})
+                        if snippets:
+                            provider = "tavily"
+                except Exception:
+                    pass
             if not snippets:
+                try:
+                    res = await client.get(
+                        "https://api.duckduckgo.com/",
+                        params={"q": clean_q, "format": "json", "no_html": "1", "skip_disambig": "1"},
+                        headers={"User-Agent": "Jarvis-Assistant/0.1"},
+                    )
+                    res.raise_for_status()
+                    data = res.json()
+                    if data.get("AbstractText"):
+                        snippets.append(
+                            {
+                                "title": data.get("Heading") or clean_q,
+                                "snippet": data["AbstractText"],
+                                "url": data.get("AbstractURL") or "",
+                            },
+                        )
+                    for item in data.get("RelatedTopics", [])[:6]:
+                        if isinstance(item, dict) and item.get("Text"):
+                            snippets.append(
+                                {
+                                    "title": item["Text"].split(" - ")[0][:80],
+                                    "snippet": item["Text"][:240],
+                                    "url": item.get("FirstURL") or "",
+                                },
+                            )
+                except Exception:
+                    pass
+            if not snippets:
+                provider = "wikipedia"
                 try:
                     wiki = await client.get(
                         "https://en.wikipedia.org/w/api.php",
@@ -781,7 +842,7 @@ class AssistantServices:
                                 )
                 except Exception:
                     pass
-            return {"query": clean_q, "results": snippets[:6]}
+            return {"query": clean_q, "provider": provider if snippets else "", "results": snippets[:6]}
 
     async def get_news(self, topic: str = "", limit: int = 5) -> dict[str, Any]:
         """Fetch live breaking news headlines via Google News RSS (no API key required)."""
@@ -1306,7 +1367,7 @@ class AssistantServices:
         dt = self.get_datetime()
         weather: dict[str, Any] | None = None
         headlines: list[dict[str, str]] = []
-        clean_city = (city or "").strip() or "Bengaluru"
+        clean_city = (city or "").strip() or getattr(self, "default_city", "") or "Bengaluru"
 
         async def _safe_weather() -> None:
             nonlocal weather

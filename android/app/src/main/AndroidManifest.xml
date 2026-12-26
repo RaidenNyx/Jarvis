@@ -76,6 +76,10 @@
                 android:name="android.support.customtabs.trusted.SCREEN_ORIENTATION"
                 android:value="default" />
 
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

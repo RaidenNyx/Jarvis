@@ -267,6 +267,7 @@ class JarvisConfig(BaseModel):
     dashscope_base_url: str | None = None
     deepseek_api_key: SecretStr | None = None
     youtube_api_key: SecretStr | None = None
+    tavily_api_key: SecretStr | None = None
     ollama_host: str | None = None
     ollama_model: str | None = None
 
@@ -287,6 +288,7 @@ class JarvisConfig(BaseModel):
 
     wake_word: str = "jarvis"
     user_name: str = "Sir"
+    user_city: str = "Bengaluru"
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1, le=65535)
     permission_mode: PermissionModeName = "default"
@@ -370,6 +372,7 @@ class JarvisConfig(BaseModel):
             dashscope_base_url=(os.getenv("DASHSCOPE_BASE_URL") or None),
             deepseek_api_key=_clean_secret(os.getenv("DEEPSEEK_API_KEY")),
             youtube_api_key=_clean_secret(os.getenv("YOUTUBE_API_KEY")),
+            tavily_api_key=_clean_secret(os.getenv("TAVILY_API_KEY")),
             ollama_host=(os.getenv("OLLAMA_HOST") or None),
             ollama_model=(os.getenv("OLLAMA_MODEL") or None),
             tts_provider=raw_tts,  # type: ignore[arg-type]
@@ -388,6 +391,7 @@ class JarvisConfig(BaseModel):
             dashscope_tts_voice=os.getenv("DASHSCOPE_TTS_VOICE") or "Cherry",
             wake_word=(os.getenv("JARVIS_WAKE_WORD") or "jarvis").strip().lower(),
             user_name=(os.getenv("JARVIS_USER_NAME") or "Sir").strip(),
+            user_city=(os.getenv("JARVIS_USER_CITY") or "Bengaluru").strip() or "Bengaluru",
             host=(host or os.getenv("JARVIS_HOST") or "127.0.0.1").strip(),
             port=resolved_port,
             permission_mode=raw_perm,  # type: ignore[arg-type]
@@ -412,6 +416,8 @@ class JarvisConfig(BaseModel):
             return bool(self.dashscope_api_key and self.dashscope_api_key.get_secret_value())
         if provider_name == "deepseek":
             return bool(self.deepseek_api_key and self.deepseek_api_key.get_secret_value())
+        if provider_name == "tavily":
+            return bool(self.tavily_api_key and self.tavily_api_key.get_secret_value())
         if provider_name == "edge":
             return True
         if provider_name == "ollama":
@@ -579,6 +585,12 @@ class JarvisConfig(BaseModel):
                 self.user_name = val
                 env_changes["JARVIS_USER_NAME"] = val
 
+        if "user_city" in updates and updates["user_city"] is not None:
+            val = _sanitize_env_value(str(updates["user_city"]))
+            if val:
+                self.user_city = val[:80]
+                env_changes["JARVIS_USER_CITY"] = self.user_city
+
         if "openai_tts_voice" in updates and updates["openai_tts_voice"]:
             val = _sanitize_env_value(str(updates["openai_tts_voice"]))
             self.openai_tts_voice = val
@@ -629,6 +641,13 @@ class JarvisConfig(BaseModel):
             clean_eleven = _sanitize_env_value(raw_eleven_key)
             self.elevenlabs_api_key = SecretStr(clean_eleven)
             env_changes["ELEVENLABS_API_KEY"] = clean_eleven
+
+        # Write-only Tavily search API key update: empty string leaves existing key untouched
+        raw_tavily_key = updates.get("tavily_api_key")
+        if isinstance(raw_tavily_key, str) and raw_tavily_key.strip():
+            clean_tavily = _sanitize_env_value(raw_tavily_key)
+            self.tavily_api_key = SecretStr(clean_tavily)
+            env_changes["TAVILY_API_KEY"] = clean_tavily
 
         # Write-only API key update: empty string leaves existing key untouched
         raw_api_key = updates.get("api_key")
@@ -700,6 +719,11 @@ class JarvisConfig(BaseModel):
                 name: self.has_key(name)
                 for name in ("edge", "elevenlabs", "gemini", "openai", "dashscope")
             },
+            "configured_search_providers": {
+                "tavily": self.has_key("tavily"),
+                "duckduckgo": True,
+                "wikipedia": True,
+            },
             "tts_provider": self.tts_provider,
             "active_tts_backend": self.active_tts_backend(),
             "stt_provider": self.stt_provider,
@@ -718,6 +742,7 @@ class JarvisConfig(BaseModel):
             "dashscope_tts_voice": self.dashscope_tts_voice,
             "wake_word": self.wake_word,
             "user_name": self.user_name,
+            "user_city": self.user_city,
             "permission_mode": self.permission_mode,
             "workspace_dir": str(self.workspace_dir),
             "default_models": DEFAULT_MODELS,

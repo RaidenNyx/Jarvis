@@ -50,3 +50,25 @@ async def test_local_commands(tmp_path: Path) -> None:
     r_news = await handle_local_command("say the breaking news", services)
     assert r_news.tool_name == "get_news"
     assert "Solar record set" in r_news.reply
+
+    r_spoken_math = await handle_local_command("what is 12 times 4?", services)
+    assert r_spoken_math.tool_name == "calculate"
+    assert "48" in r_spoken_math.reply
+
+    r_pct_math = await handle_local_command("what is 15 percent of 200", services)
+    assert r_pct_math.tool_name == "calculate"
+    assert "30" in r_pct_math.reply
+
+    r_jp_math = await handle_local_command("6 × 7 はいくつ？", services)
+    assert r_jp_math.tool_name == "calculate"
+    assert "42" in r_jp_math.reply
+
+    r_jp_math2 = await handle_local_command("計算 15 + 25", services)
+    assert r_jp_math2.tool_name == "calculate"
+    assert "40" in r_jp_math2.reply
+
+    r_cal = await handle_local_command("what's on my schedule today?", services)
+    assert r_cal.tool_name == "calendar_check"
+
+    r_mail = await handle_local_command("check my emails", services)
+    assert r_mail.tool_name == "email_check"

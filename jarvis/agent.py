@@ -86,6 +86,8 @@ class JarvisAgent:
         self.timers = timers or TimerManager()
         self.services = AssistantServices(self.store, self.timers)
         self.services.youtube_api_key = self.config.youtube_api_key
+        self.services.tavily_api_key = self.config.tavily_api_key
+        self.services.default_city = self.config.user_city
         self.session_id = session_id or f"session-{uuid.uuid4().hex[:8]}"
 
         self.active_provider: str | None = None
@@ -172,6 +174,8 @@ class JarvisAgent:
         self.active_model_name = model_name
         self._state.permission_context.mode = _permission_mode_enum(self.config.permission_mode)
         self.services.youtube_api_key = self.config.youtube_api_key
+        self.services.tavily_api_key = self.config.tavily_api_key
+        self.services.default_city = self.config.user_city
 
         if model is None:
             self.agent = None

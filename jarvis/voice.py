@@ -215,12 +215,12 @@ _EDGE_VOICE_BY_LANG_GENDER: dict[str, tuple[str, str]] = {
     "ja-JP": ("ja-JP-KeitaNeural", "ja-JP-NanamiNeural"),
     "hi-IN": ("hi-IN-MadhurNeural", "hi-IN-SwaraNeural"),
     "es-ES": ("es-ES-AlvaroNeural", "es-ES-ElviraNeural"),
-    "fr-FR": ("fr-FR-HenriNeural", "fr-FR-DeniseNeural"),
-    "de-DE": ("de-DE-ConradNeural", "de-DE-KatjaNeural"),
+    "fr-FR": ("fr-FR-YvesNeural", "fr-FR-YvetteNeural"),
+    "de-DE": ("de-DE-ChristophNeural", "de-DE-TanjaNeural"),
     "ko-KR": ("ko-KR-InJoonNeural", "ko-KR-SunHiNeural"),
     "zh-CN": ("zh-CN-YunxiNeural", "zh-CN-XiaoxiaoNeural"),
     "pt-BR": ("pt-BR-AntonioNeural", "pt-BR-FranciscaNeural"),
-    "it-IT": ("it-IT-DiegoNeural", "it-IT-ElsaNeural"),
+    "it-IT": ("it-IT-DiegoNeural", "it-IT-IsabellaNeural"),
     "ar-SA": ("ar-SA-HamedNeural", "ar-SA-ZariyahNeural"),
     "ru-RU": ("ru-RU-DmitryNeural", "ru-RU-SvetlanaNeural"),
     "ta-IN": ("ta-IN-ValluvarNeural", "ta-IN-PallaviNeural"),
@@ -244,10 +244,17 @@ _EDGE_PRESET_PROSODY: dict[str, tuple[str, str]] = {
 def _resolve_edge_voice(text: str, lang_code: str, preferred_gender: str, preset_id: str) -> tuple[str, str, str]:
     code = lang_code
     if code == "auto":
-        if any("\u3040" <= ch <= "\u30ff" or "\u4e00" <= ch <= "\u9fff" for ch in text):
+        # Check Hiragana/Katakana before Hanzi so Chinese replies aren't misrouted to ja-JP
+        if any("\u3040" <= ch <= "\u30ff" for ch in text):
             code = "ja-JP"
+        elif any("\u4e00" <= ch <= "\u9fff" for ch in text):
+            code = "zh-CN"
         elif any("\u0900" <= ch <= "\u097f" for ch in text):
             code = "hi-IN"
+        elif any("\u0b80" <= ch <= "\u0bff" for ch in text):
+            code = "ta-IN"
+        elif any("\u0980" <= ch <= "\u09ff" for ch in text):
+            code = "bn-IN"
         elif any("\uac00" <= ch <= "\ud7af" for ch in text):
             code = "ko-KR"
         elif any("\u0600" <= ch <= "\u06ff" for ch in text):

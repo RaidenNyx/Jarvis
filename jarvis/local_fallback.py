@@ -314,16 +314,41 @@ async def handle_local_command(
             tool_output=items,
         )
 
-    # Calculator
-    calc_match = re.match(r"^(?:calculate|compute|eval|what is|what's)\s+([0-9+\-*/().,^\s×÷a-z]+)$", raw, re.I)
-    if calc_match and any(ch.isdigit() for ch in calc_match.group(1)):
-        expr = calc_match.group(1).strip().rstrip("?.!")
+    # Calculator (supports ?, %, √, −, ·, spoken word math, and Japanese math)
+    calc_raw = raw.strip().rstrip("？?。!！= ")
+    calc_norm = (
+        calc_raw.replace("×", "*")
+        .replace("÷", "/")
+        .replace("−", "-")
+        .replace("·", "*")
+    )
+    jp_calc = re.match(r"^(?:計算(?:して)?\s*)?([0-9+\-*/().,^\s%√]+)\s*(?:はいくつ|を計算(?:して)?|っていくつ|は)?$", calc_norm)
+    spoken_calc = re.match(
+        r"^(?:calculate|compute|eval|what is|what's)\s+(.+)$",
+        calc_norm,
+        re.I,
+    )
+    expr_candidate = ""
+    if spoken_calc:
+        body = spoken_calc.group(1).strip()
+        body = re.sub(r"\btimes\b|\bmultiplied by\b", "*", body, flags=re.I)
+        body = re.sub(r"\bdivided by\b|\bover\b", "/", body, flags=re.I)
+        body = re.sub(r"\bplus\b", "+", body, flags=re.I)
+        body = re.sub(r"\bminus\b", "-", body, flags=re.I)
+        body = re.sub(r"\bpercent\b", "%", body, flags=re.I)
+        body = re.sub(r"\bsquare root of\s+([0-9.]+)", r"sqrt(\1)", body, flags=re.I)
+        if re.fullmatch(r"[0-9+\-*/().,^\s%√a-zA-Z]+", body) and any(ch.isdigit() for ch in body):
+            expr_candidate = body
+    elif jp_calc and any(op in jp_calc.group(1) for op in ("+", "-", "*", "/", "^", "%", "√")) and any(ch.isdigit() for ch in jp_calc.group(1)):
+        expr_candidate = jp_calc.group(1).strip()
+
+    if expr_candidate:
         try:
-            res = services.calculate(expr)
+            res = services.calculate(expr_candidate)
             return LocalCommandResult(
-                reply=f"{expr} equals {res['result']}.",
+                reply=f"{expr_candidate} equals {res['result']}.",
                 tool_name="calculate",
-                tool_args={"expression": expr},
+                tool_args={"expression": expr_candidate},
                 tool_output=res,
             )
         except Exception:
@@ -630,6 +655,22 @@ async def handle_local_command(
                 tool_args={"query": query},
                 tool_output={"error": str(exc)},
             )
+
+    # Google Calendar / Gmail read-only checks (fulfilled client-side when Workspace is linked)
+    if re.search(r"\b(my calendar|my schedule|what'?s on my schedule|upcoming events|today'?s events|calendar events)\b", low):
+        return LocalCommandResult(
+            reply=f"Checking your Google Calendar, {user_name}.",
+            tool_name="calendar_check",
+            tool_args={},
+            tool_output={"action": "calendar_check"},
+        )
+    if re.search(r"\b(check my (?:e-?mail|emails|gmail|inbox)|latest (?:e-?mail|emails)|my (?:e-?mail|emails|inbox)|unread (?:e-?mail|emails))\b", low):
+        return LocalCommandResult(
+            reply=f"Checking your latest Gmail messages, {user_name}.",
+            tool_name="email_check",
+            tool_args={},
+            tool_output={"action": "email_check"},
+        )
 
     return LocalCommandResult(
         reply=(

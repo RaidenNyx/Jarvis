@@ -56,6 +56,8 @@ function emit(channel, payload) {
 
 const YT_TOKEN_KEY = "jarvis_youtube_access_token";
 const YT_EXPIRES_KEY = "jarvis_youtube_expires_at";
+const WS_TOKEN_KEY = "jarvis_workspace_access_token";
+const WS_EXPIRES_KEY = "jarvis_workspace_expires_at";
 
 function handleFirestoreError(error, operationType, path, { rethrow = true } = {}) {
   const errInfo = {
@@ -270,11 +272,43 @@ function getYouTubeAccessToken() {
   return "";
 }
 
+function saveWorkspaceToken(accessToken) {
+  if (!accessToken) return;
+  try {
+    sessionStorage.setItem(WS_TOKEN_KEY, String(accessToken));
+    sessionStorage.setItem(WS_EXPIRES_KEY, String(Date.now() + 55 * 60 * 1000));
+  } catch {
+    // ignore
+  }
+}
+
+function clearWorkspaceToken() {
+  try {
+    sessionStorage.removeItem(WS_TOKEN_KEY);
+    sessionStorage.removeItem(WS_EXPIRES_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function getGoogleWorkspaceToken() {
+  try {
+    const token = sessionStorage.getItem(WS_TOKEN_KEY) || "";
+    const exp = Number(sessionStorage.getItem(WS_EXPIRES_KEY) || 0);
+    if (token && Date.now() < exp) return token;
+    clearWorkspaceToken();
+  } catch {
+    // ignore
+  }
+  return "";
+}
+
 window.JarvisCloud = {
   isEnabled: () => enabled,
   isSignedIn: () => Boolean(enabled && currentUser),
   getUser: () => currentUser,
   getYouTubeAccessToken,
+  getGoogleWorkspaceToken,
   on(channel, fn) {
     if (listeners[channel]) listeners[channel].push(fn);
   },
@@ -298,8 +332,28 @@ window.JarvisCloud = {
       return { ok: false, error: err?.message || "Could not link YouTube account." };
     }
   },
+  async linkCalendarGmail() {
+    if (!enabled || !auth) return { ok: false, error: "Firebase auth is not configured." };
+    const provider = new GoogleAuthProvider();
+    provider.addScope("https://www.googleapis.com/auth/calendar.readonly");
+    provider.addScope("https://www.googleapis.com/auth/gmail.readonly");
+    try {
+      const result = await signInWithPopup(auth, provider);
+      const cred = GoogleAuthProvider.credentialFromResult(result);
+      const token = cred?.accessToken || "";
+      if (token) saveWorkspaceToken(token);
+      return {
+        ok: true,
+        user: result.user?.email || result.user?.displayName || "Workspace linked",
+        hasToken: Boolean(token),
+      };
+    } catch (err) {
+      return { ok: false, error: err?.message || "Could not link Calendar & Gmail." };
+    }
+  },
   async signOut() {
     clearYouTubeToken();
+    clearWorkspaceToken();
     if (!auth) return;
     await fbSignOut(auth);
   },
