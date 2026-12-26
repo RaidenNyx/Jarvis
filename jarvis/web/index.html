@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+JP:wght@400;500;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=25" />
+  <link rel="stylesheet" href="/static/styles.css?v=26" />
 </head>
 <body>
   <div class="hud-backdrop" aria-hidden="true"></div>
@@ -684,6 +684,11 @@
       </label>
 
       <label class="check-row">
+        <input id="cfg-remember-keys" type="checkbox" checked />
+        <span>Remember API keys on this device (auto-restore after restart)</span>
+      </label>
+
+      <label class="check-row">
         <input id="cfg-persist-env" type="checkbox" />
         <span>Persist changes to local <code>.env</code> file</span>
       </label>
@@ -692,6 +697,7 @@
 
       <div class="drawer-actions">
         <button id="btn-save-settings" class="action-btn btn-approve full-width" type="submit">APPLY CONFIGURATION</button>
+        <button id="btn-clear-saved-keys" class="action-btn btn-secondary full-width" type="button">CLEAR SAVED DEVICE KEYS</button>
       </div>
     </form>
   </aside>
@@ -780,7 +786,7 @@
   <script type="module" src="/static/firebase-client.js?v=19"></script>
   <script src="/static/music-player.js?v=15"></script>
   <script src="/static/video-player.js?v=21"></script>
-  <script src="/static/app.js?v=27"></script>
+  <script src="/static/app.js?v=29"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {

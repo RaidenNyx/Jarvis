@@ -183,3 +183,97 @@ def test_elevenlabs_config_voices_and_tts_endpoint(tmp_path: Path) -> None:
         browser_res = client.post("/api/voice/tts", json={"text": "Test", "backend": "browser"})
         assert browser_res.status_code == 200
         assert browser_res.json()["mode"] == "browser"
+
+
+def test_multi_user_isolation_and_origin_guards(tmp_path: Path) -> None:
+    app = create_app(_make_config(tmp_path), multi_user=True)
+    with TestClient(app) as client_a:
+        client_b = TestClient(app)
+        # Initial page load assigns distinct HttpOnly jarvis_sid cookies
+        ra = client_a.get("/")
+        rb = client_b.get("/")
+        assert ra.status_code == 200 and rb.status_code == 200
+        assert "jarvis_sid" in ra.cookies and "jarvis_sid" in rb.cookies
+        assert ra.cookies["jarvis_sid"] != rb.cookies["jarvis_sid"]
+
+        # Cross-origin mutation rejected with 403
+        bad = client_a.post(
+            "/api/config",
+            headers={"Origin": "https://evil.example"},
+            json={"ui_mode": "anime"},
+        )
+        assert bad.status_code == 403
+
+        # Client A configures a Gemini key + persist=True (must NOT write .env) + saves memory/note
+        fake_gemini = "AIza" + "FakeIsolatedKey123456"
+        upd_a = client_a.post(
+            "/api/config",
+            json={"provider": "gemini", "api_key": fake_gemini, "api_key_provider": "gemini", "persist": True},
+        )
+        assert upd_a.status_code == 200
+        assert upd_a.json()["configured_providers"]["gemini"] is True
+        assert not (tmp_path / ".env").exists()
+
+        client_a.post("/api/memory", json={"fact": "Client A secret", "category": "general"})
+        client_a.post("/api/notes", json={"title": "A", "content": "Private note A"})
+
+        # Client B sees completely isolated config and empty data
+        cfg_b = client_b.get("/api/config").json()
+        assert cfg_b["configured_providers"]["gemini"] is False
+        assert cfg_b["mode"] == "local"
+        assert client_b.get("/api/memory").json()["items"] == []
+        assert client_b.get("/api/notes").json()["items"] == []
+
+        # WebSocket echoes req_id and keeps snapshots isolated
+        with client_a.websocket_connect("/ws") as ws_a, client_b.websocket_connect("/ws") as ws_b:
+            snap_a = json.loads(ws_a.receive_text())
+            snap_b = json.loads(ws_b.receive_text())
+            assert snap_a["config"]["configured_providers"]["gemini"] is True
+            assert snap_b["config"]["configured_providers"]["gemini"] is False
+
+            ws_b.send_text(json.dumps({"type": "update_config", "req_id": "cfg-77", "payload": {"ui_mode": "anime"}}))
+            got_ack = False
+            for _ in range(10):
+                pkt = json.loads(ws_b.receive_text())
+                if pkt.get("type") == "config_ack":
+                    assert pkt["ok"] is True
+                    assert pkt["req_id"] == "cfg-77"
+                    got_ack = True
+                    break
+            assert got_ack is True
+
+            # Client A's ui_mode stays untouched by Client B
+            assert client_a.get("/api/config").json()["ui_mode"] == "jarvis"
+
+
+def test_atomic_config_retry_after_and_hashed_voice_caches(tmp_path: Path) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from jarvis.voice import _secret_cache_key
+
+    cfg = _make_config(tmp_path)
+    # Invalid key alongside ui_mode change must roll back ui_mode completely
+    try:
+        cfg.apply_updates({"ui_mode": "anime", "api_key": "sk_wrong_slot", "api_key_provider": "auto"})
+        raise AssertionError("Expected ValueError for ElevenLabs key in LLM field")
+    except ValueError:
+        pass
+    assert cfg.ui_mode == "jarvis"
+
+    # Hashed cache key never exposes raw key
+    raw_secret = "AIza" + "DoNotStoreRawKey98765"
+    hashed = _secret_cache_key(raw_secret)
+    assert raw_secret not in hashed and len(hashed) == 24
+
+    app = create_app(cfg)
+    with TestClient(app) as client:
+        err_msg = "429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'Please retry in 2h1m31s.', 'details': [{'retryDelay': '7291s'}]}}"
+        with patch("jarvis.server.synthesize_speech", new=AsyncMock(side_effect=RuntimeError(err_msg))):
+            resp = client.post("/api/voice/tts", json={"text": "Hello", "backend": "gemini"})
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["code"] == "quota_exceeded"
+            assert data["retry_after_seconds"] == 7291
+            assert "{" not in data["warning"]
+            assert "~2h" in data["warning"]
+

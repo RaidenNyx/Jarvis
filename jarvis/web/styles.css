@@ -1785,16 +1785,21 @@ input[type="range"]::-moz-range-thumb {
 .field-label { font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.08em; color: var(--text-secondary); display: flex; justify-content: space-between; align-items: center; }
 .field-hint { font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); }
 .full-width { width: 100%; }
+.drawer-actions { display: flex; flex-direction: column; gap: 8px; }
 .divider { height: 1px; background: var(--hairline); }
 .check-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); cursor: pointer; }
 .check-row code { font-family: var(--font-mono); font-size: 11px; color: var(--cyan); }
 .cfg-feedback { font-family: var(--font-mono); font-size: 11px; min-height: 16px; color: var(--mint); }
 .cfg-feedback.err { color: var(--crimson); }
 
-.toast-stack { position: fixed; right: 18px; bottom: 18px; z-index: 60; display: flex; flex-direction: column; gap: 8px; max-width: 340px; }
-.toast { padding: 10px 13px; border: 1px solid var(--hairline-active); border-radius: 6px; background: rgba(6, 14, 21, 0.94); font-family: var(--font-mono); font-size: 11px; color: var(--text-primary); }
+.toast-stack { position: fixed; right: 18px; bottom: 18px; z-index: 60; display: flex; flex-direction: column; gap: 8px; max-width: 340px; pointer-events: none; }
+.toast { pointer-events: auto; padding: 10px 13px; border: 1px solid var(--hairline-active); border-radius: 12px; background: rgba(6, 14, 21, 0.94); font-family: var(--font-mono); font-size: 11px; line-height: 1.45; color: var(--text-primary); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35); word-break: break-word; }
 .toast.warn { border-color: rgba(242, 169, 59, 0.55); color: #f9d89c; }
 .toast a { color: var(--cyan); text-decoration: underline; margin-left: 6px; }
+@media (max-width: 680px) {
+  .toast-stack { top: 60px; bottom: auto; left: 12px; right: 12px; max-width: none; }
+  .toast { font-size: 10.5px; padding: 9px 12px; }
+}
 .toast-launch { display: flex; flex-direction: column; gap: 7px; }
 .toast-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .toast-action-link {

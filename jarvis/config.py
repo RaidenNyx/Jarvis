@@ -470,9 +470,24 @@ class JarvisConfig(BaseModel):
         return "openai" if self.has_key("openai") else "browser"
 
     def apply_updates(self, updates: dict[str, Any], *, persist: bool = False) -> None:
-        """Apply safe runtime configuration updates (never logging secret values)."""
+        """Apply safe runtime configuration updates atomically (never logging secret values)."""
+        backup = {name: getattr(self, name) for name in type(self).model_fields}
         env_changes: dict[str, str] = {}
+        try:
+            self._apply_updates_inner(updates, env_changes)
+        except Exception:
+            for name, val in backup.items():
+                setattr(self, name, val)
+            raise
 
+        if persist and env_changes:
+            self.env_file_path.parent.mkdir(parents=True, exist_ok=True)
+            if not self.env_file_path.exists():
+                self.env_file_path.touch(mode=0o600)
+            for k, v in env_changes.items():
+                set_key(str(self.env_file_path), k, v)
+
+    def _apply_updates_inner(self, updates: dict[str, Any], env_changes: dict[str, str]) -> None:
         prev_provider = self.provider
         if "provider" in updates and updates["provider"] is not None:
             prov = str(updates["provider"]).strip().lower()
@@ -660,13 +675,6 @@ class JarvisConfig(BaseModel):
             # model from a previous provider.
             if updates.get("model") is None or not str(updates.get("model")).strip():
                 self.model = None
-
-        if persist and env_changes:
-            self.env_file_path.parent.mkdir(parents=True, exist_ok=True)
-            if not self.env_file_path.exists():
-                self.env_file_path.touch(mode=0o600)
-            for k, v in env_changes.items():
-                set_key(str(self.env_file_path), k, v)
 
     def public_dict(self) -> dict[str, Any]:
         """Return a safe, secret-free dictionary suitable for the HUD API."""

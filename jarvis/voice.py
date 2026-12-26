@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from dataclasses import dataclass
+import hashlib
 import io
 from typing import Any
 import wave
@@ -28,6 +29,11 @@ _OPENAI_VOICE_IDS: dict[str, str] = {
 }
 
 
+def _secret_cache_key(secret: str) -> str:
+    """Return a non-reversible digest so raw API keys are never stored as dict keys."""
+    return hashlib.sha256(secret.encode("utf-8")).hexdigest()[:24]
+
+
 def _get_pooled_elevenlabs_client() -> httpx.AsyncClient | None:
     """Return a keep-alive AsyncClient per event loop when httpx is not mocked."""
     if httpx.AsyncClient is not _REAL_ASYNC_CLIENT:
@@ -37,16 +43,33 @@ def _get_pooled_elevenlabs_client() -> httpx.AsyncClient | None:
     except RuntimeError:
         return None
     key = id(loop)
+    # Prune already-closed entries before adding a new one.
+    for old_key in [k for k, c in _ELEVENLABS_HTTP_CLIENTS.items() if c.is_closed]:
+        _ELEVENLABS_HTTP_CLIENTS.pop(old_key, None)
     client = _ELEVENLABS_HTTP_CLIENTS.get(key)
     if client is None or client.is_closed:
-        if len(_ELEVENLABS_HTTP_CLIENTS) >= 6:
-            _ELEVENLABS_HTTP_CLIENTS.clear()
+        while len(_ELEVENLABS_HTTP_CLIENTS) >= 6:
+            old_key, old_client = next(iter(_ELEVENLABS_HTTP_CLIENTS.items()))
+            _ELEVENLABS_HTTP_CLIENTS.pop(old_key, None)
+            if old_key == key and not old_client.is_closed:
+                loop.create_task(old_client.aclose())
         client = httpx.AsyncClient(
             timeout=12.0,
             limits=httpx.Limits(max_keepalive_connections=6, max_connections=12),
         )
         _ELEVENLABS_HTTP_CLIENTS[key] = client
     return client
+
+
+async def close_pooled_clients() -> None:
+    """Gracefully close pooled HTTP client bound to the current event loop."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    client = _ELEVENLABS_HTTP_CLIENTS.pop(id(loop), None)
+    if client is not None and not client.is_closed:
+        await client.aclose()
 
 
 def _extract_elevenlabs_error(res: httpx.Response) -> str:
@@ -82,12 +105,13 @@ def _pcm16_to_wav(pcm_bytes: bytes, sample_rate: int = 24000, channels: int = 1)
 def _get_gemini_tts_client(api_key: str) -> Any:
     from google import genai
 
-    client = _GEMINI_TTS_CLIENTS.get(api_key)
+    ckey = _secret_cache_key(api_key)
+    client = _GEMINI_TTS_CLIENTS.get(ckey)
     if client is None:
-        if len(_GEMINI_TTS_CLIENTS) >= 4:
+        if len(_GEMINI_TTS_CLIENTS) >= 8:
             _GEMINI_TTS_CLIENTS.clear()
         client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
-        _GEMINI_TTS_CLIENTS[api_key] = client
+        _GEMINI_TTS_CLIENTS[ckey] = client
     return client
 
 
@@ -227,9 +251,9 @@ async def fetch_elevenlabs_voices(config: JarvisConfig) -> list[dict[str, str]]:
                 "preview_url": str(item.get("preview_url") or ""),
             }
         )
-    if len(_ELEVENLABS_VOICES_CACHE) >= 8:
+    if len(_ELEVENLABS_VOICES_CACHE) >= 16:
         _ELEVENLABS_VOICES_CACHE.clear()
-    _ELEVENLABS_VOICES_CACHE[api_key] = voices
+    _ELEVENLABS_VOICES_CACHE[_secret_cache_key(api_key)] = voices
     return voices
 
 
@@ -321,10 +345,11 @@ async def synthesize_speech(
                 body["language_code"] = profile["whisper_language"]
             return body
 
+        key_hash = _secret_cache_key(api_key)
         requested_vid = str(profile["elevenlabs_voice"])
-        primary_vid = _ELEVENLABS_RESOLVED_VOICE_CACHE.get((api_key, requested_vid), requested_vid)
+        primary_vid = _ELEVENLABS_RESOLVED_VOICE_CACHE.get((key_hash, requested_vid), requested_vid)
         legacy_vid = str(profile.get("elevenlabs_legacy_voice") or "")
-        cached_voices = _ELEVENLABS_VOICES_CACHE.get(api_key)
+        cached_voices = _ELEVENLABS_VOICES_CACHE.get(key_hash)
         if primary_vid == requested_vid and cached_voices and not profile.get("elevenlabs_explicit"):
             cached_ids = {v["id"] for v in cached_voices}
             if primary_vid not in cached_ids:
@@ -392,7 +417,7 @@ async def synthesize_speech(
                         status = fb_status
                         if len(_ELEVENLABS_RESOLVED_VOICE_CACHE) >= 32:
                             _ELEVENLABS_RESOLVED_VOICE_CACHE.clear()
-                        _ELEVENLABS_RESOLVED_VOICE_CACHE[(api_key, requested_vid)] = fallback_vid
+                        _ELEVENLABS_RESOLVED_VOICE_CACHE[(key_hash, requested_vid)] = fallback_vid
                         break
                     last_err = _extract_elevenlabs_error(res_fb)
 

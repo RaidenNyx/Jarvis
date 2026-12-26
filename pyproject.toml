@@ -1,6 +1,6 @@
 [project]
 name = "jarvis"
-version = "1.4.1"
+version = "1.4.2"
 description = "Voice-enabled personal AI assistant with an audio-reactive HUD powered by AgentScope 2.0"
 readme = "README.md"
 requires-python = ">=3.12"

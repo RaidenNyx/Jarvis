@@ -131,4 +131,4 @@ def main(argv: Sequence[str] | None = None) -> None:
         except Exception:
             pass
 
-    uvicorn.run(app, host=config.host, port=config.port, log_level="warning")
+    uvicorn.run(app, host=config.host, port=config.port, log_level="warning", ws="websockets-sansio")

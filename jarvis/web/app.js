@@ -40,6 +40,15 @@
     cloudAudioQueue: [],
     cloudAudioPlaying: false,
     cloudFirstChunkSent: false,
+    ttsQuotaCooldownUntil: {},
+    replyForcedBrowserTts: -1,
+    rememberKeys: localStorage.getItem("jarvis_remember_keys") !== "false",
+    configReqSeq: 0,
+    pendingConfigReqs: new Map(),
+    silentKeySyncInFlight: false,
+    lastKeySyncAt: 0,
+    failedSilentSyncLlm: "",
+    failedSilentSyncEleven: "",
     hasSyncedLocalVoicePrefs: false,
     wakeWord: "jarvis",
     wakeArmed: false,
@@ -1494,6 +1503,64 @@
     return -1;
   }
 
+  function formatTtsBackendName(backend) {
+    const k = String(backend || "cloud").toLowerCase();
+    if (k === "elevenlabs") return "ElevenLabs";
+    if (k === "openai") return "OpenAI";
+    if (k === "gemini") return "Gemini";
+    if (k === "dashscope") return "DashScope";
+    return k.charAt(0).toUpperCase() + k.slice(1);
+  }
+
+  function isTtsOnCooldown(backend) {
+    const k = String(backend || "").toLowerCase();
+    const until = state.ttsQuotaCooldownUntil?.[k] || 0;
+    return until > Date.now();
+  }
+
+  function formatCooldownWait(seconds) {
+    const secs = Math.max(60, Math.round(seconds || 300));
+    if (secs >= 3600) {
+      const hrs = Math.round((secs / 3600) * 10) / 10;
+      return `~${hrs}h`;
+    }
+    if (secs >= 120) {
+      return `~${Math.round(secs / 60)} min`;
+    }
+    return `${secs}s`;
+  }
+
+  function handleCloudTtsFailure(backend, warnMsg, code = "", retryAfterSeconds = 0) {
+    const key = String(backend || "cloud").toLowerCase();
+    const label = formatTtsBackendName(key);
+    const msg = String(warnMsg || "");
+    const isQuota = code === "quota_exceeded" || /429|resource_exhausted|quota|rate limit/i.test(msg);
+    if (isQuota) {
+      const alreadyCooling = isTtsOnCooldown(key);
+      const waitSecs = retryAfterSeconds > 0
+        ? Math.max(60, Math.min(86400, Math.round(retryAfterSeconds)))
+        : 300;
+      const waitLabel = formatCooldownWait(waitSecs);
+      state.ttsQuotaCooldownUntil[key] = Date.now() + waitSecs * 1000;
+      if (!alreadyCooling) {
+        const altHint = key === "gemini" ? " (or add an ElevenLabs key in Settings)" : "";
+        addActivity(`${label} TTS quota reached — using browser voice for ${waitLabel}.`, "evt-warn");
+        toast(`${label} TTS quota reached — using browser voice for ${waitLabel}${altHint}.`, "warn");
+      }
+      return true;
+    }
+    if (msg) {
+      const cleanMsg = msg.split("{", 1)[0].trim().slice(0, 120) || "unavailable";
+      addActivity(`Cloud TTS fallback (${key}): ${cleanMsg}`, "evt-warn");
+      const nowTs = Date.now();
+      if (!state.lastTtsWarnAt || (nowTs - state.lastTtsWarnAt) > 10000) {
+        state.lastTtsWarnAt = nowTs;
+        toast(`${label} TTS unavailable: ${cleanMsg} — using browser voice.`, "warn");
+      }
+    }
+    return false;
+  }
+
   function fetchCloudAudio(cleanText, backend, voiceId = "") {
     return fetch("/api/voice/tts", {
       method: "POST",
@@ -1513,13 +1580,17 @@
         return { ok: true, blob, actualBackend, text: cleanText };
       }
       let warnMsg = "";
+      let code = "";
+      let retryAfterSeconds = 0;
       try {
         const data = await res.json();
         warnMsg = String(data?.warning || "");
+        code = String(data?.code || "");
+        retryAfterSeconds = Number(data?.retry_after_seconds || 0);
       } catch {
         // ignore
       }
-      return { ok: false, warnMsg, actualBackend, text: cleanText };
+      return { ok: false, warnMsg, code, retryAfterSeconds, actualBackend, text: cleanText };
     });
   }
 
@@ -1531,13 +1602,21 @@
       if (state.activeReplyId === null) onFinishSpeaking();
       return;
     }
+    if (state.replyForcedBrowserTts === myToken || isTtsOnCooldown(item.backend)) {
+      enqueueBrowserSpeech(item.text);
+      if (state.cloudAudioQueue.length) {
+        pumpCloudSpeechQueue(myToken);
+      }
+      return;
+    }
     state.cloudAudioPlaying = true;
     state.isSpeaking = true;
     setHudState("speaking", `Synthesizing voice (${item.backend})…`);
-    item.promise
+    const reqPromise = item.promise || fetchCloudAudio(item.text, item.backend, item.voiceId || "");
+    reqPromise
       .then(async (res) => {
         if (myToken !== state.speakingToken) return;
-        if (res.ok && res.blob) {
+        if (res.ok && res.blob && state.replyForcedBrowserTts !== myToken) {
           const url = URL.createObjectURL(res.blob);
           const audio = state.sharedAudio || new Audio();
           state.sharedAudio = audio;
@@ -1549,6 +1628,11 @@
             if (myToken !== state.speakingToken) return;
             state.isSpeaking = true;
             setHudState("speaking", `Speaking (${res.actualBackend})… (Esc or tap to interrupt)`);
+            // Prefetch next chunk only after this chunk succeeded and started playing
+            const next = state.cloudAudioQueue[0];
+            if (next && !next.promise && state.replyForcedBrowserTts !== myToken && !isTtsOnCooldown(next.backend)) {
+              next.promise = fetchCloudAudio(next.text, next.backend, next.voiceId || "");
+            }
           };
           audio.onended = () => {
             URL.revokeObjectURL(url);
@@ -1562,27 +1646,25 @@
             if (myToken !== state.speakingToken) return;
             state.currentAudio = null;
             state.cloudAudioPlaying = false;
+            state.replyForcedBrowserTts = myToken;
             enqueueBrowserSpeech(res.text);
-            pumpCloudSpeechQueue(myToken);
+            if (state.cloudAudioQueue.length) pumpCloudSpeechQueue(myToken);
           };
           await audio.play();
           return;
         }
-        if (res.warnMsg) {
-          addActivity(`Cloud TTS fallback (${item.backend}): ${res.warnMsg}`, "evt-warn");
-          const nowTs = Date.now();
-          if (!state.lastTtsWarnAt || (nowTs - state.lastTtsWarnAt) > 10000) {
-            state.lastTtsWarnAt = nowTs;
-            toast(`Cloud TTS (${item.backend}) unavailable: ${res.warnMsg.slice(0, 120)} — using browser voice.`, "warn");
-          }
+        if (res.warnMsg || res.code) {
+          handleCloudTtsFailure(res.actualBackend || item.backend, res.warnMsg, res.code, res.retryAfterSeconds);
         }
         state.cloudAudioPlaying = false;
+        state.replyForcedBrowserTts = myToken;
         enqueueBrowserSpeech(res.text);
         if (state.cloudAudioQueue.length) pumpCloudSpeechQueue(myToken);
       })
       .catch((err) => {
         if (myToken !== state.speakingToken) return;
         state.cloudAudioPlaying = false;
+        state.replyForcedBrowserTts = myToken;
         if (err?.name === "NotAllowedError") {
           toast("Browser blocked auto-play — tap orb once or click TEST VOICE to unlock cloud audio.", "warn");
         }
@@ -1596,8 +1678,16 @@
     const clean = cleanForSpeech(chunk);
     if (!clean) return false;
     const myToken = state.speakingToken;
-    const promise = fetchCloudAudio(clean, backend, state.cloudTtsVoice || "");
-    state.cloudAudioQueue.push({ promise, backend, text: clean });
+    if (state.replyForcedBrowserTts === myToken || isTtsOnCooldown(backend)) {
+      enqueueBrowserSpeech(clean);
+      return true;
+    }
+    state.cloudAudioQueue.push({
+      promise: null,
+      backend,
+      voiceId: state.cloudTtsVoice || "",
+      text: clean,
+    });
     if (!state.cloudAudioPlaying) {
       pumpCloudSpeechQueue(myToken);
     }
@@ -1606,7 +1696,10 @@
 
   function flushSpeechChunks(final = false) {
     if (!state.ttsEnabled || state.pendingConfirm) return false;
-    const backend = effectiveTtsBackend(state.config);
+    const rawBackend = effectiveTtsBackend(state.config);
+    const myToken = state.speakingToken;
+    const forceBrowser = state.replyForcedBrowserTts === myToken || (rawBackend !== "browser" && isTtsOnCooldown(rawBackend));
+    const backend = forceBrowser ? "browser" : rawBackend;
     const buf = state.activeTextBuffer;
     let queuedAny = false;
 
@@ -1717,12 +1810,13 @@
     const myToken = ++state.speakingToken;
 
     const reqBackend = (previewOpts.backend || state.ttsBackendOverride || "").toLowerCase();
+    const isManualPreview = Boolean(previewOpts.backend || previewOpts.bypassTtsMute);
     const backend = reqBackend === "browser"
       ? "browser"
       : (reqBackend && reqBackend !== "auto")
         ? effectiveTtsBackend({ ...state.config, tts_provider: reqBackend })
         : effectiveTtsBackend(state.config);
-    if (backend === "browser") {
+    if (backend === "browser" || (!isManualPreview && isTtsOnCooldown(backend))) {
       speakWithBrowser(clean);
       return;
     }
@@ -1779,27 +1873,24 @@
         return;
       }
       let warnMsg = "";
+      let code = "";
+      let retryAfterSeconds = 0;
       try {
         const data = await res.json();
-        if (data?.warning) {
-          warnMsg = String(data.warning);
-          addActivity(`Cloud TTS fallback (${backend}): ${warnMsg}`, "evt-warn");
-        }
+        warnMsg = String(data?.warning || "");
+        code = String(data?.code || "");
+        retryAfterSeconds = Number(data?.retry_after_seconds || 0);
       } catch {
         // ignore
       }
       if (myToken !== state.speakingToken) return;
-      if (warnMsg) {
-        const nowTs = Date.now();
-        if (!state.lastTtsWarnAt || (nowTs - state.lastTtsWarnAt) > 10000) {
-          state.lastTtsWarnAt = nowTs;
-          toast(`Cloud TTS (${backend}) unavailable: ${warnMsg.slice(0, 120)} — falling back to browser voice.`, "warn");
-        }
+      if (warnMsg || code) {
+        handleCloudTtsFailure(actualBackend || backend, warnMsg, code, retryAfterSeconds);
       }
       speakWithBrowser(clean);
     } catch (err) {
       if (myToken !== state.speakingToken) return;
-      const errMsg = err?.message || String(err);
+      const errMsg = (err?.message || String(err)).split("{", 1)[0].trim();
       addActivity(`Cloud TTS unavailable (${backend}): ${errMsg}`, "evt-warn");
       if (err?.name === "NotAllowedError") {
         toast("Browser blocked auto-play after reply — tap orb once or click TEST VOICE to unlock cloud audio.", "warn");
@@ -1807,7 +1898,7 @@
         const nowTs = Date.now();
         if (!state.lastTtsWarnAt || (nowTs - state.lastTtsWarnAt) > 10000) {
           state.lastTtsWarnAt = nowTs;
-          toast(`Cloud TTS (${backend}) failed: ${errMsg.slice(0, 120)}`, "warn");
+          toast(`${formatTtsBackendName(backend)} TTS failed: ${errMsg.slice(0, 120)}`, "warn");
         }
       }
       speakWithBrowser(clean);
@@ -1841,6 +1932,8 @@
 
     ws.onclose = () => {
       state.wsConnected = false;
+      state.silentKeySyncInFlight = false;
+      state.pendingConfigReqs.clear();
       elConnDot.className = "status-led offline";
       elModeLabel.textContent = "RECONNECTING";
       state.reconnectTimer = setTimeout(connectWS, 2000);
@@ -1929,8 +2022,48 @@
         addActivity(msg.message || "Operation failed.", "evt-err");
         break;
 
-      case "config_ack":
+      case "config_ack": {
+        const reqId = msg.req_id ? String(msg.req_id) : "";
+        const meta = reqId ? state.pendingConfigReqs.get(reqId) : null;
+        if (reqId) state.pendingConfigReqs.delete(reqId);
+        const kind = meta?.kind || (state.silentKeySyncInFlight ? "silent_sync" : "manual");
+        const pendingKeys = meta?.pendingKeys || null;
+
+        if (kind === "silent_sync") {
+          state.silentKeySyncInFlight = false;
+          if (msg.ok) {
+            state.ttsQuotaCooldownUntil = {};
+            state.failedSilentSyncLlm = "";
+            state.failedSilentSyncEleven = "";
+            addActivity("Restored saved API key on server.", "evt-ok");
+            applyConfigUI(msg.config);
+          } else {
+            state.lastKeySyncAt = Date.now();
+            if (meta?.syncLlmSig) state.failedSilentSyncLlm = meta.syncLlmSig;
+            if (meta?.syncElevenSig) state.failedSilentSyncEleven = meta.syncElevenSig;
+            addActivity(`Saved API key restore skipped: ${msg.error || "invalid config"}`, "evt-warn");
+            updateKeyStatusHints(state.config);
+          }
+          break;
+        }
+
+        if (kind === "prefs") {
+          if (msg.ok) applyConfigUI(msg.config);
+          break;
+        }
+
         if (msg.ok) {
+          if (pendingKeys) {
+            saveAcceptedDeviceKeys(pendingKeys, msg.config);
+            if (pendingKeys.api_key) {
+              state.ttsQuotaCooldownUntil = {};
+              state.failedSilentSyncLlm = "";
+            }
+            if (pendingKeys.elevenlabs_api_key) {
+              state.ttsQuotaCooldownUntil = {};
+              state.failedSilentSyncEleven = "";
+            }
+          }
           applyConfigUI(msg.config);
           $("cfg-api-key").value = "";
           if ($("cfg-elevenlabs-key")) $("cfg-elevenlabs-key").value = "";
@@ -1941,6 +2074,7 @@
           elCfgFeedback.textContent = msg.error || "Failed to update configuration.";
         }
         break;
+      }
     }
   }
 
@@ -2760,10 +2894,8 @@
     $("cfg-tts").value = cfg.tts_provider || "auto";
     if ($("cfg-elevenlabs-key")) $("cfg-elevenlabs-key").value = "";
     const elevenReady = Boolean(cfg.configured_tts_providers?.elevenlabs);
-    if ($("cfg-eleven-key-status")) {
-      $("cfg-eleven-key-status").textContent = elevenReady
-        ? "ElevenLabs API key configured on server (ready for expressive anime voices)."
-        : "Optional: add your ElevenLabs key for ultra-expressive anime voices.";
+    if ($("cfg-remember-keys")) {
+      $("cfg-remember-keys").checked = state.rememberKeys;
     }
     if ($("cfg-elevenlabs-model")) {
       $("cfg-elevenlabs-model").value = cfg.elevenlabs_tts_model || state.elevenLabsModel || "eleven_flash_v2_5";
@@ -2802,7 +2934,8 @@
     if (elevenReady && !state.elevenLabsVoices.length) {
       syncElevenLabsVoices(false);
     }
-    pushLocalPrefsIfFreshServer(cfg);
+    const localPrefUpdates = pushLocalPrefsIfFreshServer(cfg);
+    syncSavedDeviceKeysIfMissing(cfg, localPrefUpdates);
     const elVoiceLang = $("cfg-voice-language");
     const elVoicePreset = $("cfg-voice-preset");
     if (elVoiceLang) elVoiceLang.value = state.voiceLanguage || "auto";
@@ -2811,12 +2944,7 @@
     loadVoices();
     $("cfg-wake-word").value = cfg.wake_word || "jarvis";
     $("cfg-user-name").value = cfg.user_name || "Sir";
-    const configured = Object.entries(cfg.configured_providers || {})
-      .filter(([, ok]) => ok)
-      .map(([k]) => k);
-    $("cfg-key-status").textContent = configured.length
-      ? `Configured: ${configured.join(", ")}`
-      : "No API keys configured yet (running Local Command Mode).";
+    updateKeyStatusHints(cfg);
     syncModelPlaceholder();
   }
 
@@ -3175,6 +3303,26 @@
   $("cfg-auto-listen").addEventListener("change", (e) => {
     state.autoListenAfterSpeak = e.target.checked;
   });
+  $("cfg-remember-keys")?.addEventListener("change", (e) => {
+    state.rememberKeys = Boolean(e.target.checked);
+    try {
+      localStorage.setItem("jarvis_remember_keys", state.rememberKeys ? "true" : "false");
+    } catch {
+      // ignore storage errors
+    }
+    if (!state.rememberKeys) {
+      clearSavedDeviceKeys();
+      toast("Cleared saved device keys — keys will no longer be stored on this device.");
+    } else {
+      toast("Device key memory enabled — newly applied keys will be remembered on this device.");
+    }
+    updateKeyStatusHints(state.config);
+  });
+  $("btn-clear-saved-keys")?.addEventListener("click", () => {
+    clearSavedDeviceKeys();
+    updateKeyStatusHints(state.config);
+    toast("Saved API keys removed from this device.");
+  });
 
   const elBtnYtLink = $("btn-youtube-link");
   const elYtStatus = $("cfg-youtube-status");
@@ -3229,8 +3377,20 @@
       user_name: $("cfg-user-name").value.trim() || "Sir",
       persist: $("cfg-persist-env").checked,
     };
+    const pendingKeys = {
+      api_key: payload.api_key,
+      api_key_provider: payload.api_key_provider,
+      provider: payload.provider,
+      model: payload.model,
+      openai_base_url: payload.openai_base_url,
+      ollama_host: payload.ollama_host,
+      elevenlabs_api_key: payload.elevenlabs_api_key,
+      elevenlabs_tts_model: payload.elevenlabs_tts_model,
+      tts_provider: payload.tts_provider,
+      cloud_tts_voice: payload.cloud_tts_voice,
+    };
 
-    if (wsSend({ type: "update_config", payload })) {
+    if (sendConfigUpdate(payload, { kind: "manual", pendingKeys })) {
       return;
     }
 
@@ -3245,6 +3405,15 @@
         elCfgFeedback.textContent = data.error || "Failed to update configuration.";
         elCfgFeedback.className = "cfg-feedback err";
         return;
+      }
+      saveAcceptedDeviceKeys(pendingKeys, data);
+      if (pendingKeys.api_key) {
+        state.ttsQuotaCooldownUntil = {};
+        state.failedSilentSyncLlm = "";
+      }
+      if (pendingKeys.elevenlabs_api_key) {
+        state.ttsQuotaCooldownUntil = {};
+        state.failedSilentSyncEleven = "";
       }
       applyConfigUI(data);
       $("cfg-api-key").value = "";
@@ -3608,7 +3777,7 @@
         voice_language: nextLanguage,
         cloud_tts_voice: "",
       };
-      if (!wsSend({ type: "update_config", payload: updates })) {
+      if (!sendConfigUpdate(updates, { kind: "prefs" })) {
         fetch("/api/config", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -3634,8 +3803,152 @@
     }
   }
 
+  const DEVICE_KEYS_STORAGE_KEY = "jarvis_saved_device_keys";
+
+  function sendConfigUpdate(payload, meta = { kind: "prefs" }) {
+    const reqId = `cfg-${++state.configReqSeq}`;
+    state.pendingConfigReqs.set(reqId, meta || { kind: "prefs" });
+    if (wsSend({ type: "update_config", req_id: reqId, payload })) {
+      return true;
+    }
+    state.pendingConfigReqs.delete(reqId);
+    return false;
+  }
+
+  function llmKeySig(provider, key) {
+    return provider && key ? `${provider}:${key.slice(-6)}` : "";
+  }
+
+  function elevenKeySig(key) {
+    return key ? `eleven:${key.slice(-6)}` : "";
+  }
+
+  function loadSavedDeviceKeys() {
+    try {
+      const raw = localStorage.getItem(DEVICE_KEYS_STORAGE_KEY);
+      if (!raw) return { provider_keys: {} };
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return { provider_keys: {} };
+      const providerKeys = parsed.provider_keys && typeof parsed.provider_keys === "object"
+        ? { ...parsed.provider_keys }
+        : {};
+      return { ...parsed, provider_keys: providerKeys };
+    } catch {
+      return { provider_keys: {} };
+    }
+  }
+
+  function saveAcceptedDeviceKeys(submitted, serverCfg) {
+    if (!state.rememberKeys || !submitted) return;
+    const saved = loadSavedDeviceKeys();
+    const providerKeys = { ...(saved.provider_keys || {}) };
+
+    if (submitted.api_key) {
+      const rawProv = String(submitted.api_key_provider || "").toLowerCase();
+      const resolvedProv = (rawProv && rawProv !== "auto")
+        ? rawProv
+        : String(serverCfg?.active_provider || "").toLowerCase();
+      if (resolvedProv && resolvedProv !== "local" && resolvedProv !== "ollama") {
+        providerKeys[resolvedProv] = submitted.api_key;
+        saved.last_provider = resolvedProv;
+      }
+    }
+    if (submitted.elevenlabs_api_key) {
+      saved.elevenlabs_api_key = submitted.elevenlabs_api_key;
+    }
+
+    saved.provider_keys = providerKeys;
+    const requestedProv = String(submitted.provider || "").toLowerCase();
+    // Only persist an explicit provider if we actually have a key for it (or it's auto/ollama)
+    if (requestedProv === "auto" || requestedProv === "ollama" || (requestedProv && providerKeys[requestedProv])) {
+      saved.provider = requestedProv;
+    } else if (saved.last_provider && providerKeys[saved.last_provider]) {
+      saved.provider = saved.last_provider;
+    }
+    saved.model = submitted.model ?? saved.model ?? "";
+    saved.openai_base_url = submitted.openai_base_url ?? saved.openai_base_url ?? "";
+    saved.ollama_host = submitted.ollama_host ?? saved.ollama_host ?? "";
+    saved.tts_provider = submitted.tts_provider || saved.tts_provider || "auto";
+    saved.elevenlabs_tts_model = submitted.elevenlabs_tts_model || saved.elevenlabs_tts_model || "eleven_flash_v2_5";
+    saved.cloud_tts_voice = submitted.cloud_tts_voice ?? saved.cloud_tts_voice ?? "";
+
+    const hasAnyKey = Object.values(providerKeys).some(Boolean) || Boolean(saved.elevenlabs_api_key);
+    if (!hasAnyKey) return;
+    try {
+      localStorage.setItem(DEVICE_KEYS_STORAGE_KEY, JSON.stringify(saved));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function clearSavedDeviceKeys() {
+    state.failedSilentSyncLlm = "";
+    state.failedSilentSyncEleven = "";
+    try {
+      localStorage.removeItem(DEVICE_KEYS_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function updateKeyStatusHints(cfg = state.config) {
+    const saved = loadSavedDeviceKeys();
+    const providerKeys = saved.provider_keys || {};
+    const configured = Object.entries(cfg?.configured_providers || {})
+      .filter(([, ok]) => ok)
+      .map(([k]) => k);
+    const savedProvList = Object.entries(providerKeys)
+      .filter(([, v]) => Boolean(v))
+      .map(([k]) => k);
+    const preferredProv = saved.last_provider && providerKeys[saved.last_provider]
+      ? saved.last_provider
+      : savedProvList[0];
+    const llmFailed = Boolean(
+      preferredProv &&
+      state.failedSilentSyncLlm &&
+      state.failedSilentSyncLlm === llmKeySig(preferredProv, providerKeys[preferredProv])
+    );
+
+    const elKeyStatus = $("cfg-key-status");
+    if (elKeyStatus) {
+      if (configured.length) {
+        const rememberedNote = state.rememberKeys && configured.some((p) => Boolean(providerKeys[p]))
+          ? " (remembered on this device)"
+          : "";
+        elKeyStatus.textContent = `Configured: ${configured.join(", ")}${rememberedNote}`;
+      } else if (state.rememberKeys && savedProvList.length) {
+        elKeyStatus.textContent = llmFailed
+          ? `Saved key (${savedProvList.join(", ")}) could not be restored — re-enter it in Settings.`
+          : `Saved on this device (${savedProvList.join(", ")}) — restoring…`;
+      } else {
+        elKeyStatus.textContent = "No API keys configured yet (running Local Command Mode).";
+      }
+    }
+    const elevenReady = Boolean(cfg?.configured_tts_providers?.elevenlabs);
+    const elevenFailed = Boolean(
+      saved.elevenlabs_api_key &&
+      state.failedSilentSyncEleven &&
+      state.failedSilentSyncEleven === elevenKeySig(saved.elevenlabs_api_key)
+    );
+    const elElevenStatus = $("cfg-eleven-key-status");
+    if (elElevenStatus) {
+      if (elevenReady) {
+        elElevenStatus.textContent = state.rememberKeys && saved.elevenlabs_api_key
+          ? "ElevenLabs API key configured (remembered on this device)."
+          : "ElevenLabs API key configured on server (ready for expressive anime voices).";
+      } else if (state.rememberKeys && saved.elevenlabs_api_key) {
+        elElevenStatus.textContent = elevenFailed
+          ? "Saved ElevenLabs key could not be restored — re-enter it in Settings."
+          : "Saved ElevenLabs key on this device — restoring…";
+      } else {
+        elElevenStatus.textContent = "Optional: add your ElevenLabs key for ultra-expressive anime voices.";
+      }
+    }
+  }
+
   function pushLocalPrefsIfFreshServer(cfg) {
-    if (state.hasSyncedLocalVoicePrefs) return;
+    if (state.hasSyncedLocalVoicePrefs) return {};
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return {};
     state.hasSyncedLocalVoicePrefs = true;
     const savedMode = localStorage.getItem("jarvis_ui_mode");
     const savedLang = localStorage.getItem("jarvis_voice_language");
@@ -3654,8 +3967,78 @@
     if (savedCloudVoice && !cfg.cloud_tts_voice) {
       updates.cloud_tts_voice = savedCloudVoice;
     }
-    if (Object.keys(updates).length) {
-      wsSend({ type: "update_config", payload: updates });
+    return updates;
+  }
+
+  function syncSavedDeviceKeysIfMissing(cfg, extraUpdates = {}) {
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+    const updates = { ...(extraUpdates || {}) };
+    let syncingKeys = false;
+    let syncLlmSig = "";
+    let syncElevenSig = "";
+
+    if (state.rememberKeys && !state.silentKeySyncInFlight && (Date.now() - state.lastKeySyncAt) > 15000) {
+      const saved = loadSavedDeviceKeys();
+      const providerKeys = saved.provider_keys || {};
+      const preferredProv = saved.last_provider && providerKeys[saved.last_provider]
+        ? saved.last_provider
+        : Object.keys(providerKeys).find((p) => Boolean(providerKeys[p]));
+      const rawLlmSig = preferredProv ? llmKeySig(preferredProv, providerKeys[preferredProv]) : "";
+      const rawElevenSig = elevenKeySig(saved.elevenlabs_api_key);
+
+      const needLlmKey = Boolean(
+        preferredProv &&
+        !cfg?.configured_providers?.[preferredProv] &&
+        rawLlmSig &&
+        state.failedSilentSyncLlm !== rawLlmSig
+      );
+      const needElevenKey = Boolean(
+        saved.elevenlabs_api_key &&
+        !cfg?.configured_tts_providers?.elevenlabs &&
+        rawElevenSig &&
+        state.failedSilentSyncEleven !== rawElevenSig
+      );
+
+      if (needLlmKey) {
+        updates.api_key = providerKeys[preferredProv];
+        updates.api_key_provider = preferredProv;
+        syncLlmSig = rawLlmSig;
+        if (cfg?.mode === "local") {
+          const safeProv = (saved.provider === "auto" || saved.provider === preferredProv) ? saved.provider : preferredProv;
+          updates.provider = safeProv;
+          if (saved.model) updates.model = saved.model;
+          if (saved.openai_base_url) updates.openai_base_url = saved.openai_base_url;
+          if (saved.ollama_host) updates.ollama_host = saved.ollama_host;
+        }
+        syncingKeys = true;
+      }
+      if (needElevenKey) {
+        updates.elevenlabs_api_key = saved.elevenlabs_api_key;
+        syncElevenSig = rawElevenSig;
+        if (cfg?.tts_provider === "auto") {
+          if (saved.tts_provider && saved.tts_provider !== "auto") updates.tts_provider = saved.tts_provider;
+          if (saved.elevenlabs_tts_model) updates.elevenlabs_tts_model = saved.elevenlabs_tts_model;
+          if (saved.cloud_tts_voice && !cfg?.cloud_tts_voice) updates.cloud_tts_voice = saved.cloud_tts_voice;
+        }
+        syncingKeys = true;
+      } else if (needLlmKey && cfg?.tts_provider === "auto" && saved.tts_provider && saved.tts_provider !== "auto") {
+        updates.tts_provider = saved.tts_provider;
+      }
+    }
+
+    if (!Object.keys(updates).length) return;
+    if (syncingKeys) {
+      state.silentKeySyncInFlight = true;
+      state.lastKeySyncAt = Date.now();
+    }
+    const ok = sendConfigUpdate(
+      updates,
+      syncingKeys
+        ? { kind: "silent_sync", syncLlmSig, syncElevenSig }
+        : { kind: "prefs" }
+    );
+    if (!ok && syncingKeys) {
+      state.silentKeySyncInFlight = false;
     }
   }
 

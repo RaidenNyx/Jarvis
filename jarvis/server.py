@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from dataclasses import dataclass
+import hashlib
 import json
-import time
+import os
 from pathlib import Path
+import re
+import secrets
+import time
 from typing import Any
+from urllib.parse import urlparse
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -21,7 +27,7 @@ from .config import JarvisConfig
 from .store import JarvisStore
 from .telemetry import TimerManager, collect_system_telemetry
 from .tools import parse_due_timestamp
-from .voice import fetch_elevenlabs_voices, synthesize_speech, transcribe_audio
+from .voice import close_pooled_clients, fetch_elevenlabs_voices, synthesize_speech, transcribe_audio
 
 WEB_DIR = Path(__file__).parent / "web"
 
@@ -30,6 +36,67 @@ INDEX_CACHE_HEADERS = {
     "Pragma": "no-cache",
     "Expires": "0",
 }
+
+_SID_COOKIE = "jarvis_sid"
+_SID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+_MAX_ISOLATED_SESSIONS = 32
+_SESSION_COOKIE_MAX_AGE = 60 * 60 * 24 * 30  # 30 days
+
+
+def _is_same_origin(headers: Any) -> bool:
+    """Allow requests with no Origin header or matching Host/X-Forwarded-Host."""
+    origin = (headers.get("origin") or "").strip()
+    if not origin:
+        return True
+    parsed = urlparse(origin)
+    origin_host = (parsed.netloc or "").lower()
+    if not origin_host:
+        return False
+    allowed: set[str] = set()
+    for h in ("host", "x-forwarded-host"):
+        raw = (headers.get(h) or "").split(",")[0].strip().lower()
+        if raw:
+            allowed.add(raw)
+    return origin_host in allowed if allowed else False
+
+
+def _is_https_request(request: Request) -> bool:
+    if request.url.scheme == "https":
+        return True
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    return proto == "https"
+
+
+def _parse_retry_after_seconds(raw_err: str) -> int:
+    """Extract RetryInfo/retry-in duration from cloud TTS quota errors (clamped 60s..24h)."""
+    m = re.search(r"retryDelay['\"]?\s*[:=]\s*['\"]?(\d+)(?:\.\d+)?s", raw_err)
+    if m:
+        return max(60, min(86400, int(m.group(1))))
+    m2 = re.search(
+        r"retry in\s+(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+(?:\.\d+)?)\s*s)?",
+        raw_err,
+        re.I,
+    )
+    if m2 and any(m2.groups()):
+        hours = int(m2.group(1) or 0)
+        mins = int(m2.group(2) or 0)
+        secs = int(float(m2.group(3) or 0))
+        total = hours * 3600 + mins * 60 + secs
+        if total > 0:
+            return max(60, min(86400, total))
+    low = raw_err.lower()
+    if "per day" in low or "perday" in low:
+        return 3600
+    return 300
+
+
+def _format_wait_duration(seconds: int) -> str:
+    if seconds >= 3600:
+        hours = round(seconds / 3600, 1)
+        return f"~{hours:g}h"
+    if seconds >= 120:
+        return f"~{round(seconds / 60)} min"
+    return f"{seconds}s"
 
 
 class _RevalidatingStaticFiles(StaticFiles):
@@ -195,32 +262,121 @@ class JarvisHub:
         self.active_task = asyncio.create_task(_run())
 
 
+@dataclass
+class _ClientSession:
+    session_id: str
+    config: JarvisConfig
+    store: JarvisStore
+    timers: TimerManager
+    agent: JarvisAgent
+    hub: JarvisHub
+    last_used: float
+
+
 def create_app(
     config: JarvisConfig | None = None,
     *,
     store: JarvisStore | None = None,
     timers: TimerManager | None = None,
+    multi_user: bool | None = None,
 ) -> Starlette:
     """Create the configured Starlette ASGI application for Jarvis."""
-    cfg = config or JarvisConfig.from_env()
-    resolved_store = store or JarvisStore(cfg.data_dir)
+    base_cfg = config or JarvisConfig.from_env()
+    raw_mu = os.getenv("JARVIS_MULTI_USER", "").strip().lower()
+    multi_user_enabled = (
+        multi_user
+        if multi_user is not None
+        else (raw_mu in ("1", "true", "yes") if raw_mu else bool(os.getenv("K_SERVICE")))
+    )
+
+    resolved_store = store or JarvisStore(base_cfg.data_dir)
     resolved_timers = timers or TimerManager()
-    agent = JarvisAgent(cfg, store=resolved_store, timers=resolved_timers)
-    hub = JarvisHub(agent)
+    default_agent = JarvisAgent(base_cfg, store=resolved_store, timers=resolved_timers)
+    default_hub = JarvisHub(default_agent)
+    default_session = _ClientSession(
+        session_id="default",
+        config=base_cfg,
+        store=resolved_store,
+        timers=resolved_timers,
+        agent=default_agent,
+        hub=default_hub,
+        last_used=time.time(),
+    )
+    isolated_sessions: dict[str, _ClientSession] = {}
+
+    async def _get_session_by_id(sid: str) -> _ClientSession:
+        existing = isolated_sessions.get(sid)
+        if existing is not None:
+            existing.last_used = time.time()
+            return existing
+        while len(isolated_sessions) >= _MAX_ISOLATED_SESSIONS:
+            oldest_sid = min(isolated_sessions, key=lambda k: isolated_sessions[k].last_used)
+            old = isolated_sessions.pop(oldest_sid)
+            await old.hub.stop()
+        digest = hashlib.sha256(sid.encode("utf-8")).hexdigest()[:16]
+        s_cfg = base_cfg.model_copy(deep=True)
+        s_store = JarvisStore(base_cfg.data_dir / "sessions" / digest)
+        s_timers = TimerManager()
+        s_agent = JarvisAgent(s_cfg, store=s_store, timers=s_timers)
+        s_hub = JarvisHub(s_agent)
+        sess = _ClientSession(
+            session_id=sid,
+            config=s_cfg,
+            store=s_store,
+            timers=s_timers,
+            agent=s_agent,
+            hub=s_hub,
+            last_used=time.time(),
+        )
+        isolated_sessions[sid] = sess
+        return sess
+
+    async def _resolve_http_session(request: Request) -> tuple[_ClientSession, str | None]:
+        if not multi_user_enabled:
+            return default_session, None
+        raw_sid = (request.cookies.get(_SID_COOKIE) or "").strip()
+        if _SID_RE.match(raw_sid):
+            return await _get_session_by_id(raw_sid), None
+        new_sid = secrets.token_urlsafe(24)
+        return await _get_session_by_id(new_sid), new_sid
+
+    def _with_sid_cookie(resp: Response, request: Request, new_sid: str | None) -> Response:
+        if new_sid:
+            resp.set_cookie(
+                _SID_COOKIE,
+                new_sid,
+                max_age=_SESSION_COOKIE_MAX_AGE,
+                httponly=True,
+                samesite="lax",
+                secure=_is_https_request(request),
+                path="/",
+            )
+        return resp
+
+    def _reject_cross_origin(request: Request) -> JSONResponse | None:
+        if not _is_same_origin(request.headers):
+            return JSONResponse({"error": "Cross-origin request blocked."}, status_code=403)
+        return None
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette):
-        await hub.start()
+        if not multi_user_enabled:
+            await default_hub.start()
         try:
             yield
         finally:
-            await hub.stop()
+            await default_hub.stop()
+            for sess in list(isolated_sessions.values()):
+                await sess.hub.stop()
+            isolated_sessions.clear()
+            await close_pooled_clients()
 
-    async def index(_request: Request) -> Response:
+    async def index(request: Request) -> Response:
         index_file = WEB_DIR / "index.html"
         if not index_file.is_file():
             return JSONResponse({"error": "HUD frontend assets missing."}, status_code=500)
-        return FileResponse(index_file, headers=INDEX_CACHE_HEADERS)
+        _, new_sid = await _resolve_http_session(request)
+        return _with_sid_cookie(FileResponse(index_file, headers=INDEX_CACHE_HEADERS), request, new_sid)
 
     async def favicon(_request: Request) -> Response:
         svg = (
@@ -301,7 +457,7 @@ def create_app(
         )
 
     async def firebase_config(_request: Request) -> JSONResponse:
-        fb_path = cfg.workspace_dir / "firebase-applet-config.json"
+        fb_path = base_cfg.workspace_dir / "firebase-applet-config.json"
         if not fb_path.is_file():
             fb_path = Path(__file__).resolve().parent.parent / "firebase-applet-config.json"
         if not fb_path.is_file():
@@ -323,147 +479,210 @@ def create_app(
         )
         return JSONResponse({k: raw[k] for k in allowed_keys if k in raw})
 
-    async def health(_request: Request) -> JSONResponse:
-        return JSONResponse({"ok": True, "mode": agent.mode, "session_id": agent.session_id})
+    async def health(request: Request) -> JSONResponse:
+        sess, _ = await _resolve_http_session(request) if _SID_COOKIE in request.cookies else (default_session, None)
+        return JSONResponse({"ok": True, "mode": sess.agent.mode, "session_id": sess.agent.session_id, "multi_user": multi_user_enabled})
 
-    async def get_status(_request: Request) -> JSONResponse:
-        return JSONResponse(
-            {
-                **agent.status_snapshot(),
-                "config": cfg.public_dict(),
-                "server_uptime_seconds": int(time.time() - hub.started_at),
-            },
+    async def get_status(request: Request) -> JSONResponse:
+        sess, new_sid = await _resolve_http_session(request)
+        return _with_sid_cookie(
+            JSONResponse(
+                {
+                    **sess.agent.status_snapshot(),
+                    "config": sess.config.public_dict(),
+                    "server_uptime_seconds": int(time.time() - sess.hub.started_at),
+                },
+            ),
+            request,
+            new_sid,
         )
 
-    async def get_telemetry(_request: Request) -> JSONResponse:
-        return JSONResponse(hub.build_telemetry_payload())
+    async def get_telemetry(request: Request) -> JSONResponse:
+        sess, new_sid = await _resolve_http_session(request)
+        return _with_sid_cookie(JSONResponse(sess.hub.build_telemetry_payload()), request, new_sid)
 
     # --- Config ---
-    async def get_config(_request: Request) -> JSONResponse:
-        return JSONResponse(cfg.public_dict())
+    async def get_config(request: Request) -> JSONResponse:
+        sess, new_sid = await _resolve_http_session(request)
+        return _with_sid_cookie(JSONResponse(sess.config.public_dict()), request, new_sid)
 
-    async def update_config(request: Request) -> JSONResponse:
+    async def update_config(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
         try:
             body = await request.json()
         except Exception:
             return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
-        persist = bool(body.pop("persist", False))
+        persist = bool(body.pop("persist", False)) and not multi_user_enabled
         try:
-            cfg.apply_updates(body, persist=persist)
-            agent.rebuild_agent()
+            sess.config.apply_updates(body, persist=persist)
+            sess.agent.rebuild_agent()
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
-        payload = cfg.public_dict()
-        await hub.broadcast({"type": "config_updated", "config": payload, "status": agent.status_snapshot()})
-        return JSONResponse(payload)
+        payload = sess.config.public_dict()
+        await sess.hub.broadcast({"type": "config_updated", "config": payload, "status": sess.agent.status_snapshot()})
+        return _with_sid_cookie(JSONResponse(payload), request, new_sid)
 
     # --- Memories ---
-    async def list_memories(request: Request) -> JSONResponse:
+    async def list_memories(request: Request) -> Response:
+        sess, new_sid = await _resolve_http_session(request)
         q = request.query_params.get("q")
-        return JSONResponse({"items": resolved_store.list_memories(query=q)})
+        return _with_sid_cookie(JSONResponse({"items": sess.store.list_memories(query=q)}), request, new_sid)
 
-    async def create_memory(request: Request) -> JSONResponse:
+    async def create_memory(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
         try:
             body = await request.json()
-            item = resolved_store.add_memory(
+            item = sess.store.add_memory(
                 fact=str(body.get("fact", "")),
                 category=str(body.get("category", "general")),
             )
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
-        await hub.broadcast({"type": "data_sync", "memories": resolved_store.list_memories(limit=30)})
-        return JSONResponse(item, status_code=201)
+        await sess.hub.broadcast({"type": "data_sync", "memories": sess.store.list_memories(limit=30)})
+        return _with_sid_cookie(JSONResponse(item, status_code=201), request, new_sid)
 
-    async def delete_memory(request: Request) -> JSONResponse:
-        ok = resolved_store.delete_memory(request.path_params["item_id"])
-        await hub.broadcast({"type": "data_sync", "memories": resolved_store.list_memories(limit=30)})
-        return JSONResponse({"deleted": ok}, status_code=200 if ok else 404)
+    async def delete_memory(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
+        ok = sess.store.delete_memory(request.path_params["item_id"])
+        await sess.hub.broadcast({"type": "data_sync", "memories": sess.store.list_memories(limit=30)})
+        return _with_sid_cookie(JSONResponse({"deleted": ok}, status_code=200 if ok else 404), request, new_sid)
 
     # --- Notes ---
-    async def list_notes(request: Request) -> JSONResponse:
+    async def list_notes(request: Request) -> Response:
+        sess, new_sid = await _resolve_http_session(request)
         q = request.query_params.get("q")
-        return JSONResponse({"items": resolved_store.list_notes(query=q)})
+        return _with_sid_cookie(JSONResponse({"items": sess.store.list_notes(query=q)}), request, new_sid)
 
-    async def create_note(request: Request) -> JSONResponse:
+    async def create_note(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
         try:
             body = await request.json()
             content = str(body.get("content", ""))
             title = str(body.get("title") or content[:36] or "Quick Note")
-            item = resolved_store.add_note(title=title, content=content)
+            item = sess.store.add_note(title=title, content=content)
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
-        await hub.broadcast({"type": "data_sync", "notes": resolved_store.list_notes(limit=30)})
-        return JSONResponse(item, status_code=201)
+        await sess.hub.broadcast({"type": "data_sync", "notes": sess.store.list_notes(limit=30)})
+        return _with_sid_cookie(JSONResponse(item, status_code=201), request, new_sid)
 
-    async def delete_note(request: Request) -> JSONResponse:
-        ok = resolved_store.delete_note(request.path_params["item_id"])
-        await hub.broadcast({"type": "data_sync", "notes": resolved_store.list_notes(limit=30)})
-        return JSONResponse({"deleted": ok}, status_code=200 if ok else 404)
+    async def delete_note(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
+        ok = sess.store.delete_note(request.path_params["item_id"])
+        await sess.hub.broadcast({"type": "data_sync", "notes": sess.store.list_notes(limit=30)})
+        return _with_sid_cookie(JSONResponse({"deleted": ok}, status_code=200 if ok else 404), request, new_sid)
 
     # --- Reminders ---
-    async def list_reminders(_request: Request) -> JSONResponse:
-        return JSONResponse({"items": resolved_store.list_reminders(include_completed=True)})
+    async def list_reminders(request: Request) -> Response:
+        sess, new_sid = await _resolve_http_session(request)
+        return _with_sid_cookie(JSONResponse({"items": sess.store.list_reminders(include_completed=True)}), request, new_sid)
 
-    async def create_reminder(request: Request) -> JSONResponse:
+    async def create_reminder(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
+        await sess.hub.start()
         try:
             body = await request.json()
             due_raw = body.get("due_at") or body.get("due")
             parsed_due = parse_due_timestamp(str(due_raw)) if due_raw else None
-            item = resolved_store.add_reminder(text=str(body.get("text", "")), due_at=parsed_due)
+            item = sess.store.add_reminder(text=str(body.get("text", "")), due_at=parsed_due)
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
-        await hub.broadcast(
-            {"type": "data_sync", "reminders": resolved_store.list_reminders(include_completed=True)[:30]},
+        await sess.hub.broadcast(
+            {"type": "data_sync", "reminders": sess.store.list_reminders(include_completed=True)[:30]},
         )
-        return JSONResponse(item, status_code=201)
+        return _with_sid_cookie(JSONResponse(item, status_code=201), request, new_sid)
 
-    async def complete_reminder(request: Request) -> JSONResponse:
-        ok = resolved_store.complete_reminder(request.path_params["item_id"])
-        await hub.broadcast(
-            {"type": "data_sync", "reminders": resolved_store.list_reminders(include_completed=True)[:30]},
+    async def complete_reminder(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
+        ok = sess.store.complete_reminder(request.path_params["item_id"])
+        await sess.hub.broadcast(
+            {"type": "data_sync", "reminders": sess.store.list_reminders(include_completed=True)[:30]},
         )
-        return JSONResponse({"completed": ok}, status_code=200 if ok else 404)
+        return _with_sid_cookie(JSONResponse({"completed": ok}, status_code=200 if ok else 404), request, new_sid)
 
-    async def delete_reminder(request: Request) -> JSONResponse:
-        ok = resolved_store.delete_reminder(request.path_params["item_id"])
-        await hub.broadcast(
-            {"type": "data_sync", "reminders": resolved_store.list_reminders(include_completed=True)[:30]},
+    async def delete_reminder(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
+        ok = sess.store.delete_reminder(request.path_params["item_id"])
+        await sess.hub.broadcast(
+            {"type": "data_sync", "reminders": sess.store.list_reminders(include_completed=True)[:30]},
         )
-        return JSONResponse({"deleted": ok}, status_code=200 if ok else 404)
+        return _with_sid_cookie(JSONResponse({"deleted": ok}, status_code=200 if ok else 404), request, new_sid)
 
     # --- Timers ---
-    async def list_timers(_request: Request) -> JSONResponse:
-        return JSONResponse({"items": resolved_timers.list_active()})
+    async def list_timers(request: Request) -> Response:
+        sess, new_sid = await _resolve_http_session(request)
+        return _with_sid_cookie(JSONResponse({"items": sess.timers.list_active()}), request, new_sid)
 
-    async def create_timer(request: Request) -> JSONResponse:
+    async def create_timer(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
+        await sess.hub.start()
         try:
             body = await request.json()
-            item = resolved_timers.start(
+            item = sess.timers.start(
                 duration_seconds=int(body.get("seconds", 60)),
                 label=str(body.get("label", "Timer")),
             )
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
-        await hub.broadcast(hub.build_telemetry_payload())
-        return JSONResponse(item, status_code=201)
+        await sess.hub.broadcast(sess.hub.build_telemetry_payload())
+        return _with_sid_cookie(JSONResponse(item, status_code=201), request, new_sid)
 
-    async def delete_timer(request: Request) -> JSONResponse:
-        ok = resolved_timers.cancel(request.path_params["item_id"])
-        await hub.broadcast(hub.build_telemetry_payload())
-        return JSONResponse({"cancelled": ok}, status_code=200 if ok else 404)
+    async def delete_timer(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
+        ok = sess.timers.cancel(request.path_params["item_id"])
+        await sess.hub.broadcast(sess.hub.build_telemetry_payload())
+        return _with_sid_cookie(JSONResponse({"cancelled": ok}, status_code=200 if ok else 404), request, new_sid)
 
     # --- Sessions ---
-    async def list_sessions(_request: Request) -> JSONResponse:
-        return JSONResponse({"items": resolved_store.list_sessions()})
+    async def list_sessions(request: Request) -> Response:
+        sess, new_sid = await _resolve_http_session(request)
+        return _with_sid_cookie(JSONResponse({"items": sess.store.list_sessions()}), request, new_sid)
 
-    async def new_session(_request: Request) -> JSONResponse:
-        await hub.cancel_active_turn()
-        sid = agent.reset_session()
-        await hub.broadcast(hub.build_state_snapshot())
-        return JSONResponse({"session_id": sid})
+    async def new_session(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
+        await sess.hub.cancel_active_turn()
+        sid = sess.agent.reset_session()
+        await sess.hub.broadcast(sess.hub.build_state_snapshot())
+        return _with_sid_cookie(JSONResponse({"session_id": sid}), request, new_sid)
 
     # --- Voice ---
     async def voice_tts(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
         try:
             body = await request.json()
             text = str(body.get("text", "")).strip()
@@ -478,7 +697,7 @@ def create_app(
         try:
             audio = await synthesize_speech(
                 text,
-                cfg,
+                sess.config,
                 language=language,
                 preset=preset,
                 backend=backend,
@@ -486,48 +705,101 @@ def create_app(
             )
         except Exception as exc:
             import logging
-            logging.getLogger("jarvis.server").warning("Cloud TTS (%s) failed: %s", backend or cfg.active_tts_backend(), exc)
-            return JSONResponse({"mode": "browser", "warning": str(exc)})
+
+            used_backend = (backend or sess.config.active_tts_backend() or "cloud").strip().lower()
+            raw_err = str(exc)
+            logging.getLogger("jarvis.server").warning("Cloud TTS (%s) failed: %s", used_backend, raw_err)
+            low_err = raw_err.lower()
+            if "429" in low_err or "resource_exhausted" in low_err or "quota" in low_err or "rate limit" in low_err:
+                retry_after = _parse_retry_after_seconds(raw_err)
+                wait_label = _format_wait_duration(retry_after)
+                return _with_sid_cookie(
+                    JSONResponse(
+                        {
+                            "mode": "browser",
+                            "code": "quota_exceeded",
+                            "backend": used_backend,
+                            "retry_after_seconds": retry_after,
+                            "warning": f"{used_backend.title()} TTS quota reached (retry in {wait_label}) — using browser voice.",
+                        }
+                    ),
+                    request,
+                    new_sid,
+                )
+            short_msg = raw_err.split("{", 1)[0].strip(" .:-") or f"{used_backend.title()} TTS request failed"
+            return _with_sid_cookie(
+                JSONResponse(
+                    {
+                        "mode": "browser",
+                        "code": "tts_error",
+                        "backend": used_backend,
+                        "warning": short_msg[:140],
+                    }
+                ),
+                request,
+                new_sid,
+            )
         if audio is None:
-            return JSONResponse({"mode": "browser"})
-        return Response(
-            content=audio.audio_bytes,
-            media_type=audio.media_type,
-            headers={"X-Jarvis-TTS-Backend": audio.backend},
+            return _with_sid_cookie(JSONResponse({"mode": "browser"}), request, new_sid)
+        return _with_sid_cookie(
+            Response(
+                content=audio.audio_bytes,
+                media_type=audio.media_type,
+                headers={"X-Jarvis-TTS-Backend": audio.backend},
+            ),
+            request,
+            new_sid,
         )
 
-    async def voice_elevenlabs_voices(_request: Request) -> JSONResponse:
+    async def voice_elevenlabs_voices(request: Request) -> Response:
         from .config import CLOUD_VOICE_CATALOG
 
-        if not cfg.has_key("elevenlabs"):
-            return JSONResponse(
-                {
-                    "configured": False,
-                    "voices": [],
-                    "catalog": CLOUD_VOICE_CATALOG.get("elevenlabs", []),
-                }
+        sess, new_sid = await _resolve_http_session(request)
+        if not sess.config.has_key("elevenlabs"):
+            return _with_sid_cookie(
+                JSONResponse(
+                    {
+                        "configured": False,
+                        "voices": [],
+                        "catalog": CLOUD_VOICE_CATALOG.get("elevenlabs", []),
+                    }
+                ),
+                request,
+                new_sid,
             )
         try:
-            voices = await fetch_elevenlabs_voices(cfg)
+            voices = await fetch_elevenlabs_voices(sess.config)
         except Exception as exc:
-            return JSONResponse(
+            return _with_sid_cookie(
+                JSONResponse(
+                    {
+                        "configured": True,
+                        "error": f"Failed to fetch ElevenLabs voices: {exc}",
+                        "voices": [],
+                        "catalog": CLOUD_VOICE_CATALOG.get("elevenlabs", []),
+                    },
+                    status_code=502,
+                ),
+                request,
+                new_sid,
+            )
+        return _with_sid_cookie(
+            JSONResponse(
                 {
                     "configured": True,
-                    "error": f"Failed to fetch ElevenLabs voices: {exc}",
-                    "voices": [],
+                    "voices": voices,
                     "catalog": CLOUD_VOICE_CATALOG.get("elevenlabs", []),
-                },
-                status_code=502,
-            )
-        return JSONResponse(
-            {
-                "configured": True,
-                "voices": voices,
-                "catalog": CLOUD_VOICE_CATALOG.get("elevenlabs", []),
-            }
+                }
+            ),
+            request,
+            new_sid,
         )
 
-    async def voice_stt(request: Request) -> JSONResponse:
+    async def voice_stt(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
         try:
             form = await request.form()
             upload = form.get("file")
@@ -539,7 +811,7 @@ def create_app(
                 audio_bytes=audio_bytes,
                 filename=getattr(upload, "filename", "speech.webm") or "speech.webm",
                 content_type=getattr(upload, "content_type", "audio/webm") or "audio/webm",
-                config=cfg,
+                config=sess.config,
                 language=language,
             )
         except ValueError as exc:
@@ -547,17 +819,28 @@ def create_app(
         except Exception as exc:
             return JSONResponse({"error": f"Transcription failed: {exc}"}, status_code=502)
         if result is None:
-            return JSONResponse({"mode": "browser", "text": ""})
-        return JSONResponse(result)
+            return _with_sid_cookie(JSONResponse({"mode": "browser", "text": ""}), request, new_sid)
+        return _with_sid_cookie(JSONResponse(result), request, new_sid)
 
     # --- WebSocket ---
     async def ws_endpoint(websocket: WebSocket) -> None:
+        if not _is_same_origin(websocket.headers):
+            await websocket.close(code=1008)
+            return
+        if multi_user_enabled:
+            raw_sid = (websocket.cookies.get(_SID_COOKIE) or "").strip()
+            sid = raw_sid if _SID_RE.match(raw_sid) else secrets.token_urlsafe(24)
+            sess = await _get_session_by_id(sid)
+        else:
+            sess = default_session
+        await sess.hub.start()
         await websocket.accept()
-        hub.clients.add(websocket)
-        await websocket.send_text(json.dumps(hub.build_state_snapshot(), ensure_ascii=False, default=str))
+        sess.hub.clients.add(websocket)
+        await websocket.send_text(json.dumps(sess.hub.build_state_snapshot(), ensure_ascii=False, default=str))
         try:
             while True:
                 raw_msg = await websocket.receive_text()
+                sess.last_used = time.time()
                 try:
                     msg = json.loads(raw_msg)
                 except json.JSONDecodeError:
@@ -569,99 +852,106 @@ def create_app(
                     text = str(msg.get("text", "")).strip()
                     source = "voice" if msg.get("source") == "voice" else "text"
                     if text:
-                        await hub.launch_message_turn(text, source=source)
+                        await sess.hub.launch_message_turn(text, source=source)
                 elif msg_type == "confirm":
                     reply_id = str(msg.get("reply_id", ""))
                     decisions = msg.get("decisions", [])
                     if reply_id and isinstance(decisions, list):
-                        await hub.launch_confirm_turn(reply_id, decisions)
+                        await sess.hub.launch_confirm_turn(reply_id, decisions)
                 elif msg_type == "interrupt":
-                    await hub.cancel_active_turn()
+                    await sess.hub.cancel_active_turn()
                 elif msg_type == "set_permission_mode":
                     mode = str(msg.get("mode", "default"))
-                    applied = agent.set_permission_mode(mode)
-                    await hub.broadcast(
+                    applied = sess.agent.set_permission_mode(mode)
+                    await sess.hub.broadcast(
                         {
                             "type": "config_updated",
-                            "config": cfg.public_dict(),
-                            "status": agent.status_snapshot(),
+                            "config": sess.config.public_dict(),
+                            "status": sess.agent.status_snapshot(),
                             "permission_mode": applied,
                         },
                     )
                 elif msg_type == "new_session":
-                    await hub.cancel_active_turn()
-                    agent.reset_session()
-                    await hub.broadcast(hub.build_state_snapshot())
+                    await sess.hub.cancel_active_turn()
+                    sess.agent.reset_session()
+                    await sess.hub.broadcast(sess.hub.build_state_snapshot())
                 elif msg_type == "create_timer":
                     try:
-                        resolved_timers.start(
+                        sess.timers.start(
                             duration_seconds=int(msg.get("seconds", 60)),
                             label=str(msg.get("label", "Timer")),
                         )
-                        await hub.broadcast(hub.build_telemetry_payload())
+                        await sess.hub.broadcast(sess.hub.build_telemetry_payload())
                     except Exception as exc:
                         await websocket.send_text(json.dumps({"type": "error_toast", "message": str(exc)}))
                 elif msg_type == "delete_timer":
-                    resolved_timers.cancel(str(msg.get("id", "")))
-                    await hub.broadcast(hub.build_telemetry_payload())
+                    sess.timers.cancel(str(msg.get("id", "")))
+                    await sess.hub.broadcast(sess.hub.build_telemetry_payload())
                 elif msg_type == "create_reminder":
                     try:
                         due_raw = msg.get("due_at") or msg.get("due")
                         parsed_due = parse_due_timestamp(str(due_raw)) if due_raw else None
-                        resolved_store.add_reminder(text=str(msg.get("text", "")), due_at=parsed_due)
-                        await hub.broadcast(
-                            {"type": "data_sync", "reminders": resolved_store.list_reminders(include_completed=True)[:30]},
+                        sess.store.add_reminder(text=str(msg.get("text", "")), due_at=parsed_due)
+                        await sess.hub.broadcast(
+                            {"type": "data_sync", "reminders": sess.store.list_reminders(include_completed=True)[:30]},
                         )
                     except Exception as exc:
                         await websocket.send_text(json.dumps({"type": "error_toast", "message": str(exc)}))
                 elif msg_type == "complete_reminder":
-                    resolved_store.complete_reminder(str(msg.get("id", "")))
-                    await hub.broadcast(
-                        {"type": "data_sync", "reminders": resolved_store.list_reminders(include_completed=True)[:30]},
+                    sess.store.complete_reminder(str(msg.get("id", "")))
+                    await sess.hub.broadcast(
+                        {"type": "data_sync", "reminders": sess.store.list_reminders(include_completed=True)[:30]},
                     )
                 elif msg_type == "delete_reminder":
-                    resolved_store.delete_reminder(str(msg.get("id", "")))
-                    await hub.broadcast(
-                        {"type": "data_sync", "reminders": resolved_store.list_reminders(include_completed=True)[:30]},
+                    sess.store.delete_reminder(str(msg.get("id", "")))
+                    await sess.hub.broadcast(
+                        {"type": "data_sync", "reminders": sess.store.list_reminders(include_completed=True)[:30]},
                     )
                 elif msg_type == "create_memory":
                     try:
-                        resolved_store.add_memory(
+                        sess.store.add_memory(
                             fact=str(msg.get("fact", "")),
                             category=str(msg.get("category", "general")),
                         )
-                        await hub.broadcast({"type": "data_sync", "memories": resolved_store.list_memories(limit=30)})
+                        await sess.hub.broadcast({"type": "data_sync", "memories": sess.store.list_memories(limit=30)})
                     except Exception as exc:
                         await websocket.send_text(json.dumps({"type": "error_toast", "message": str(exc)}))
                 elif msg_type == "delete_memory":
-                    resolved_store.delete_memory(str(msg.get("id", "")))
-                    await hub.broadcast({"type": "data_sync", "memories": resolved_store.list_memories(limit=30)})
+                    sess.store.delete_memory(str(msg.get("id", "")))
+                    await sess.hub.broadcast({"type": "data_sync", "memories": sess.store.list_memories(limit=30)})
                 elif msg_type == "create_note":
                     try:
                         content = str(msg.get("content", ""))
                         title = str(msg.get("title") or content[:36] or "Quick Note")
-                        resolved_store.add_note(title=title, content=content)
-                        await hub.broadcast({"type": "data_sync", "notes": resolved_store.list_notes(limit=30)})
+                        sess.store.add_note(title=title, content=content)
+                        await sess.hub.broadcast({"type": "data_sync", "notes": sess.store.list_notes(limit=30)})
                     except Exception as exc:
                         await websocket.send_text(json.dumps({"type": "error_toast", "message": str(exc)}))
                 elif msg_type == "delete_note":
-                    resolved_store.delete_note(str(msg.get("id", "")))
-                    await hub.broadcast({"type": "data_sync", "notes": resolved_store.list_notes(limit=30)})
+                    sess.store.delete_note(str(msg.get("id", "")))
+                    await sess.hub.broadcast({"type": "data_sync", "notes": sess.store.list_notes(limit=30)})
                 elif msg_type == "update_config":
                     updates = dict(msg.get("payload") or msg.get("updates") or {})
-                    persist = bool(updates.pop("persist", False))
+                    req_id = msg.get("req_id")
+                    persist = bool(updates.pop("persist", False)) and not multi_user_enabled
                     try:
-                        cfg.apply_updates(updates, persist=persist)
-                        agent.rebuild_agent()
-                        pub = cfg.public_dict()
-                        await hub.broadcast({"type": "config_updated", "config": pub, "status": agent.status_snapshot()})
-                        await websocket.send_text(json.dumps({"type": "config_ack", "ok": True, "config": pub}))
+                        sess.config.apply_updates(updates, persist=persist)
+                        sess.agent.rebuild_agent()
+                        pub = sess.config.public_dict()
+                        await sess.hub.broadcast({"type": "config_updated", "config": pub, "status": sess.agent.status_snapshot()})
+                        ack: dict[str, Any] = {"type": "config_ack", "ok": True, "config": pub}
+                        if req_id is not None:
+                            ack["req_id"] = str(req_id)
+                        await websocket.send_text(json.dumps(ack))
                     except Exception as exc:
-                        await websocket.send_text(json.dumps({"type": "config_ack", "ok": False, "error": str(exc)}))
+                        ack_err: dict[str, Any] = {"type": "config_ack", "ok": False, "error": str(exc)}
+                        if req_id is not None:
+                            ack_err["req_id"] = str(req_id)
+                        await websocket.send_text(json.dumps(ack_err))
         except WebSocketDisconnect:
             pass
         finally:
-            hub.clients.discard(websocket)
+            sess.hub.clients.discard(websocket)
 
     routes = [
         Route("/", index, methods=["GET"]),
@@ -699,6 +989,6 @@ def create_app(
     ]
 
     app = Starlette(debug=False, routes=routes, lifespan=lifespan)
-    app.state.jarvis_hub = hub
-    app.state.jarvis_agent = agent
+    app.state.jarvis_hub = default_hub
+    app.state.jarvis_agent = default_agent
     return app
