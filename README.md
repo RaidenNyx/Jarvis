@@ -8,7 +8,7 @@
 
 <p>
   <a href="https://jarvis-hud.cloud.run"><img src="https://img.shields.io/badge/LIVE_DEMO-jarvis--hud.cloud.run-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=38daf8" alt="Live Demo" /></a>
-  <a href="https://jarvis-hud.cloud.run/download/jarvis-v1.4.4.apk"><img src="https://img.shields.io/badge/ANDROID_APK-v1.4.4-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Download Android APK" /></a>
+  <a href="https://jarvis-hud.cloud.run/download/jarvis-v1.4.8.apk"><img src="https://img.shields.io/badge/ANDROID_APK-v1.4.8-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Download Android APK" /></a>
   <a href="https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.8"><img src="https://img.shields.io/badge/RELEASE-v1.4.8-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Release v1.4.8" /></a>
   <img src="https://img.shields.io/badge/PYTHON-3.12%2B-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=38daf8" alt="Python 3.12+" />
   <img src="https://img.shields.io/badge/AGENTSCOPE-2.0-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=5ee7ff" alt="AgentScope 2.0" />
@@ -18,7 +18,7 @@
 
 <p>
   <a href="https://jarvis-hud.cloud.run"><strong>Live Demo</strong></a> ·
-  <a href="https://jarvis-hud.cloud.run/download/jarvis-v1.4.4.apk"><strong>Android APK</strong></a> ·
+  <a href="https://jarvis-hud.cloud.run/download/jarvis-v1.4.8.apk"><strong>Android APK</strong></a> ·
   <a href="#capabilities">Capabilities</a> ·
   <a href="#voice--media-commands">Commands</a> ·
   <a href="#quick-start">Quick Start</a> ·
@@ -147,7 +147,7 @@ uv run jarvis --port 8080 --no-browser
 uv run jarvis --cli
 ```
 
-> **Android App (TWA)**: Download the signed APK directly at [`jarvis-v1.4.4.apk`](https://jarvis-hud.cloud.run/download/jarvis-v1.4.4.apk) (`com.raidennyx.jarvis`, Digital Asset Links verified, launcher shortcuts included) and allow **Install unknown apps** when prompted. Live web updates appear automatically without reinstalling.
+> **Android App (TWA)**: Download the signed APK directly at [`jarvis-v1.4.8.apk`](https://jarvis-hud.cloud.run/download/jarvis-v1.4.8.apk) (`com.raidennyx.jarvis`, Digital Asset Links verified, launcher shortcuts included) and allow **Install unknown apps** when prompted. Live web updates appear automatically without reinstalling.
 >
 > **Voice & local PC tip**: Use Chrome, Edge, or Safari for built-in Web Speech recognition (`SpeechRecognition`). On mobile, tap the orb for push-to-talk (mobile browsers restrict continuous wake-word listening). Direct launching of raw desktop apps (Calculator, Notepad, File Explorer, Settings) requires running `uv run python main.py` locally; on `jarvis-hud.cloud.run`, websites and apps with URI schemes open via new tabs and one-tap deep-link pills.
 
@@ -248,7 +248,7 @@ jarvis/
 
 | Version | Highlights |
 | --- | --- |
-| [**v1.4.8**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.8) *(Latest)* | Removed ElevenLabs across backend, HUD, docs &amp; tests (with safe legacy `"elevenlabs"` → `"auto"` fallback &amp; `localStorage` cleanup), plus full-repo bug audit fixes: `.env` `unset_key`, `/api/health` cookie leak fix, Local Mode `set_ui_mode` config sync, modulo/factorial/exponent math guards, briefing weather error guard &amp; tighter fallback regexes, account-switch OAuth token clearing, YouTube/Spotify player race &amp; status fixes, speech/history/offline-sync/Calendar all-day/reminder fixes *(auto-loaded by `v1.4.4` APK)* |
+| [**v1.4.8**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.8) *(Latest)* | Removed ElevenLabs across backend, HUD, docs &amp; tests (with safe legacy `"elevenlabs"` → `"auto"` fallback &amp; `localStorage` cleanup), plus full-repo bug audit fixes: `.env` `unset_key`, `/api/health` cookie leak fix, Local Mode `set_ui_mode` config sync, modulo/factorial/exponent math guards, briefing weather error guard &amp; tighter fallback regexes, account-switch OAuth token clearing, YouTube/Spotify player race &amp; status fixes, speech/history/offline-sync/Calendar all-day/reminder fixes (`v1.4.8` APK) |
 | [**v1.4.7**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.7) | Fixed silent audio/TTS playback: guarded `SILENT_WAV` unlock race on `sharedAudio`, preserved `speakingToken` across cloud→browser fallback so remaining chunks aren't dropped, checked both queues in `REPLY_END`, added `speechSynthesis.resume()` + Android `80ms` post-cancel delay, explicitly unmuted `sharedAudio`, and fell back through free zero-quota Edge Neural TTS before browser SpeechSynthesis *(auto-loaded by `v1.4.4` APK)* |
 | [**v1.4.6**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.6) | Registered `email_check` and `calendar_check` as AgentScope tools in `build_toolkit()` &amp; system prompt so LLM mode triggers Gmail/Calendar lookups instead of refusing access, broadened Local Mode phrasings (`"tell me my mails"`, `"read my mail"`), queued spoken summaries of top 3 emails/events after replies, and surfaced real Google API `403` errors *(auto-loaded by `v1.4.4` APK)* |
 | [**v1.4.5**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.5) | Fixed Classic J.A.R.V.I.S. mode continuing to speak Japanese after switching back from Anime Mode: `CRITICAL RESPONSE LANGUAGE` + `MODE JUST SWITCHED` end-of-prompt override, immediate server-side `set_ui_mode` config sync, poisoned `jarvis_jarvis_lang` scrub/guard, stop lingering TTS on mode switch, and fresh-server sync guard *(auto-loaded by `v1.4.4` APK)* |

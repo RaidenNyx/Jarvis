@@ -22,8 +22,8 @@ android {
         applicationId = "com.raidennyx.jarvis"
         minSdk = 24
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.4.4"
+        versionCode = 8
+        versionName = "1.4.8"
 
         manifestPlaceholders["hostName"] = "jarvis-hud.cloud.run"
         manifestPlaceholders["defaultUrl"] = "https://jarvis-hud.cloud.run/"
