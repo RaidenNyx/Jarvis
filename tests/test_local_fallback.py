@@ -72,3 +72,9 @@ async def test_local_commands(tmp_path: Path) -> None:
 
     r_mail = await handle_local_command("check my emails", services)
     assert r_mail.tool_name == "email_check"
+
+    r_mail2 = await handle_local_command("tell me my mails", services)
+    assert r_mail2.tool_name == "email_check"
+
+    r_mail3 = await handle_local_command("read my mail", services)
+    assert r_mail3.tool_name == "email_check"

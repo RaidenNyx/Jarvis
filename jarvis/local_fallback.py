@@ -657,14 +657,14 @@ async def handle_local_command(
             )
 
     # Google Calendar / Gmail read-only checks (fulfilled client-side when Workspace is linked)
-    if re.search(r"\b(my calendar|my schedule|what'?s on my schedule|upcoming events|today'?s events|calendar events)\b", low):
+    if re.search(r"\b(my calendar|my schedule|what'?s on my (?:schedule|calendar)|tell me my (?:schedule|calendar)|upcoming events|today'?s events|calendar events)\b", low):
         return LocalCommandResult(
             reply=f"Checking your Google Calendar, {user_name}.",
             tool_name="calendar_check",
             tool_args={},
             tool_output={"action": "calendar_check"},
         )
-    if re.search(r"\b(check my (?:e-?mail|emails|gmail|inbox)|latest (?:e-?mail|emails)|my (?:e-?mail|emails|inbox)|unread (?:e-?mail|emails))\b", low):
+    if re.search(r"\b((?:check|read|show|tell me|get|fetch|list|what are)\s+(?:my\s+)?(?:e-?mails?|mails?|gmail|inbox)|(?:latest|recent|new|unread|any(?:\s+new)?)\s+(?:e-?mails?|mails?|gmail|inbox)|my\s+(?:e-?mails?|mails?|gmail|inbox))\b", low):
         return LocalCommandResult(
             reply=f"Checking your latest Gmail messages, {user_name}.",
             tool_name="email_check",

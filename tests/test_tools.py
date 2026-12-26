@@ -161,6 +161,8 @@ async def test_toolkit_schemas_and_permissions(tmp_path: Path) -> None:
         "get_datetime",
         "get_system_stats",
         "get_news",
+        "calendar_check",
+        "email_check",
         "calculate",
         "remember_fact",
         "add_reminder",

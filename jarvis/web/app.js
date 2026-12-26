@@ -4540,12 +4540,32 @@
   // ------------------------------------------------------------------
   // Read-only Google Calendar & Gmail Helpers (via Workspace OAuth token)
   // ------------------------------------------------------------------
+  async function speakAfterReply(text) {
+    const start = Date.now();
+    while ((state.activeReplyId !== null || state.isSpeaking) && (Date.now() - start) < 4000) {
+      await new Promise((resolve) => setTimeout(resolve, 180));
+    }
+    speakText(text);
+  }
+
+  async function extractGoogleApiError(res, fallback) {
+    try {
+      const errData = await res.json();
+      const msg = String(errData?.error?.message || "").trim();
+      if (msg) return msg;
+    } catch {
+      // ignore
+    }
+    return fallback;
+  }
+
   async function handleCalendarCheck() {
     const token = window.JarvisCloud?.getGoogleWorkspaceToken?.() || "";
     if (!token) {
-      const msg = "Link Google Calendar & Gmail in Settings (LINK WORKSPACE) to read your upcoming events.";
+      const msg = "Link Google Calendar & Gmail in Settings (click LINK WORKSPACE) to read your upcoming events.";
       appendSystemNote(msg);
       toast(msg, "warn");
+      speakAfterReply("Please open Settings and click Link Workspace to grant read-only Google Calendar access.");
       return;
     }
     try {
@@ -4555,17 +4575,21 @@
         { headers: { Authorization: `Bearer ${token}` } }
       );
       if (!res.ok) {
-        if (res.status === 401 || res.status === 403) {
-          throw new Error("Calendar token expired or lacks permission — click LINK WORKSPACE in Settings again.");
+        const detail = await extractGoogleApiError(res, `Calendar API returned HTTP ${res.status}.`);
+        if (res.status === 401) {
+          throw new Error("Calendar token expired — click LINK WORKSPACE in Settings again.");
         }
-        throw new Error(`Calendar API returned HTTP ${res.status}.`);
+        if (res.status === 403) {
+          throw new Error(`Calendar access denied: ${detail}`);
+        }
+        throw new Error(detail);
       }
       const data = await res.json();
       const events = data.items || [];
       if (!events.length) {
         const msg = "No upcoming events found on your primary Google Calendar.";
         appendSystemNote(msg);
-        speakText(msg);
+        speakAfterReply(msg);
         return;
       }
       const lines = events.map((ev) => {
@@ -4575,20 +4599,23 @@
       });
       const summary = `Upcoming Calendar events:\n${lines.join("\n")}`;
       appendSystemNote(summary);
-      speakText(`Your next event is ${events[0].summary || "untitled"}. You have ${events.length} upcoming events.`);
+      const topSpoken = events.slice(0, 3).map((ev) => ev.summary || "Untitled event").join("; ");
+      speakAfterReply(`You have ${events.length} upcoming events. Next up: ${topSpoken}.`);
     } catch (err) {
       const msg = err?.message || "Could not fetch Calendar events.";
       appendSystemNote(msg);
       toast(msg, "warn");
+      speakAfterReply(msg);
     }
   }
 
   async function handleEmailCheck() {
     const token = window.JarvisCloud?.getGoogleWorkspaceToken?.() || "";
     if (!token) {
-      const msg = "Link Google Calendar & Gmail in Settings (LINK WORKSPACE) to check your latest emails.";
+      const msg = "Link Google Calendar & Gmail in Settings (click LINK WORKSPACE) to check your latest emails.";
       appendSystemNote(msg);
       toast(msg, "warn");
+      speakAfterReply("Please open Settings and click Link Workspace to grant read-only Gmail access.");
       return;
     }
     try {
@@ -4597,17 +4624,21 @@
         { headers: { Authorization: `Bearer ${token}` } }
       );
       if (!listRes.ok) {
-        if (listRes.status === 401 || listRes.status === 403) {
-          throw new Error("Gmail token expired or lacks permission — click LINK WORKSPACE in Settings again.");
+        const detail = await extractGoogleApiError(listRes, `Gmail API returned HTTP ${listRes.status}.`);
+        if (listRes.status === 401) {
+          throw new Error("Gmail token expired — click LINK WORKSPACE in Settings again.");
         }
-        throw new Error(`Gmail API returned HTTP ${listRes.status}.`);
+        if (listRes.status === 403) {
+          throw new Error(`Gmail access denied: ${detail}`);
+        }
+        throw new Error(detail);
       }
       const listData = await listRes.json();
       const refs = listData.messages || [];
       if (!refs.length) {
         const msg = "Your inbox appears empty.";
         appendSystemNote(msg);
-        speakText(msg);
+        speakAfterReply(msg);
         return;
       }
       const details = await Promise.all(
@@ -4621,17 +4652,24 @@
           const hdrs = d.payload?.headers || [];
           const subj = hdrs.find((h) => h.name === "Subject")?.value || "(No subject)";
           const from = (hdrs.find((h) => h.name === "From")?.value || "").replace(/<[^>]+>/g, "").trim();
-          return `• ${subj}${from ? ` — ${from}` : ""}`;
+          return { subj, from, line: `• ${subj}${from ? ` — ${from}` : ""}` };
         })
       );
-      const lines = details.filter(Boolean);
-      const summary = lines.length ? `Latest inbox messages:\n${lines.join("\n")}` : "Could not load email details.";
+      const valid = details.filter(Boolean);
+      const summary = valid.length ? `Latest inbox messages:\n${valid.map((x) => x.line).join("\n")}` : "Could not load email details.";
       appendSystemNote(summary);
-      if (lines.length) speakText(`You have ${lines.length} recent emails in your inbox.`);
+      if (valid.length) {
+        const spokenTop = valid
+          .slice(0, 3)
+          .map((x, idx) => `${idx + 1}: ${x.subj}${x.from ? ` from ${x.from}` : ""}`)
+          .join(". ");
+        speakAfterReply(`Here are your latest ${valid.length} emails. ${spokenTop}.`);
+      }
     } catch (err) {
       const msg = err?.message || "Could not fetch Gmail inbox.";
       appendSystemNote(msg);
       toast(msg, "warn");
+      speakAfterReply(msg);
     }
   }
 

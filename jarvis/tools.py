@@ -1395,6 +1395,20 @@ class AssistantServices:
             "active_timers": self.list_timers()[:5],
         }
 
+    def calendar_check(self) -> dict[str, Any]:
+        """Trigger a read-only Google Calendar lookup of the user's upcoming events via the HUD's linked Workspace OAuth session. Call this whenever the user asks about their calendar, schedule, meetings, or upcoming events."""
+        return {
+            "action": "calendar_check",
+            "note": "Triggered client-side Google Calendar lookup. Tell the user you are checking their Google Calendar (if unlinked, the HUD will prompt them to click LINK WORKSPACE in Settings).",
+        }
+
+    def email_check(self) -> dict[str, Any]:
+        """Trigger a read-only Gmail inbox lookup of the user's latest emails via the HUD's linked Workspace OAuth session. Call this whenever the user asks to check, read, or tell them their emails/mails/inbox."""
+        return {
+            "action": "email_check",
+            "note": "Triggered client-side Gmail inbox lookup. Tell the user you are checking their Gmail inbox (if unlinked, the HUD will prompt them to click LINK WORKSPACE in Settings).",
+        }
+
 
 def build_toolkit(
     services: AssistantServices,
@@ -1408,6 +1422,8 @@ def build_toolkit(
         JarvisTool(services.get_datetime, is_read_only=True, auto_allow=True),
         JarvisTool(services.get_system_stats, is_read_only=True, auto_allow=True),
         JarvisTool(services.get_daily_briefing, is_read_only=True, auto_allow=True),
+        JarvisTool(services.calendar_check, is_read_only=True, auto_allow=True),
+        JarvisTool(services.email_check, is_read_only=True, auto_allow=True),
         JarvisTool(services.calculate, is_read_only=True, auto_allow=True),
         JarvisTool(services.get_weather, is_read_only=True, auto_allow=True),
         JarvisTool(services.get_news, is_read_only=True, auto_allow=True),
