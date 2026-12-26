@@ -3317,7 +3317,12 @@
     state.selectedVoiceName = "";
     localStorage.setItem("jarvis_voice_language", state.voiceLanguage);
     localStorage.setItem("jarvis_voice_name", "");
-    localStorage.setItem(state.uiMode === "anime" ? "jarvis_anime_lang" : "jarvis_jarvis_lang", state.voiceLanguage);
+    const lowLang = state.voiceLanguage.toLowerCase();
+    if (state.uiMode === "anime" && lowLang.startsWith("ja")) {
+      localStorage.setItem("jarvis_anime_lang", state.voiceLanguage);
+    } else if (state.uiMode !== "anime" && lowLang !== "auto" && !lowLang.startsWith("ja")) {
+      localStorage.setItem("jarvis_jarvis_lang", state.voiceLanguage);
+    }
     if (state.recognition) state.recognition.lang = preferredRecLang();
     if (state.hudState === "idle" && state.wakeWordEnabled) {
       setHudState("idle", idleWakeHint());
@@ -3853,14 +3858,19 @@
   ) {
     const nextMode = mode === "anime" ? "anime" : "jarvis";
     const prevMode = state.uiMode;
+    if (!speakSample) stopSpeaking();
     if (prevMode !== nextMode) {
       if (prevMode === "anime" && state.voicePreset.startsWith("anime_")) {
         localStorage.setItem("jarvis_anime_preset", state.voicePreset);
       } else if (prevMode === "jarvis" && !state.voicePreset.startsWith("anime_")) {
         localStorage.setItem("jarvis_jarvis_preset", state.voicePreset);
       }
-      if (state.voiceLanguage) {
-        localStorage.setItem(prevMode === "anime" ? "jarvis_anime_lang" : "jarvis_jarvis_lang", state.voiceLanguage);
+      const prevLang = (state.voiceLanguage || "").trim();
+      const prevLow = prevLang.toLowerCase();
+      if (prevMode === "anime" && prevLow.startsWith("ja")) {
+        localStorage.setItem("jarvis_anime_lang", prevLang);
+      } else if (prevMode === "jarvis" && prevLang && prevLow !== "auto" && !prevLow.startsWith("ja")) {
+        localStorage.setItem("jarvis_jarvis_lang", prevLang);
       }
     }
     state.uiMode = nextMode;
@@ -3886,11 +3896,24 @@
       localStorage.setItem("jarvis_jarvis_preset", nextPreset);
     }
 
-    const savedModeLang = localStorage.getItem(nextMode === "anime" ? "jarvis_anime_lang" : "jarvis_jarvis_lang") || "";
+    const modeLangKey = nextMode === "anime" ? "jarvis_anime_lang" : "jarvis_jarvis_lang";
+    let savedModeLang = (localStorage.getItem(modeLangKey) || "").trim();
+    if (nextMode === "jarvis" && savedModeLang && (savedModeLang.toLowerCase().startsWith("ja") || savedModeLang.toLowerCase() === "auto")) {
+      localStorage.removeItem("jarvis_jarvis_lang");
+      savedModeLang = "";
+    } else if (nextMode === "anime" && savedModeLang && !savedModeLang.toLowerCase().startsWith("ja")) {
+      localStorage.removeItem("jarvis_anime_lang");
+      savedModeLang = "";
+    }
     const nextLanguage = (languageOverride || "").trim() || savedModeLang || (nextMode === "anime" ? "ja-JP" : "en-GB");
     state.voiceLanguage = nextLanguage;
     localStorage.setItem("jarvis_voice_language", nextLanguage);
-    localStorage.setItem(nextMode === "anime" ? "jarvis_anime_lang" : "jarvis_jarvis_lang", nextLanguage);
+    const nextLow = nextLanguage.toLowerCase();
+    if (nextMode === "anime" && nextLow.startsWith("ja")) {
+      localStorage.setItem("jarvis_anime_lang", nextLanguage);
+    } else if (nextMode === "jarvis" && nextLow !== "auto" && !nextLow.startsWith("ja")) {
+      localStorage.setItem("jarvis_jarvis_lang", nextLanguage);
+    }
     if ($("cfg-voice-language")) $("cfg-voice-language").value = nextLanguage;
     if (state.recognition) state.recognition.lang = preferredRecLang();
 
@@ -4138,7 +4161,8 @@
     if (savedMode && (savedMode === "anime" || savedMode === "jarvis") && cfg.ui_mode === "jarvis" && savedMode !== cfg.ui_mode) {
       updates.ui_mode = savedMode;
     }
-    if (savedLang && cfg.voice_language === "auto" && savedLang !== "auto") {
+    const staleClassicJa = savedMode === "jarvis" && savedLang && savedLang.toLowerCase().startsWith("ja");
+    if (savedLang && cfg.voice_language === "auto" && savedLang !== "auto" && !staleClassicJa) {
       updates.voice_language = savedLang;
     }
     if (savedPreset && cfg.voice_preset === "jarvis" && savedPreset !== "jarvis") {
@@ -4902,7 +4926,20 @@
     }
   });
 
-  // Boot
+  // Boot — scrub any poisoned Classic Mode Japanese/auto language from earlier builds
+  const storedClassicLang = (localStorage.getItem("jarvis_jarvis_lang") || "").trim().toLowerCase();
+  if (storedClassicLang && (storedClassicLang.startsWith("ja") || storedClassicLang === "auto")) {
+    localStorage.removeItem("jarvis_jarvis_lang");
+  }
+  const storedAnimeLang = (localStorage.getItem("jarvis_anime_lang") || "").trim().toLowerCase();
+  if (storedAnimeLang && !storedAnimeLang.startsWith("ja")) {
+    localStorage.removeItem("jarvis_anime_lang");
+  }
+  if (state.uiMode === "jarvis" && (state.voiceLanguage || "").toLowerCase().startsWith("ja") && storedClassicLang.startsWith("ja")) {
+    state.voiceLanguage = "en-GB";
+    localStorage.setItem("jarvis_voice_language", "en-GB");
+    localStorage.setItem("jarvis_jarvis_lang", "en-GB");
+  }
   updateThemeToggleButton();
   syncVoiceButtons();
   restoreChatHistory();

@@ -584,3 +584,25 @@ async def test_elevenlabs_tts_and_ui_mode_routing(tmp_path: Path) -> None:
     toolkit = build_toolkit(services, workspace_dir=tmp_path, include_workspace_tools=False)
     compact_names = {s["function"]["name"] for s in await toolkit.get_tool_schemas()}
     assert "set_ui_mode" in compact_names
+
+
+def test_agent_mode_switch_overrides_prior_japanese_language(tmp_path: Path) -> None:
+    from jarvis.agent import JarvisAgent
+    from jarvis.config import JarvisConfig
+
+    cfg = JarvisConfig(workspace_dir=tmp_path, data_dir=tmp_path / "data")
+    cfg.apply_updates({"ui_mode": "anime", "voice_preset": "anime_bright", "voice_language": "ja-JP"}, persist=False)
+    agent = JarvisAgent(cfg)
+    agent.store.add_memory("User likes espresso", category="preference")
+
+    jp_prompt = agent._build_system_prompt()
+    assert "CRITICAL RESPONSE LANGUAGE: Reply strictly in Japanese" in jp_prompt
+    assert jp_prompt.index("User likes espresso") < jp_prompt.index("CRITICAL RESPONSE LANGUAGE:")
+
+    cfg.apply_updates({"ui_mode": "jarvis", "voice_preset": "jarvis", "voice_language": "en-GB"}, persist=False)
+    agent.rebuild_agent()
+    en_prompt = agent._build_system_prompt()
+    assert "CRITICAL RESPONSE LANGUAGE: Reply strictly in English (UK) (en-GB)" in en_prompt
+    assert "Even if earlier messages in this conversation history were in Japanese" in en_prompt
+    assert "MODE JUST SWITCHED: Earlier turns used Japanese (日本語) (ja-JP)" in en_prompt
+    assert en_prompt.index("User likes espresso") < en_prompt.index("CRITICAL RESPONSE LANGUAGE:")

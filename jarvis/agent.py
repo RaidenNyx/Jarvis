@@ -107,6 +107,8 @@ class JarvisAgent:
         self._local_history: list[dict[str, str]] = []
         self._cloud_memories: list[dict[str, str]] = []
         self._last_system_prompt: str = ""
+        self._last_voice_language: str = self.config.voice_language
+        self._switched_from_language: str | None = None
 
         self.rebuild_agent()
 
@@ -142,16 +144,13 @@ class JarvisAgent:
             user_name=self.config.user_name,
             workspace_dir=self.config.workspace_dir,
         )
-        lang_info = VOICE_LANGUAGE_MAP.get(self.config.voice_language) or VOICE_LANGUAGE_MAP["auto"]
-        if lang_info["code"] != "auto":
-            base += f"\nResponse Language: Reply naturally in {lang_info['label']} ({lang_info['code']}), keeping code, identifiers, and URLs unchanged.\n"
-        else:
-            base += "\nResponse Language: Match the exact language the user writes or speaks in.\n"
         preset = VOICE_PRESETS.get(self.config.voice_preset)
         if preset and preset.get("persona_hint"):
-            base += f"Voice Style: {preset['persona_hint']}\n"
+            base += f"\nVoice Style: {preset['persona_hint']}\n"
         if self.config.ui_mode == "anime":
             base += "Interface Mode: Anime Mode is active — keep replies lively, natural, and crisp.\n"
+        else:
+            base += "Interface Mode: Classic J.A.R.V.I.S. Mode is active — keep replies calm, poised, and articulate.\n"
         seen_facts: set[str] = set()
         merged_memories: list[dict[str, str]] = []
         for m in [*self._cloud_memories, *self.store.list_memories(limit=12)]:
@@ -165,10 +164,32 @@ class JarvisAgent:
         if merged_memories:
             lines = "\n".join(f"- [{m['category']}] {m['fact']}" for m in merged_memories)
             base += f"\nKnown facts about {self.config.user_name}:\n{lines}\n"
+        lang_info = VOICE_LANGUAGE_MAP.get(self.config.voice_language) or VOICE_LANGUAGE_MAP["auto"]
+        if lang_info["code"] != "auto":
+            base += (
+                f"\nCRITICAL RESPONSE LANGUAGE: Reply strictly in {lang_info['label']} ({lang_info['code']}). "
+                "Even if earlier messages in this conversation history were in Japanese or another language, "
+                f"DO NOT continue in that language — write your entire reply in {lang_info['label']} ({lang_info['code']}). "
+                "Keep code, identifiers, and URLs unchanged.\n"
+            )
+            if self._switched_from_language and self._switched_from_language != lang_info["code"]:
+                prev_info = VOICE_LANGUAGE_MAP.get(self._switched_from_language) or {
+                    "label": self._switched_from_language,
+                    "code": self._switched_from_language,
+                }
+                base += (
+                    f"MODE JUST SWITCHED: Earlier turns used {prev_info['label']} ({prev_info['code']}). "
+                    f"Ignore prior message language and switch immediately to {lang_info['label']} ({lang_info['code']}).\n"
+                )
+        else:
+            base += "\nCRITICAL RESPONSE LANGUAGE: Match the exact language the user writes or speaks in.\n"
         return base
 
     def rebuild_agent(self) -> None:
         """Instantiate or refresh the underlying AgentScope Agent from current config."""
+        if self.config.voice_language != self._last_voice_language:
+            self._switched_from_language = self._last_voice_language
+            self._last_voice_language = self.config.voice_language
         model, provider_name, model_name = build_chat_model(self.config)
         self.active_provider = provider_name
         self.active_model_name = model_name
@@ -339,6 +360,7 @@ class JarvisAgent:
         inputs: UserMsg | UserConfirmResultEvent,
     ) -> AsyncGenerator[dict[str, Any], None]:
         assert self.agent is not None
+        ui_mode_bufs: dict[str, list[str]] = {}
         try:
             async for evt in self.agent.reply_stream(inputs):
                 if self._cancel_requested:
@@ -347,6 +369,29 @@ class JarvisAgent:
                 if isinstance(evt, RequireUserConfirmEvent):
                     self._pending_confirm_reply_id = evt.reply_id
                     self._pending_tool_calls = {tc.id: tc for tc in evt.tool_calls}
+                elif isinstance(evt, ToolResultStartEvent) and evt.tool_call_name == "set_ui_mode":
+                    ui_mode_bufs[evt.tool_call_id] = []
+                elif isinstance(evt, ToolResultTextDeltaEvent) and evt.tool_call_id in ui_mode_bufs:
+                    ui_mode_bufs[evt.tool_call_id].append(evt.delta)
+                elif isinstance(evt, ToolResultEndEvent) and evt.tool_call_id in ui_mode_bufs:
+                    raw_out = "".join(ui_mode_bufs.pop(evt.tool_call_id))
+                    if evt.state == ToolResultState.SUCCESS and raw_out.strip():
+                        try:
+                            parsed = json.loads(raw_out)
+                            if isinstance(parsed, dict) and parsed.get("action") == "set_ui_mode":
+                                updates: dict[str, Any] = {
+                                    "ui_mode": parsed.get("mode"),
+                                    "voice_preset": parsed.get("voice_preset"),
+                                    "voice_language": parsed.get("voice_language"),
+                                    "cloud_tts_voice": "",
+                                }
+                                updates = {k: v for k, v in updates.items() if v is not None}
+                                self.config.apply_updates(updates, persist=False)
+                                if self.config.voice_language != self._last_voice_language:
+                                    self._switched_from_language = self._last_voice_language
+                                    self._last_voice_language = self.config.voice_language
+                        except Exception:
+                            pass
                 yield self._serialize_event(evt)
         except asyncio.CancelledError:
             yield {"type": "INTERRUPTED", "reply_id": self.agent.state.reply_id}
