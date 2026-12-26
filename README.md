@@ -8,8 +8,8 @@
 
 <p>
   <a href="https://jarvis-hud.cloud.run"><img src="https://img.shields.io/badge/LIVE_DEMO-jarvis--hud.cloud.run-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=38daf8" alt="Live Demo" /></a>
-  <a href="https://jarvis-hud.cloud.run/download/jarvis-v1.4.0.apk"><img src="https://img.shields.io/badge/ANDROID_APK-v1.4.0-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Download Android APK" /></a>
-  <a href="https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.0"><img src="https://img.shields.io/badge/RELEASE-v1.4.0-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Release v1.4.0" /></a>
+  <a href="https://jarvis-hud.cloud.run/download/jarvis-v1.4.1.apk"><img src="https://img.shields.io/badge/ANDROID_APK-v1.4.1-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Download Android APK" /></a>
+  <a href="https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.1"><img src="https://img.shields.io/badge/RELEASE-v1.4.1-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Release v1.4.1" /></a>
   <img src="https://img.shields.io/badge/PYTHON-3.12%2B-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=38daf8" alt="Python 3.12+" />
   <img src="https://img.shields.io/badge/AGENTSCOPE-2.0-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=5ee7ff" alt="AgentScope 2.0" />
   <img src="https://img.shields.io/badge/CLOUD_RUN-LIVE-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=f2a93b" alt="Google Cloud Run" />
@@ -18,7 +18,7 @@
 
 <p>
   <a href="https://jarvis-hud.cloud.run"><strong>Live Demo</strong></a> ·
-  <a href="https://jarvis-hud.cloud.run/download/jarvis-v1.4.0.apk"><strong>Android APK</strong></a> ·
+  <a href="https://jarvis-hud.cloud.run/download/jarvis-v1.4.1.apk"><strong>Android APK</strong></a> ·
   <a href="#capabilities">Capabilities</a> ·
   <a href="#voice--media-commands">Commands</a> ·
   <a href="#quick-start">Quick Start</a> ·
@@ -147,7 +147,7 @@ uv run jarvis --port 8080 --no-browser
 uv run jarvis --cli
 ```
 
-> **Android App (TWA)**: Download the signed APK directly at [`jarvis-v1.4.0.apk`](https://jarvis-hud.cloud.run/download/jarvis-v1.4.0.apk) (`com.raidennyx.jarvis`, Digital Asset Links verified) and allow **Install unknown apps** when prompted.
+> **Android App (TWA)**: Download the signed APK directly at [`jarvis-v1.4.1.apk`](https://jarvis-hud.cloud.run/download/jarvis-v1.4.1.apk) (`com.raidennyx.jarvis`, Digital Asset Links verified) and allow **Install unknown apps** when prompted. Live web updates appear automatically without reinstalling.
 >
 > **Voice & local PC tip**: Use Chrome, Edge, or Safari for built-in Web Speech recognition (`SpeechRecognition`). On mobile, tap the orb for push-to-talk (mobile browsers restrict continuous wake-word listening). Direct launching of raw desktop apps (Calculator, Notepad, File Explorer, Settings) requires running `uv run python main.py` locally; on `jarvis-hud.cloud.run`, websites and apps with URI schemes open via new tabs and one-tap deep-link pills.
 
