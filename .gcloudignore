@@ -23,6 +23,7 @@ coverage/
 .DS_Store
 android/
 *.apk
+!jarvis/web/downloads/*.apk
 *.aab
 *.keystore
 *.jks

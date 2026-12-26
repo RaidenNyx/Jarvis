@@ -38,6 +38,14 @@ def test_rest_api_and_secret_redaction(tmp_path: Path) -> None:
         assert links_resp.status_code == 200
         assert links_resp.json()[0]["target"]["package_name"] == "com.raidennyx.jarvis"
         assert client.get("/static/icons/icon-192.png").status_code == 200
+        apk_path = Path("jarvis/web/downloads/jarvis-v1.4.0.apk")
+        if apk_path.is_file():
+            apk_resp = client.get("/download/jarvis-v1.4.0.apk")
+            assert apk_resp.status_code == 200
+            assert apk_resp.headers.get("content-type", "").startswith("application/vnd.android.package-archive")
+            assert 'filename="jarvis-v1.4.0.apk"' in apk_resp.headers.get("content-disposition", "")
+        assert client.get("/download/not-an-apk.txt").status_code == 404
+        assert client.get("/download/missing-file.apk").status_code == 404
         assert client.get("/api/health").json()["ok"] is True
 
         status = client.get("/api/status").json()

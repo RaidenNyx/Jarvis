@@ -283,6 +283,23 @@ def create_app(
             headers={"Cache-Control": "no-cache, must-revalidate"},
         )
 
+    async def download_apk(request: Request) -> Response:
+        import re
+
+        filename = request.path_params.get("filename", "")
+        if not re.fullmatch(r"[A-Za-z0-9._-]+\.apk", filename) or ".." in filename:
+            return JSONResponse({"error": "File not found."}, status_code=404)
+        downloads_dir = (WEB_DIR / "downloads").resolve()
+        target = (downloads_dir / filename).resolve()
+        if target.parent != downloads_dir or not target.is_file():
+            return JSONResponse({"error": "APK not found."}, status_code=404)
+        return FileResponse(
+            target,
+            media_type="application/vnd.android.package-archive",
+            filename=filename,
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+
     async def firebase_config(_request: Request) -> JSONResponse:
         fb_path = cfg.workspace_dir / "firebase-applet-config.json"
         if not fb_path.is_file():
@@ -652,6 +669,7 @@ def create_app(
         Route("/manifest.webmanifest", web_manifest, methods=["GET"]),
         Route("/sw.js", service_worker, methods=["GET"]),
         Route("/.well-known/assetlinks.json", asset_links, methods=["GET"]),
+        Route("/download/{filename}", download_apk, methods=["GET"]),
         Route("/api/firebase-config", firebase_config, methods=["GET"]),
         Route("/api/health", health, methods=["GET"]),
         Route("/api/status", get_status, methods=["GET"]),
