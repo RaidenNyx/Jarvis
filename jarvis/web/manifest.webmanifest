@@ -29,5 +29,21 @@
       "type": "image/png",
       "purpose": "maskable"
     }
+  ],
+  "shortcuts": [
+    {
+      "name": "Talk to Jarvis",
+      "short_name": "Speak",
+      "description": "Open HUD ready for voice input",
+      "url": "/?listen=1",
+      "icons": [{ "src": "/static/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Daily Briefing",
+      "short_name": "Briefing",
+      "description": "Weather, headlines, and reminders",
+      "url": "/?cmd=morning%20briefing",
+      "icons": [{ "src": "/static/icons/icon-192.png", "sizes": "192x192" }]
+    }
   ]
 }

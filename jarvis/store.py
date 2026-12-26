@@ -7,12 +7,13 @@ Cloud Run's `python313` base image, where durable user data lives in Firestore).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 try:
     import sqlite3
@@ -62,15 +63,23 @@ class JarvisStore:
         except OSError:
             pass
 
-    def _connect(self) -> Any:
+    @contextlib.contextmanager
+    def _connect(self) -> Iterator[Any]:
         assert sqlite3 is not None
         conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        return conn
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS memories (
@@ -407,12 +416,25 @@ class JarvisStore:
             raise ValueError("Invalid session_id.")
         return self.sessions_dir / f"{safe}.json"
 
-    def save_session(self, session_id: str, payload: dict[str, Any]) -> None:
+    def save_session(self, session_id: str, payload: dict[str, Any], *, max_sessions: int = 20) -> None:
         path = self._safe_session_path(session_id)
         try:
             tmp = path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
             tmp.replace(path)
+            self._prune_sessions(max_sessions=max_sessions)
+        except OSError:
+            pass
+
+    def _prune_sessions(self, *, max_sessions: int = 20) -> None:
+        try:
+            files = sorted(
+                self.sessions_dir.glob("*.json"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for stale in files[max(1, max_sessions):]:
+                stale.unlink(missing_ok=True)
         except OSError:
             pass
 

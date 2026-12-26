@@ -48,7 +48,7 @@
     try {
       elIframe.contentWindow.postMessage(
         JSON.stringify({ event: "command", func, args }),
-        "*",
+        "https://www.youtube.com",
       );
     } catch {
       // ignore cross-origin postMessage restrictions
@@ -120,6 +120,9 @@
       enablejsapi: "1",
       playsinline: "1",
     });
+    if (playerState.isMuted) {
+      params.set("mute", "1");
+    }
     if (window.location.origin && window.location.origin.startsWith("http")) {
       params.set("origin", window.location.origin);
     }

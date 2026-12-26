@@ -54,27 +54,20 @@ function emit(channel, payload) {
   }
 }
 
-function handleFirestoreError(error, operationType, path) {
-  const u = auth?.currentUser;
+const YT_TOKEN_KEY = "jarvis_youtube_access_token";
+const YT_EXPIRES_KEY = "jarvis_youtube_expires_at";
+
+function handleFirestoreError(error, operationType, path, { rethrow = true } = {}) {
   const errInfo = {
     error: error instanceof Error ? error.message : String(error),
     operationType,
     path,
-    authInfo: {
-      userId: u?.uid || null,
-      email: u?.email || null,
-      emailVerified: u?.emailVerified ?? null,
-      isAnonymous: u?.isAnonymous ?? null,
-      tenantId: u?.tenantId || null,
-      providerInfo: u?.providerData?.map((p) => ({
-        providerId: p.providerId,
-        email: p.email,
-      })) || [],
-    },
   };
-  console.error("Firestore Error: ", JSON.stringify(errInfo));
+  console.warn("Firestore error:", errInfo.operationType, errInfo.path, errInfo.error);
   emit("error", errInfo);
-  throw new Error(JSON.stringify(errInfo));
+  if (rethrow) {
+    throw new Error(errInfo.error);
+  }
 }
 
 function clearSubscriptions() {
@@ -103,7 +96,7 @@ function subscribeUserData(uid) {
         const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
         emit("memories", sortDesc(items));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, "memories"),
+      (err) => handleFirestoreError(err, OperationType.LIST, "memories", { rethrow: false }),
     ),
   );
 
@@ -115,7 +108,7 @@ function subscribeUserData(uid) {
         const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
         emit("notes", sortDesc(items, "updatedAt"));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, "notes"),
+      (err) => handleFirestoreError(err, OperationType.LIST, "notes", { rethrow: false }),
     ),
   );
 
@@ -138,7 +131,7 @@ function subscribeUserData(uid) {
         });
         emit("reminders", sortDesc(items, "created_at"));
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, "reminders"),
+      (err) => handleFirestoreError(err, OperationType.LIST, "reminders", { rethrow: false }),
     ),
   );
 }
@@ -181,11 +174,6 @@ async function init() {
 async function signIn() {
   if (!enabled || !auth) return null;
   const standaloneUrl = new URL(window.location.href);
-  if (standaloneUrl.hostname === "127.0.0.1") {
-    standaloneUrl.hostname = "localhost";
-    window.location.replace(standaloneUrl.toString());
-    return null;
-  }
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: "select_account" });
   try {
@@ -193,6 +181,9 @@ async function signIn() {
     return result.user;
   } catch (err) {
     const code = err?.code || "";
+    if (standaloneUrl.hostname === "127.0.0.1" && code === "auth/unauthorized-domain") {
+      standaloneUrl.hostname = "localhost";
+    }
     const needsBrowserLink =
       window.self !== window.top ||
       code === "auth/popup-blocked" ||
@@ -248,10 +239,42 @@ function parseDueIso(raw) {
   return text.slice(0, 64);
 }
 
+function saveYouTubeToken(accessToken) {
+  if (!accessToken) return;
+  try {
+    sessionStorage.setItem(YT_TOKEN_KEY, String(accessToken));
+    sessionStorage.setItem(YT_EXPIRES_KEY, String(Date.now() + 55 * 60 * 1000));
+  } catch {
+    // ignore
+  }
+}
+
+function clearYouTubeToken() {
+  try {
+    sessionStorage.removeItem(YT_TOKEN_KEY);
+    sessionStorage.removeItem(YT_EXPIRES_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function getYouTubeAccessToken() {
+  try {
+    const token = sessionStorage.getItem(YT_TOKEN_KEY) || "";
+    const exp = Number(sessionStorage.getItem(YT_EXPIRES_KEY) || 0);
+    if (token && Date.now() < exp) return token;
+    clearYouTubeToken();
+  } catch {
+    // ignore
+  }
+  return "";
+}
+
 window.JarvisCloud = {
   isEnabled: () => enabled,
   isSignedIn: () => Boolean(enabled && currentUser),
   getUser: () => currentUser,
+  getYouTubeAccessToken,
   on(channel, fn) {
     if (listeners[channel]) listeners[channel].push(fn);
   },
@@ -264,16 +287,19 @@ window.JarvisCloud = {
     try {
       const result = await signInWithPopup(auth, provider);
       const cred = GoogleAuthProvider.credentialFromResult(result);
+      const token = cred?.accessToken || "";
+      if (token) saveYouTubeToken(token);
       return {
         ok: true,
         user: result.user?.email || result.user?.displayName || "YouTube linked",
-        hasToken: Boolean(cred?.accessToken),
+        hasToken: Boolean(token),
       };
     } catch (err) {
       return { ok: false, error: err?.message || "Could not link YouTube account." };
     }
   },
   async signOut() {
+    clearYouTubeToken();
     if (!auth) return;
     await fbSignOut(auth);
   },

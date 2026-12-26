@@ -1505,6 +1505,7 @@
 
   function formatTtsBackendName(backend) {
     const k = String(backend || "cloud").toLowerCase();
+    if (k === "edge") return "Edge Neural";
     if (k === "elevenlabs") return "ElevenLabs";
     if (k === "openai") return "OpenAI";
     if (k === "gemini") return "Gemini";
@@ -1543,7 +1544,7 @@
       const waitLabel = formatCooldownWait(waitSecs);
       state.ttsQuotaCooldownUntil[key] = Date.now() + waitSecs * 1000;
       if (!alreadyCooling) {
-        const altHint = key === "gemini" ? " (or add an ElevenLabs key in Settings)" : "";
+        const altHint = key === "gemini" ? " (try Edge Neural TTS — free, no quota — in Settings)" : "";
         addActivity(`${label} TTS quota reached — using browser voice for ${waitLabel}.`, "evt-warn");
         toast(`${label} TTS quota reached — using browser voice for ${waitLabel}${altHint}.`, "warn");
       }
@@ -1918,6 +1919,8 @@
       state.wsConnected = true;
       elConnDot.className = "status-led online";
       addActivity("WebSocket link established", "evt-ok");
+      syncCloudMemoriesToServer();
+      flushPendingShortcut();
     };
 
     ws.onmessage = (e) => {
@@ -3502,6 +3505,7 @@
       state.memories = items || [];
       renderMemories();
       updateDrawerBadges();
+      syncCloudMemoriesToServer();
     });
     window.JarvisCloud.on("notes", (items) => {
       state.notes = items || [];
@@ -3512,6 +3516,7 @@
       state.reminders = items || [];
       renderReminders();
       updateDrawerBadges();
+      checkCloudDueReminders();
     });
     window.JarvisCloud.on("error", (err) => {
       const el = document.createElement("div");
@@ -3577,6 +3582,7 @@
     const chosen = (state.ttsBackendOverride || $("cfg-tts")?.value || cfg.tts_provider || "auto").toLowerCase();
     const keyed = cfg.configured_tts_providers || {};
     if (chosen === "browser") return "browser";
+    if (chosen === "edge") return "edge";
     if (chosen === "auto") {
       if (keyed.elevenlabs) return "elevenlabs";
       if (keyed.openai) return "openai";
@@ -4139,6 +4145,184 @@
 
   $("btn-refresh-eleven-voices")?.addEventListener("click", () => {
     syncElevenLabsVoices(true);
+  });
+
+  function syncCloudMemoriesToServer() {
+    if (!window.JarvisCloud?.isSignedIn?.()) return;
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+    const compact = (state.memories || []).slice(0, 25).map((m) => ({
+      category: String(m.category || "general"),
+      fact: String(m.fact || "").slice(0, 300),
+    })).filter((m) => m.fact);
+    try {
+      state.ws.send(JSON.stringify({ type: "sync_cloud_memories", memories: compact }));
+    } catch {
+      // ignore
+    }
+  }
+
+  const NOTIFIED_CLOUD_REMINDERS_KEY = "jarvis_notified_cloud_reminders";
+  function loadNotifiedReminderIds() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(NOTIFIED_CLOUD_REMINDERS_KEY) || "[]");
+      return new Set(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      return new Set();
+    }
+  }
+  function saveNotifiedReminderIds(set) {
+    try {
+      localStorage.setItem(NOTIFIED_CLOUD_REMINDERS_KEY, JSON.stringify([...set].slice(-100)));
+    } catch {
+      // ignore
+    }
+  }
+  function checkCloudDueReminders() {
+    if (!window.JarvisCloud?.isSignedIn?.()) return;
+    const now = Date.now();
+    const notified = loadNotifiedReminderIds();
+    let changed = false;
+    for (const r of state.reminders || []) {
+      if (!r || !r.id || r.completed || r.notified || !r.due_at || notified.has(r.id)) continue;
+      const dueMs = Date.parse(r.due_at);
+      if (Number.isNaN(dueMs) || dueMs > now) continue;
+      notified.add(r.id);
+      changed = true;
+      playChime("alert");
+      toast(`Reminder due: ${r.text}`, "warn");
+      addActivity(`Cloud reminder due: ${r.text}`, "evt-warn");
+      speakText(`Reminder: ${r.text}.`);
+      if ("Notification" in window && Notification.permission === "granted") {
+        try {
+          new Notification("J.A.R.V.I.S. Reminder", { body: r.text, icon: "/static/icons/icon-192.png" });
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (changed) saveNotifiedReminderIds(notified);
+  }
+  setInterval(checkCloudDueReminders, 15000);
+
+  let shortcutConsumed = false;
+  function flushPendingShortcut() {
+    if (shortcutConsumed) return;
+    const params = new URLSearchParams(window.location.search);
+    const cmd = (params.get("cmd") || "").trim();
+    const listen = params.get("listen") === "1";
+    if (!cmd && !listen) return;
+    shortcutConsumed = true;
+    params.delete("cmd");
+    params.delete("listen");
+    const qs = params.toString();
+    window.history.replaceState({}, document.title, window.location.pathname + (qs ? `?${qs}` : "") + window.location.hash);
+    if (cmd) {
+      sendUserMessage(cmd, "text");
+    } else if (listen) {
+      setHudState("idle", "Tap the orb to start speaking");
+      toast("Ready — tap the orb to speak.");
+    }
+  }
+
+  $("btn-export-settings")?.addEventListener("click", () => {
+    const data = {
+      version: 1,
+      ui_mode: state.uiMode || "jarvis",
+      voice_language: state.voiceLanguage || "auto",
+      voice_preset: state.voicePreset || "jarvis",
+      speech_rate: state.speechRate,
+      speech_pitch: state.speechPitch,
+      tts_provider: $("cfg-tts")?.value || state.config?.tts_provider || "auto",
+      elevenlabs_tts_model: $("cfg-elevenlabs-model")?.value || state.elevenLabsModel || "eleven_flash_v2_5",
+      provider: $("cfg-provider")?.value || state.config?.provider || "auto",
+      model: $("cfg-model")?.value.trim() || "",
+      wake_word: $("cfg-wake-word")?.value.trim() || "jarvis",
+      user_name: $("cfg-user-name")?.value.trim() || "Sir",
+      auto_listen: Boolean(state.autoListenAfterSpeak),
+      remember_keys: Boolean(state.rememberKeys),
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "jarvis-settings.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast("Exported non-secret settings to jarvis-settings.json.");
+  });
+
+  $("btn-import-settings")?.addEventListener("click", () => {
+    $("input-import-settings")?.click();
+  });
+
+  $("input-import-settings")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (!parsed || typeof parsed !== "object") throw new Error("Invalid JSON file.");
+      const updates = {};
+      if (parsed.ui_mode === "anime" || parsed.ui_mode === "jarvis") {
+        updates.ui_mode = parsed.ui_mode;
+        setUiMode(parsed.ui_mode, { speakSample: false, persistToServer: false, announce: false });
+      }
+      if (typeof parsed.voice_language === "string") {
+        updates.voice_language = parsed.voice_language;
+        state.voiceLanguage = parsed.voice_language;
+        localStorage.setItem("jarvis_voice_language", parsed.voice_language);
+      }
+      if (typeof parsed.voice_preset === "string") {
+        updates.voice_preset = parsed.voice_preset;
+        state.voicePreset = parsed.voice_preset;
+        localStorage.setItem("jarvis_voice_preset", parsed.voice_preset);
+      }
+      if (typeof parsed.tts_provider === "string") updates.tts_provider = parsed.tts_provider;
+      if (typeof parsed.elevenlabs_tts_model === "string") updates.elevenlabs_tts_model = parsed.elevenlabs_tts_model;
+      if (typeof parsed.provider === "string") updates.provider = parsed.provider;
+      if (typeof parsed.model === "string") updates.model = parsed.model;
+      if (typeof parsed.wake_word === "string" && parsed.wake_word.trim()) updates.wake_word = parsed.wake_word.trim();
+      if (typeof parsed.user_name === "string" && parsed.user_name.trim()) updates.user_name = parsed.user_name.trim();
+      if (typeof parsed.speech_rate === "number") {
+        state.speechRate = parsed.speech_rate;
+        localStorage.setItem("jarvis_speech_rate", String(parsed.speech_rate));
+        if ($("cfg-speech-rate")) {
+          $("cfg-speech-rate").value = String(parsed.speech_rate);
+          $("val-speech-rate").textContent = `${parsed.speech_rate.toFixed(2)}x`;
+        }
+      }
+      if (typeof parsed.speech_pitch === "number") {
+        state.speechPitch = parsed.speech_pitch;
+        localStorage.setItem("jarvis_speech_pitch", String(parsed.speech_pitch));
+        if ($("cfg-speech-pitch")) {
+          $("cfg-speech-pitch").value = String(parsed.speech_pitch);
+          $("val-speech-pitch").textContent = parsed.speech_pitch.toFixed(2);
+        }
+      }
+      if (typeof parsed.auto_listen === "boolean") {
+        state.autoListenAfterSpeak = parsed.auto_listen;
+        if ($("cfg-auto-listen")) $("cfg-auto-listen").checked = parsed.auto_listen;
+      }
+      if (typeof parsed.remember_keys === "boolean") {
+        state.rememberKeys = parsed.remember_keys;
+        localStorage.setItem("jarvis_remember_keys", parsed.remember_keys ? "true" : "false");
+        if ($("cfg-remember-keys")) $("cfg-remember-keys").checked = parsed.remember_keys;
+      }
+      if (Object.keys(updates).length) {
+        if (!sendConfigUpdate(updates, { kind: "prefs" })) {
+          await fetch("/api/config", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(updates),
+          });
+        }
+      }
+      toast("Imported settings (API keys are never exported/overwritten).");
+    } catch (err) {
+      toast(`Could not import settings: ${err?.message || err}`, "warn");
+    }
   });
 
   // Boot

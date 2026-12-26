@@ -1,11 +1,12 @@
 [project]
 name = "jarvis"
-version = "1.4.2"
+version = "1.4.3"
 description = "Voice-enabled personal AI assistant with an audio-reactive HUD powered by AgentScope 2.0"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "agentscope>=2.0.2",
+    "edge-tts>=7.4.0",
     "google-genai>=3.12.0",
     "httpx>=0.28.1",
     "ollama>=0.6.5",

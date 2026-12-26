@@ -18,7 +18,7 @@ ProviderName = Literal[
     "deepseek",
     "ollama",
 ]
-TTSProviderName = Literal["auto", "browser", "elevenlabs", "gemini", "openai", "dashscope"]
+TTSProviderName = Literal["auto", "browser", "edge", "elevenlabs", "gemini", "openai", "dashscope"]
 STTProviderName = Literal["auto", "browser", "openai"]
 PermissionModeName = Literal["default", "accept_edits", "explore", "bypass"]
 UIModeName = Literal["jarvis", "anime"]
@@ -32,7 +32,7 @@ VALID_PROVIDERS: tuple[str, ...] = (
     "deepseek",
     "ollama",
 )
-VALID_TTS_PROVIDERS: tuple[str, ...] = ("auto", "browser", "elevenlabs", "gemini", "openai", "dashscope")
+VALID_TTS_PROVIDERS: tuple[str, ...] = ("auto", "browser", "edge", "elevenlabs", "gemini", "openai", "dashscope")
 VALID_STT_PROVIDERS: tuple[str, ...] = ("auto", "browser", "openai")
 VALID_PERMISSION_MODES: tuple[str, ...] = (
     "default",
@@ -412,6 +412,8 @@ class JarvisConfig(BaseModel):
             return bool(self.dashscope_api_key and self.dashscope_api_key.get_secret_value())
         if provider_name == "deepseek":
             return bool(self.deepseek_api_key and self.deepseek_api_key.get_secret_value())
+        if provider_name == "edge":
+            return True
         if provider_name == "ollama":
             return bool(
                 self.ollama_model
@@ -443,6 +445,8 @@ class JarvisConfig(BaseModel):
         """Return the active TTS backend name."""
         if self.tts_provider == "browser":
             return "browser"
+        if self.tts_provider == "edge":
+            return "edge"
         if self.tts_provider == "elevenlabs":
             return "elevenlabs" if self.has_key("elevenlabs") else "browser"
         if self.tts_provider == "gemini":
@@ -694,7 +698,7 @@ class JarvisConfig(BaseModel):
             },
             "configured_tts_providers": {
                 name: self.has_key(name)
-                for name in ("elevenlabs", "gemini", "openai", "dashscope")
+                for name in ("edge", "elevenlabs", "gemini", "openai", "dashscope")
             },
             "tts_provider": self.tts_provider,
             "active_tts_backend": self.active_tts_backend(),

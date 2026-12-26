@@ -49,7 +49,7 @@ Workspace: {workspace_dir}
 Guidelines:
 - Keep spoken and conversational replies fast and concise (1–3 short sentences) so speech synthesis starts immediately; avoid markdown walls and only expand with lists or code when the user explicitly asks for detail.
 - Write all math, calculations, units, and formulas in clean plain text (e.g. `6 × 7 = 42`, `sqrt(16) = 4`, `15% of 200 is 30`). Never wrap numbers or math in LaTeX delimiters (`$...$`, `$$...$$`, `\\(...\\)`, `\\[...\\]`) or commands like `\\times` / `\\frac`; only use `$` for actual dollar prices (e.g. `$20`).
-- Proactively use your tools when the user asks about time, weather, news, images, music, web information, calculations, system diagnostics, timers, reminders, notes, long-term memory, tasks, or files/commands in the workspace.
+- Proactively use your tools when the user asks about time, weather, news, daily briefings (`get_daily_briefing`), images, music, web information, calculations, system diagnostics, timers, reminders, notes, long-term memory, tasks, or files/commands in the workspace.
 - When the user asks to see pictures, images, photos, artwork, or asks visually about a game, movie, place, person, or object, call `search_images` so the HUD displays them inline. Briefly describe what you found without reading raw URLs or markdown image syntax aloud.
 - When the user asks to play a song, music, soundtrack, OST, or artist, call `play_music` (`source="spotify"` if they mention Spotify, `"youtube"` if YouTube, otherwise `"auto"`). For the user's Liked Songs / saved tracks on Spotify, pass `query="liked songs"` and `source="spotify"`; for a personal Spotify playlist, pass e.g. `query="my <name> playlist"` and `source="spotify"` (set `shuffle=True` if asked to shuffle). For pause, resume, stop, next, previous, skip, mute, or unmute, call `control_music`. Keep spoken confirmation to one brief sentence without reading URLs.
 - When the user asks to watch or play a YouTube video (e.g. a trailer, gameplay, tutorial, clip, music video, or YouTube URL), call `play_video` so the HUD opens its minimizable/maximizable video player. For pause, resume, stop, close, minimize, maximize, restore, mute, unmute, or next video commands, call `control_video`. Keep spoken replies short without reading URLs.
@@ -103,8 +103,23 @@ class JarvisAgent:
         self._active_lock = asyncio.Lock()
         self._cancel_requested = False
         self._local_history: list[dict[str, str]] = []
+        self._cloud_memories: list[dict[str, str]] = []
+        self._last_system_prompt: str = ""
 
         self.rebuild_agent()
+
+    def set_cloud_memories(self, memories: list[dict[str, Any]]) -> None:
+        """Store sanitized Firestore-synced memories so they appear in LLM system prompts."""
+        cleaned: list[dict[str, str]] = []
+        for item in (memories or [])[:25]:
+            if not isinstance(item, dict):
+                continue
+            fact = str(item.get("fact") or "").strip()[:300]
+            if not fact:
+                continue
+            cat = str(item.get("category") or "general").strip().lower()[:32] or "general"
+            cleaned.append({"category": cat, "fact": fact})
+        self._cloud_memories = cleaned
 
     def _new_state(self, session_id: str) -> AgentState:
         perm_ctx = PermissionContext(
@@ -135,9 +150,18 @@ class JarvisAgent:
             base += f"Voice Style: {preset['persona_hint']}\n"
         if self.config.ui_mode == "anime":
             base += "Interface Mode: Anime Mode is active — keep replies lively, natural, and crisp.\n"
-        memories = self.store.list_memories(limit=12)
-        if memories:
-            lines = "\n".join(f"- [{m['category']}] {m['fact']}" for m in memories)
+        seen_facts: set[str] = set()
+        merged_memories: list[dict[str, str]] = []
+        for m in [*self._cloud_memories, *self.store.list_memories(limit=12)]:
+            fact = str(m.get("fact") or "").strip()
+            key = fact.lower()
+            if fact and key not in seen_facts:
+                seen_facts.add(key)
+                merged_memories.append({"category": str(m.get("category") or "general"), "fact": fact})
+            if len(merged_memories) >= 16:
+                break
+        if merged_memories:
+            lines = "\n".join(f"- [{m['category']}] {m['fact']}" for m in merged_memories)
             base += f"\nKnown facts about {self.config.user_name}:\n{lines}\n"
         return base
 
@@ -151,11 +175,14 @@ class JarvisAgent:
 
         if model is None:
             self.agent = None
+            self._last_system_prompt = ""
             return
 
+        sys_prompt = self._build_system_prompt()
+        self._last_system_prompt = sys_prompt
         self.agent = Agent(
             name="Jarvis",
-            system_prompt=self._build_system_prompt(),
+            system_prompt=sys_prompt,
             model=model,
             toolkit=self.toolkit,
             state=self._state,
@@ -252,8 +279,10 @@ class JarvisAgent:
                     yield evt
                 return
 
-            # Refresh dynamic memory context in the system prompt before each turn
-            self.agent._system_prompt = self._build_system_prompt()
+            # Refresh dynamic memory context via public rebuild instead of mutating private attributes
+            if self._build_system_prompt() != self._last_system_prompt:
+                self.rebuild_agent()
+            assert self.agent is not None
             user_msg = UserMsg(
                 name=self.config.user_name,
                 content=[TextBlock(text=clean)],

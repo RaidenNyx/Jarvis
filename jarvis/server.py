@@ -111,12 +111,15 @@ class _RevalidatingStaticFiles(StaticFiles):
 class JarvisHub:
     """Manages active WebSocket HUD clients, background telemetry, and agent turns."""
 
-    def __init__(self, agent: JarvisAgent) -> None:
+    def __init__(self, agent: JarvisAgent, *, cloud_runtime: bool = False) -> None:
         self.agent = agent
+        self.cloud_runtime = cloud_runtime
         self.clients: set[WebSocket] = set()
         self.active_task: asyncio.Task[None] | None = None
         self.started_at = time.time()
         self._bg_task: asyncio.Task[None] | None = None
+        self._cached_sys: dict[str, Any] | None = None
+        self._cached_sys_at: float = 0.0
 
     async def start(self) -> None:
         if self._bg_task is None:
@@ -148,13 +151,20 @@ class JarvisHub:
             self.clients.discard(ws)
 
     def build_telemetry_payload(self) -> dict[str, Any]:
+        now = time.time()
+        ttl = 10.0 if self.cloud_runtime else 0.0
+        if self._cached_sys is None or (now - self._cached_sys_at) >= ttl:
+            sys_info = collect_system_telemetry()
+            sys_info["runtime"] = "cloud" if self.cloud_runtime else "local"
+            self._cached_sys = sys_info
+            self._cached_sys_at = now
         return {
             "type": "telemetry",
-            "system": collect_system_telemetry(),
+            "system": self._cached_sys,
             "timers": self.agent.timers.list_active(),
             "tasks": self.agent.get_tasks(),
             "counts": self.agent.store.counts(),
-            "server_uptime_seconds": int(time.time() - self.started_at),
+            "server_uptime_seconds": int(now - self.started_at),
         }
 
     def build_state_snapshot(self) -> dict[str, Any]:
@@ -292,7 +302,7 @@ def create_app(
     resolved_store = store or JarvisStore(base_cfg.data_dir)
     resolved_timers = timers or TimerManager()
     default_agent = JarvisAgent(base_cfg, store=resolved_store, timers=resolved_timers)
-    default_hub = JarvisHub(default_agent)
+    default_hub = JarvisHub(default_agent, cloud_runtime=multi_user_enabled)
     default_session = _ClientSession(
         session_id="default",
         config=base_cfg,
@@ -310,7 +320,9 @@ def create_app(
             existing.last_used = time.time()
             return existing
         while len(isolated_sessions) >= _MAX_ISOLATED_SESSIONS:
-            oldest_sid = min(isolated_sessions, key=lambda k: isolated_sessions[k].last_used)
+            idle_sids = [k for k, s in isolated_sessions.items() if not s.hub.clients]
+            pool = idle_sids if idle_sids else list(isolated_sessions.keys())
+            oldest_sid = min(pool, key=lambda k: isolated_sessions[k].last_used)
             old = isolated_sessions.pop(oldest_sid)
             await old.hub.stop()
         digest = hashlib.sha256(sid.encode("utf-8")).hexdigest()[:16]
@@ -318,7 +330,7 @@ def create_app(
         s_store = JarvisStore(base_cfg.data_dir / "sessions" / digest)
         s_timers = TimerManager()
         s_agent = JarvisAgent(s_cfg, store=s_store, timers=s_timers)
-        s_hub = JarvisHub(s_agent)
+        s_hub = JarvisHub(s_agent, cloud_runtime=multi_user_enabled)
         sess = _ClientSession(
             session_id=sid,
             config=s_cfg,
@@ -930,6 +942,10 @@ def create_app(
                 elif msg_type == "delete_note":
                     sess.store.delete_note(str(msg.get("id", "")))
                     await sess.hub.broadcast({"type": "data_sync", "notes": sess.store.list_notes(limit=30)})
+                elif msg_type == "sync_cloud_memories":
+                    raw_memories = msg.get("memories")
+                    if isinstance(raw_memories, list):
+                        sess.agent.set_cloud_memories(raw_memories)
                 elif msg_type == "update_config":
                     updates = dict(msg.get("payload") or msg.get("updates") or {})
                     req_id = msg.get("req_id")

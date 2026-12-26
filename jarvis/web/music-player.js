@@ -135,6 +135,13 @@
     if (eq) eq.classList.toggle("is-playing", playerState.isPlaying);
     const card = $("music-player");
     if (card) card.classList.toggle("is-playing", playerState.isPlaying);
+    if ("mediaSession" in navigator) {
+      try {
+        navigator.mediaSession.playbackState = playerState.isPlaying ? "playing" : "paused";
+      } catch {
+        // ignore
+      }
+    }
   }
 
   function syncVolumeUI() {
@@ -159,7 +166,7 @@
     } else {
       playerState.isMuted = true;
     }
-    if (persist) localStorage.setItem(STORAGE.volume, String(v));
+    if (persist && v > 0) localStorage.setItem(STORAGE.volume, String(v));
     if (playerState.ytPlayer) {
       try {
         playerState.ytPlayer.setVolume?.(v);
@@ -247,6 +254,10 @@
     const leftRail = $("left-rail");
     const mobileSlot = $("mobile-player-slot");
     if (!player || !leftRail || !mobileSlot) return;
+    // Reparenting a live Spotify embed iframe reloads it and interrupts playback
+    if (playerState.activeSource === "spotify" && playerState.spUsingEmbed && player.parentElement) {
+      return;
+    }
     const isNarrow = window.matchMedia("(max-width: 960px)").matches;
     const target = isNarrow ? mobileSlot : leftRail;
     if (player.parentElement !== target) {
@@ -254,10 +265,35 @@
     }
   }
 
+  function updateMediaSession(track) {
+    if (!("mediaSession" in navigator) || !track) return;
+    try {
+      const thumbUrl = safeHttps(track.thumbnail);
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: track.title || "Untitled track",
+        artist: track.channel || (track.source === "spotify" ? "Spotify" : "YouTube"),
+        album: "J.A.R.V.I.S. HUD",
+        artwork: thumbUrl ? [{ src: thumbUrl, sizes: "512x512", type: "image/jpeg" }] : [],
+      });
+      navigator.mediaSession.setActionHandler("play", () => control("resume"));
+      navigator.mediaSession.setActionHandler("pause", () => control("pause"));
+      navigator.mediaSession.setActionHandler("previoustrack", () => control("previous"));
+      navigator.mediaSession.setActionHandler("nexttrack", () => control("next"));
+      navigator.mediaSession.setActionHandler("seekto", (details) => {
+        if (typeof details.seekTime === "number" && playerState.durationSec > 0) {
+          seekToPercent(details.seekTime / playerState.durationSec);
+        }
+      });
+    } catch {
+      // ignore unsupported MediaSession actions
+    }
+  }
+
   function renderTrackMeta(track) {
     const sec = $("music-player");
     if (!sec) return;
     sec.hidden = false;
+    updateMediaSession(track);
     const badge = $("music-source-badge");
     const title = $("music-title");
     const artist = $("music-artist");
@@ -1080,6 +1116,21 @@
       return;
     }
 
+    if (requestedSource === "youtube" && (collection === "liked_songs" || (collection === "playlist" && playlistName))) {
+      const ytToken = window.JarvisCloud?.getYouTubeAccessToken?.() || "";
+      if (ytToken) {
+        const ytLib = await fetchYouTubeCollection(ytToken, collection, playlistName);
+        if (ytLib.length) {
+          playerState.queue = shouldShuffle && ytLib.length > 1 ? shuffleTracks(ytLib) : ytLib;
+          playerState.index = 0;
+          playYouTubeTrack(playerState.queue[0]);
+          return;
+        }
+      } else {
+        notify("Link YouTube in Settings to play your private playlists or liked videos.", "warn");
+      }
+    }
+
     if (ytTracks.length) {
       playerState.queue = shouldShuffle && ytTracks.length > 1 ? shuffleTracks(ytTracks) : ytTracks;
       playerState.index = 0;
@@ -1090,6 +1141,43 @@
     if (sec) sec.hidden = false;
     setStatus("NOT FOUND");
     setNotice(`No playable YouTube track found for "${query}".`);
+  }
+
+  async function fetchYouTubeCollection(accessToken, collection, playlistName) {
+    const headers = { Authorization: `Bearer ${accessToken}` };
+    const toTrack = (item, fallbackId = "") => {
+      const sn = item?.snippet || {};
+      const vid = fallbackId || sn?.resourceId?.videoId || item?.id || "";
+      if (!vid || typeof vid !== "string") return null;
+      return {
+        id: vid,
+        source: "youtube",
+        title: sn.title || "YouTube Video",
+        channel: sn.videoOwnerChannelTitle || sn.channelTitle || "YouTube",
+        thumbnail: sn.thumbnails?.medium?.url || sn.thumbnails?.default?.url || "",
+        url: `https://www.youtube.com/watch?v=${encodeURIComponent(vid)}`,
+      };
+    };
+    try {
+      if (collection === "liked_songs") {
+        const res = await fetch("https://www.googleapis.com/youtube/v3/videos?part=snippet&myRating=like&maxResults=25", { headers });
+        if (!res.ok) return [];
+        const data = await res.json();
+        return (data.items || []).map((it) => toTrack(it, it.id)).filter(Boolean);
+      }
+      const plRes = await fetch("https://www.googleapis.com/youtube/v3/playlists?part=snippet&mine=true&maxResults=50", { headers });
+      if (!plRes.ok) return [];
+      const plData = await plRes.json();
+      const target = String(playlistName || "").toLowerCase().trim();
+      const found = (plData.items || []).find((p) => String(p?.snippet?.title || "").toLowerCase().includes(target));
+      if (!found?.id) return [];
+      const itRes = await fetch(`https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&playlistId=${encodeURIComponent(found.id)}&maxResults=25`, { headers });
+      if (!itRes.ok) return [];
+      const itData = await itRes.json();
+      return (itData.items || []).map((it) => toTrack(it)).filter(Boolean);
+    } catch {
+      return [];
+    }
   }
 
   function playNext() {

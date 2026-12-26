@@ -752,6 +752,35 @@ class AssistantServices:
                             "url": item.get("FirstURL") or "",
                         },
                     )
+            if not snippets:
+                try:
+                    wiki = await client.get(
+                        "https://en.wikipedia.org/w/api.php",
+                        params={
+                            "action": "query",
+                            "list": "search",
+                            "srsearch": clean_q,
+                            "srlimit": 4,
+                            "format": "json",
+                        },
+                        headers={"User-Agent": "JarvisAssistant/1.0 (https://github.com/RaidenNyx/Jarvis)"},
+                    )
+                    if wiki.status_code == 200:
+                        wdata = wiki.json()
+                        for hit in (wdata.get("query") or {}).get("search", [])[:4]:
+                            title = str(hit.get("title") or "").strip()
+                            raw_snip = str(hit.get("snippet") or "")
+                            snip = strip_html(raw_snip)[:240]
+                            if title and snip:
+                                snippets.append(
+                                    {
+                                        "title": title,
+                                        "snippet": snip,
+                                        "url": f"https://en.wikipedia.org/wiki/{quote(title.replace(' ', '_'))}",
+                                    },
+                                )
+                except Exception:
+                    pass
             return {"query": clean_q, "results": snippets[:6]}
 
     async def get_news(self, topic: str = "", limit: int = 5) -> dict[str, Any]:
@@ -1270,6 +1299,41 @@ class AssistantServices:
             "note": note,
         }
 
+    async def get_daily_briefing(self, city: str = "") -> dict[str, Any]:
+        """Return a concise briefing with current time, optional weather, top headlines, reminders, and active timers."""
+        import asyncio as _asyncio
+
+        dt = self.get_datetime()
+        weather: dict[str, Any] | None = None
+        headlines: list[dict[str, str]] = []
+        clean_city = (city or "").strip() or "Bengaluru"
+
+        async def _safe_weather() -> None:
+            nonlocal weather
+            try:
+                weather = await self.get_weather(clean_city)
+            except Exception:
+                weather = None
+
+        async def _safe_news() -> None:
+            nonlocal headlines
+            try:
+                data = await self.get_news(topic="top", limit=3)
+                headlines = list(data.get("headlines") or [])
+            except Exception:
+                headlines = []
+
+        await _asyncio.gather(_safe_weather(), _safe_news())
+        return {
+            "date": dt["date"],
+            "time": dt["time"],
+            "timezone": dt["timezone"],
+            "weather": weather,
+            "headlines": headlines,
+            "pending_reminders": self.list_reminders()[:5],
+            "active_timers": self.list_timers()[:5],
+        }
+
 
 def build_toolkit(
     services: AssistantServices,
@@ -1282,6 +1346,7 @@ def build_toolkit(
     tools = [
         JarvisTool(services.get_datetime, is_read_only=True, auto_allow=True),
         JarvisTool(services.get_system_stats, is_read_only=True, auto_allow=True),
+        JarvisTool(services.get_daily_briefing, is_read_only=True, auto_allow=True),
         JarvisTool(services.calculate, is_read_only=True, auto_allow=True),
         JarvisTool(services.get_weather, is_read_only=True, auto_allow=True),
         JarvisTool(services.get_news, is_read_only=True, auto_allow=True),

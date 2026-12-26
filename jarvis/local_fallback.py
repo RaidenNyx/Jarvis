@@ -60,6 +60,29 @@ async def handle_local_command(
     raw = (text or "").strip()
     low = raw.lower().rstrip("?.!")
 
+    # Daily / morning briefing
+    if re.search(r"\b(morning|daily|today'?s)\s+(?:briefing|summary|digest|update|rundown)\b|\bbrief\s+me\b", low):
+        city_m = re.search(r"\b(?:for|in)\s+([a-zA-Z\s]{2,40})$", raw, re.I)
+        city = city_m.group(1).strip() if city_m else ""
+        brief = await services.get_daily_briefing(city=city)
+        parts = [f"Good day, {user_name}. It is {brief['time']} on {brief['date']}."]
+        if brief.get("weather"):
+            w = brief["weather"]
+            parts.append(f"In {w['location']}, it's {w['temperature_c']}°C and {w['condition']}.")
+        if brief.get("headlines"):
+            top = "; ".join(h["title"] for h in brief["headlines"][:3])
+            parts.append(f"Top headlines: {top}.")
+        if brief.get("pending_reminders"):
+            parts.append(f"You have {len(brief['pending_reminders'])} pending reminder(s).")
+        if brief.get("active_timers"):
+            parts.append(f"{len(brief['active_timers'])} active timer(s) running.")
+        return LocalCommandResult(
+            reply=" ".join(parts),
+            tool_name="get_daily_briefing",
+            tool_args={"city": city},
+            tool_output=brief,
+        )
+
     # Greetings / identity
     if re.fullmatch(r"(hi|hello|hey|good morning|good afternoon|good evening|yo|status report|wake up)(?:\s+jarvis)?", low):
         stats = services.get_system_stats()

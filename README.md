@@ -9,11 +9,11 @@
 <p>
   <a href="https://jarvis-hud.cloud.run"><img src="https://img.shields.io/badge/LIVE_DEMO-jarvis--hud.cloud.run-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=38daf8" alt="Live Demo" /></a>
   <a href="https://jarvis-hud.cloud.run/download/jarvis-v1.4.2.apk"><img src="https://img.shields.io/badge/ANDROID_APK-v1.4.2-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Download Android APK" /></a>
-  <a href="https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.2"><img src="https://img.shields.io/badge/RELEASE-v1.4.2-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Release v1.4.2" /></a>
+  <a href="https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.3"><img src="https://img.shields.io/badge/RELEASE-v1.4.3-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Release v1.4.3" /></a>
   <img src="https://img.shields.io/badge/PYTHON-3.12%2B-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=38daf8" alt="Python 3.12+" />
   <img src="https://img.shields.io/badge/AGENTSCOPE-2.0-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=5ee7ff" alt="AgentScope 2.0" />
   <img src="https://img.shields.io/badge/CLOUD_RUN-LIVE-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=f2a93b" alt="Google Cloud Run" />
-  <img src="https://img.shields.io/badge/TESTS-27_PASSED-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="27 Tests Passing" />
+  <img src="https://img.shields.io/badge/TESTS-28_PASSED-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="28 Tests Passing" />
 </p>
 
 <p>
@@ -246,7 +246,8 @@ jarvis/
 
 | Version | Highlights |
 | --- | --- |
-| [**v1.4.2**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.2) *(Latest)* | Per-user Cloud Run session isolation (`HttpOnly` `jarvis_sid` + cross-origin guards), device-local API key memory &amp; auto-restore, clean TTS quota cooldown with `retryDelay` &amp; single-flight fetch, mobile toast clearance, atomic config updates, hashed voice caches, `websockets-sansio`, and Android TWA rotation &amp; backup-off APK |
+| [**v1.4.3**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.3) *(Latest)* | Free zero-quota **Edge Neural TTS** (18 langs + anime prosody, British `RyanNeural` &amp; JP `NanamiNeural`/`KeitaNeural`), MediaSession lock-screen controls, daily/morning briefing tool &amp; command, Wikipedia search fallback, YouTube OAuth playlist/liked-video playback, Firestore memory→prompt sync &amp; due-reminder alerts, PWA shortcuts &amp; static shell cache, Settings Export/Import, SQLite/session-pruning &amp; embed/video fixes *(auto-loaded by `v1.4.2` APK)* |
+| [**v1.4.2**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.2) | Per-user Cloud Run session isolation (`HttpOnly` `jarvis_sid` + cross-origin guards), device-local API key memory &amp; auto-restore, clean TTS quota cooldown with `retryDelay` &amp; single-flight fetch, mobile toast clearance, atomic config updates, hashed voice caches, `websockets-sansio`, and Android TWA rotation &amp; backup-off APK |
 | [**v1.4.1**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.1) | Japanese wake-word support (`ジャービス`, `ねえジャービス`, etc.), faster replies (`eleven_flash_v2_5` default, HTTP keep-alive pool, cached 402 fallback voice, pipelined first-sentence cloud TTS, JA punctuation split, 640-token Gemini cap), and plain-text math formatting removing LaTeX `$...$` delimiters from chat &amp; speech |
 | [**v1.4.0**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.0) | Complete Classic Obsidian &amp; Anime Sky-Porcelain Sakura OS UI overhaul, morphing Volumetric Core / 5-petal Sakura Mandala canvas, unified floating command console, ElevenLabs anime/character TTS with auto library fallback, single-stream speech queue, automatic JA ↔ EN mode switching, and signed Android TWA APK |
 | [**v1.3.0**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.3.0) | 18 voice languages (TTS/STT/LLM), 7 voice styles including 5 anime presets, and minimal floating YouTube video player (normal PiP, background-playing minimized pill, maximized theater modal) |
@@ -259,7 +260,7 @@ jarvis/
 ## Development &amp; Tests
 
 ```bash
-# Run Python unit & integration tests (27 tests)
+# Run Python unit & integration tests (28 tests)
 uv run pytest -v
 
 # Check frontend JavaScript syntax

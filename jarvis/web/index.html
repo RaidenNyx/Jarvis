@@ -534,6 +534,7 @@
         <label class="field-label" for="cfg-tts">Speech Output (TTS) Backend</label>
         <select id="cfg-tts" class="hud-select full-width">
           <option value="auto">Auto (ElevenLabs / OpenAI / Gemini / DashScope, else Browser)</option>
+          <option value="edge">Edge Neural TTS (Free, no key — British &amp; Anime JP)</option>
           <option value="elevenlabs">ElevenLabs TTS (most expressive anime voices)</option>
           <option value="gemini">Google Gemini TTS (multilingual + anime styles)</option>
           <option value="openai">OpenAI TTS</option>
@@ -698,6 +699,11 @@
       <div class="drawer-actions">
         <button id="btn-save-settings" class="action-btn btn-approve full-width" type="submit">APPLY CONFIGURATION</button>
         <button id="btn-clear-saved-keys" class="action-btn btn-secondary full-width" type="button">CLEAR SAVED DEVICE KEYS</button>
+        <div class="field-row">
+          <button id="btn-export-settings" class="action-btn btn-secondary full-width" type="button">EXPORT SETTINGS</button>
+          <button id="btn-import-settings" class="action-btn btn-secondary full-width" type="button">IMPORT SETTINGS</button>
+          <input id="input-import-settings" type="file" accept="application/json,.json" hidden />
+        </div>
       </div>
     </form>
   </aside>
@@ -783,10 +789,10 @@
 
   <div id="toast-stack" class="toast-stack" aria-live="assertive"></div>
 
-  <script type="module" src="/static/firebase-client.js?v=19"></script>
-  <script src="/static/music-player.js?v=15"></script>
-  <script src="/static/video-player.js?v=21"></script>
-  <script src="/static/app.js?v=29"></script>
+  <script type="module" src="/static/firebase-client.js?v=20"></script>
+  <script src="/static/music-player.js?v=16"></script>
+  <script src="/static/video-player.js?v=22"></script>
+  <script src="/static/app.js?v=30"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {

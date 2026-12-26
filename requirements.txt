@@ -1,4 +1,5 @@
 agentscope>=2.0.2
+edge-tts>=7.4.0
 google-genai>=3.12.0
 httpx>=0.28.1
 ollama>=0.6.5

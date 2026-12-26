@@ -277,3 +277,54 @@ def test_atomic_config_retry_after_and_hashed_voice_caches(tmp_path: Path) -> No
             assert "{" not in data["warning"]
             assert "~2h" in data["warning"]
 
+
+def test_edge_tts_cloud_memories_briefing_and_pruning(tmp_path: Path) -> None:
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    from jarvis.local_fallback import handle_local_command
+    from jarvis.store import JarvisStore
+    from jarvis.tools import AssistantServices
+    from jarvis.telemetry import TimerManager
+    from jarvis.voice import _resolve_edge_voice
+
+    cfg = _make_config(tmp_path)
+    cfg.apply_updates({"tts_provider": "edge"})
+    assert cfg.active_tts_backend() == "edge"
+    assert cfg.public_dict()["configured_tts_providers"]["edge"] is True
+
+    v_en, _, _ = _resolve_edge_voice("Good day, Sir.", "auto", "male", "jarvis")
+    v_ja, _, _ = _resolve_edge_voice("こんにちは！", "auto", "female", "anime_bright")
+    assert v_en == "en-GB-RyanNeural"
+    assert v_ja == "ja-JP-NanamiNeural"
+
+    # Session JSON pruning keeps newest max_sessions
+    store = JarvisStore(tmp_path / "prune_data")
+    for i in range(6):
+        store.save_session(f"sess-{i}", {"n": i}, max_sessions=3)
+    assert len(store.list_sessions(limit=20)) == 3
+
+    # Cloud memory sync flows into WebSocket agent's system prompt
+    app = create_app(_make_config(tmp_path))
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as ws:
+            _ = json.loads(ws.receive_text())
+            ws.send_text(json.dumps({
+                "type": "sync_cloud_memories",
+                "memories": [{"category": "preference", "fact": "Drinks matcha latte"}],
+            }))
+            ws.send_text(json.dumps({"type": "ping"}))
+            _ = json.loads(ws.receive_text())
+        assert "Drinks matcha latte" in app.state.jarvis_agent._build_system_prompt()
+
+    # Daily briefing local fallback command works cleanly offline with mocked weather/news
+    services = AssistantServices(store, TimerManager())
+    with (
+        patch.object(services, "get_weather", new=AsyncMock(return_value={"location": "Bengaluru", "temperature_c": 24, "condition": "Clear"})),
+        patch.object(services, "get_news", new=AsyncMock(return_value={"headlines": [{"title": "Headline One"}]})),
+    ):
+        res = asyncio.run(handle_local_command("give me my morning briefing", services, user_name="Sir"))
+        assert res.tool_name == "get_daily_briefing"
+        assert "24°C" in res.reply and "Headline One" in res.reply
+
+

@@ -207,12 +207,69 @@ class SynthesizedAudio:
     backend: str
 
 
+_EDGE_VOICE_BY_LANG_GENDER: dict[str, tuple[str, str]] = {
+    # code: (male, female)
+    "en-GB": ("en-GB-RyanNeural", "en-GB-HollieNeural"),
+    "en-US": ("en-US-AndrewNeural", "en-US-AriaNeural"),
+    "en-IN": ("en-IN-PrabhatNeural", "en-IN-NeerjaNeural"),
+    "ja-JP": ("ja-JP-KeitaNeural", "ja-JP-NanamiNeural"),
+    "hi-IN": ("hi-IN-MadhurNeural", "hi-IN-SwaraNeural"),
+    "es-ES": ("es-ES-AlvaroNeural", "es-ES-ElviraNeural"),
+    "fr-FR": ("fr-FR-HenriNeural", "fr-FR-DeniseNeural"),
+    "de-DE": ("de-DE-ConradNeural", "de-DE-KatjaNeural"),
+    "ko-KR": ("ko-KR-InJoonNeural", "ko-KR-SunHiNeural"),
+    "zh-CN": ("zh-CN-YunxiNeural", "zh-CN-XiaoxiaoNeural"),
+    "pt-BR": ("pt-BR-AntonioNeural", "pt-BR-FranciscaNeural"),
+    "it-IT": ("it-IT-DiegoNeural", "it-IT-ElsaNeural"),
+    "ar-SA": ("ar-SA-HamedNeural", "ar-SA-ZariyahNeural"),
+    "ru-RU": ("ru-RU-DmitryNeural", "ru-RU-SvetlanaNeural"),
+    "ta-IN": ("ta-IN-ValluvarNeural", "ta-IN-PallaviNeural"),
+    "bn-IN": ("bn-IN-BashkarNeural", "bn-IN-TanishaaNeural"),
+    "id-ID": ("id-ID-ArdiNeural", "id-ID-GadisNeural"),
+}
+
+_EDGE_PRESET_PROSODY: dict[str, tuple[str, str]] = {
+    # preset_id: (rate, pitch)
+    "jarvis": ("-3%", "-4Hz"),
+    "anime_bright": ("+6%", "+10Hz"),
+    "anime_soft": ("-2%", "+6Hz"),
+    "anime_tsundere": ("+5%", "+8Hz"),
+    "anime_senpai": ("-2%", "+2Hz"),
+    "anime_shonen": ("+5%", "+4Hz"),
+    "anime_cool": ("-3%", "-6Hz"),
+    "warm": ("+0%", "+0Hz"),
+}
+
+
+def _resolve_edge_voice(text: str, lang_code: str, preferred_gender: str, preset_id: str) -> tuple[str, str, str]:
+    code = lang_code
+    if code == "auto":
+        if any("\u3040" <= ch <= "\u30ff" or "\u4e00" <= ch <= "\u9fff" for ch in text):
+            code = "ja-JP"
+        elif any("\u0900" <= ch <= "\u097f" for ch in text):
+            code = "hi-IN"
+        elif any("\uac00" <= ch <= "\ud7af" for ch in text):
+            code = "ko-KR"
+        elif any("\u0600" <= ch <= "\u06ff" for ch in text):
+            code = "ar-SA"
+        elif any("\u0400" <= ch <= "\u04ff" for ch in text):
+            code = "ru-RU"
+        else:
+            code = "en-GB"
+    male_v, female_v = _EDGE_VOICE_BY_LANG_GENDER.get(code, _EDGE_VOICE_BY_LANG_GENDER["en-GB"])
+    voice = male_v if preferred_gender == "male" else female_v
+    rate, pitch = _EDGE_PRESET_PROSODY.get(preset_id, ("+0%", "+0Hz"))
+    return voice, rate, pitch
+
+
 def _resolve_requested_backend(config: JarvisConfig, backend: str | None) -> str:
     req = (backend or "").strip().lower()
     if not req or req == "auto":
         return config.active_tts_backend()
     if req == "browser":
         return "browser"
+    if req == "edge":
+        return "edge"
     if req in ("elevenlabs", "gemini", "openai", "dashscope"):
         return req if config.has_key(req) else "browser"
     return config.active_tts_backend()
@@ -309,6 +366,28 @@ async def synthesize_speech(
     if active_backend == "browser":
         return None
     profile = resolve_tts_profile(config, language=language, preset=preset, voice_id=voice_id)
+
+    if active_backend == "edge":
+        import edge_tts
+
+        voice_name, rate, pitch = _resolve_edge_voice(
+            spoken,
+            str(profile["language_code"]),
+            str(profile["preferred_gender"]),
+            str(profile["preset_id"]),
+        )
+        comm = edge_tts.Communicate(spoken, voice=voice_name, rate=rate, pitch=pitch)
+        buf = bytearray()
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio" and chunk.get("data"):
+                buf.extend(chunk["data"])
+        if not buf:
+            raise RuntimeError("Edge TTS returned empty audio stream.")
+        return SynthesizedAudio(
+            audio_bytes=bytes(buf),
+            media_type="audio/mpeg",
+            backend="edge",
+        )
 
     if active_backend == "elevenlabs" and config.elevenlabs_api_key:
         api_key = config.elevenlabs_api_key.get_secret_value()
