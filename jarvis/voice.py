@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from dataclasses import dataclass
 import io
@@ -14,14 +15,38 @@ from agentscope.tts import DashScopeTTSModel
 
 from .config import CLOUD_VOICE_CATALOG, JarvisConfig, VOICE_LANGUAGE_MAP, VOICE_PRESETS
 
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
+_ELEVENLABS_HTTP_CLIENTS: dict[int, httpx.AsyncClient] = {}
 _GEMINI_TTS_CLIENTS: dict[str, Any] = {}
 _ELEVENLABS_VOICES_CACHE: dict[str, list[dict[str, str]]] = {}
+_ELEVENLABS_RESOLVED_VOICE_CACHE: dict[tuple[str, str], str] = {}
 _GEMINI_VOICE_IDS: dict[str, str] = {
     item["id"].lower(): item["id"] for item in CLOUD_VOICE_CATALOG.get("gemini", [])
 }
 _OPENAI_VOICE_IDS: dict[str, str] = {
     item["id"].lower(): item["id"] for item in CLOUD_VOICE_CATALOG.get("openai", [])
 }
+
+
+def _get_pooled_elevenlabs_client() -> httpx.AsyncClient | None:
+    """Return a keep-alive AsyncClient per event loop when httpx is not mocked."""
+    if httpx.AsyncClient is not _REAL_ASYNC_CLIENT:
+        return None
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+    key = id(loop)
+    client = _ELEVENLABS_HTTP_CLIENTS.get(key)
+    if client is None or client.is_closed:
+        if len(_ELEVENLABS_HTTP_CLIENTS) >= 6:
+            _ELEVENLABS_HTTP_CLIENTS.clear()
+        client = httpx.AsyncClient(
+            timeout=12.0,
+            limits=httpx.Limits(max_keepalive_connections=6, max_connections=12),
+        )
+        _ELEVENLABS_HTTP_CLIENTS[key] = client
+    return client
 
 
 def _extract_elevenlabs_error(res: httpx.Response) -> str:
@@ -263,7 +288,7 @@ async def synthesize_speech(
 
     if active_backend == "elevenlabs" and config.elevenlabs_api_key:
         api_key = config.elevenlabs_api_key.get_secret_value()
-        model_id = (config.elevenlabs_tts_model or "eleven_multilingual_v2").strip()
+        model_id = (config.elevenlabs_tts_model or "eleven_flash_v2_5").strip()
         preset_settings = dict(profile.get("elevenlabs_settings") or {})
 
         def _build_eleven_body(use_language_code: bool = True, minimal_settings: bool = False) -> dict[str, Any]:
@@ -296,10 +321,11 @@ async def synthesize_speech(
                 body["language_code"] = profile["whisper_language"]
             return body
 
-        primary_vid = str(profile["elevenlabs_voice"])
+        requested_vid = str(profile["elevenlabs_voice"])
+        primary_vid = _ELEVENLABS_RESOLVED_VOICE_CACHE.get((api_key, requested_vid), requested_vid)
         legacy_vid = str(profile.get("elevenlabs_legacy_voice") or "")
         cached_voices = _ELEVENLABS_VOICES_CACHE.get(api_key)
-        if cached_voices and not profile.get("elevenlabs_explicit"):
+        if primary_vid == requested_vid and cached_voices and not profile.get("elevenlabs_explicit"):
             cached_ids = {v["id"] for v in cached_voices}
             if primary_vid not in cached_ids:
                 ranked = _rank_elevenlabs_candidates(
@@ -311,10 +337,10 @@ async def synthesize_speech(
                 if ranked:
                     primary_vid = ranked[0]
 
-        async with httpx.AsyncClient(timeout=25.0) as client:
+        async def _run_with_client(client: httpx.AsyncClient) -> SynthesizedAudio:
             async def _post_tts(vid: str, body: dict[str, Any]) -> httpx.Response:
                 return await client.post(
-                    f"https://api.elevenlabs.io/v1/text-to-speech/{vid}?output_format=mp3_44100_128",
+                    f"https://api.elevenlabs.io/v1/text-to-speech/{vid}?output_format=mp3_44100_64",
                     headers={
                         "xi-api-key": api_key,
                         "Content-Type": "application/json",
@@ -364,6 +390,9 @@ async def synthesize_speech(
                     if fb_status < 400:
                         res = res_fb
                         status = fb_status
+                        if len(_ELEVENLABS_RESOLVED_VOICE_CACHE) >= 32:
+                            _ELEVENLABS_RESOLVED_VOICE_CACHE.clear()
+                        _ELEVENLABS_RESOLVED_VOICE_CACHE[(api_key, requested_vid)] = fallback_vid
                         break
                     last_err = _extract_elevenlabs_error(res_fb)
 
@@ -375,6 +404,12 @@ async def synthesize_speech(
                 media_type="audio/mpeg",
                 backend="elevenlabs",
             )
+
+        pooled = _get_pooled_elevenlabs_client()
+        if pooled is not None:
+            return await _run_with_client(pooled)
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            return await _run_with_client(client)
 
     if active_backend == "gemini" and config.gemini_api_key:
         from google.genai import types

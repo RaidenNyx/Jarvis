@@ -35,8 +35,11 @@
     voicePreset: localStorage.getItem("jarvis_voice_preset") || (initialUiMode === "anime" ? "anime_bright" : "jarvis"),
     cloudTtsVoice: localStorage.getItem("jarvis_cloud_tts_voice") || "",
     ttsBackendOverride: "",
-    elevenLabsModel: localStorage.getItem("jarvis_elevenlabs_model") || "eleven_multilingual_v2",
+    elevenLabsModel: localStorage.getItem("jarvis_elevenlabs_model") || "eleven_flash_v2_5",
     elevenLabsVoices: [],
+    cloudAudioQueue: [],
+    cloudAudioPlaying: false,
+    cloudFirstChunkSent: false,
     hasSyncedLocalVoicePrefs: false,
     wakeWord: "jarvis",
     wakeArmed: false,
@@ -1097,6 +1100,54 @@
     return rec;
   }
 
+  function isJapaneseActive() {
+    const lang = (state.voiceLanguage || "").toLowerCase();
+    return lang.startsWith("ja") || state.uiMode === "anime";
+  }
+
+  function idleWakeHint() {
+    const wake = state.wakeWord || "jarvis";
+    if (isJapaneseActive() && wake.toLowerCase() === "jarvis") {
+      return `Monitoring for “Hey ${wake}” / 「ジャービス」`;
+    }
+    return `Monitoring for “Hey ${wake}”`;
+  }
+
+  function matchWakePhrase(phrase, customWakeWord) {
+    const text = String(phrase || "").trim();
+    if (!text) return null;
+    const wake = String(customWakeWord || "jarvis").trim().toLowerCase();
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+    // 1. Japanese katakana/hiragana aliases when default Jarvis wake word is active
+    const jpAliases = wake === "jarvis"
+      ? ["ジャービス", "ジャーヴィス", "ジャビス", "ジャヴィス", "じゃーびす", "じゃびす", "じゃーゔぃす"]
+      : [];
+    const customHasNonAscii = /[^\x00-\x7F]/.test(wake);
+    const nonAsciiTargets = [...jpAliases, ...(customHasNonAscii ? [wake] : [])];
+    if (nonAsciiTargets.length) {
+      const jpPattern = new RegExp(
+        `(?:(?:ヘイ|ねえ|ねぇ|おい|オーケー|オッケー|はい|hey|ok|okay)[\\s、,，!！]*)?(?:${nonAsciiTargets.map(esc).join("|")})[\\s、,，。!！?？:：]*(.*)$`,
+        "i",
+      );
+      const jm = text.match(jpPattern);
+      if (jm) {
+        return { matched: jm[0], remainder: (jm[1] || "").trim() };
+      }
+    }
+
+    // 2. Standard ASCII wake word (English & romaji)
+    const asciiRegex = new RegExp(
+      `(?:(?:hey|ok|okay|hi)\\s+)?\\b${esc(wake)}\\b[\\s,、，!！?？:：]*(.*)$`,
+      "i",
+    );
+    const am = text.match(asciiRegex);
+    if (am) {
+      return { matched: am[0], remainder: (am[1] || "").trim() };
+    }
+    return null;
+  }
+
   function handleRecognizedPhrase(phrase) {
     const low = phrase.toLowerCase().trim();
     elInterim.textContent = "";
@@ -1123,28 +1174,26 @@
       return;
     }
 
-    // Wake word mode
+    // Wake word mode (supports English + Japanese katakana/hiragana forms of Jarvis)
     if (state.wakeWordEnabled) {
-      const wake = (state.wakeWord || "jarvis").toLowerCase();
-      const wakeRegex = new RegExp(`(?:hey\\s+|ok\\s+|okay\\s+)?\\b${wake.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b[,\\s]*(.*)$`, "i");
-      const m = phrase.match(wakeRegex);
+      const m = matchWakePhrase(phrase, state.wakeWord);
       if (m) {
         if (!isMobile) playChime("wake");
-        const remainder = (m[1] || "").trim();
-        if (remainder.length > 1) {
+        const remainder = m.remainder;
+        if (remainder.length > 0) {
           state.wakeArmed = false;
           clearTimeout(state.wakeArmTimer);
           sendUserMessage(remainder, "voice");
         } else {
           state.wakeArmed = true;
-          setHudState("listening", "Wake word detected — go ahead…");
+          setHudState("listening", isJapaneseActive() ? "起動ワードを検出 — どうぞ…" : "Wake word detected — go ahead…");
           clearTimeout(state.wakeArmTimer);
           state.wakeArmTimer = setTimeout(() => {
             state.wakeArmed = false;
             if (state.hudState === "listening" && !state.micActive) {
-              setHudState("idle", `Monitoring for “Hey ${state.wakeWord}”`);
+              setHudState("idle", idleWakeHint());
             }
-          }, 8000);
+          }, 7000);
         }
         return;
       }
@@ -1204,7 +1253,7 @@
       if (captured) {
         sendUserMessage(captured, "voice");
       } else {
-        setHudState("idle", state.wakeWordEnabled ? `Monitoring for “Hey ${state.wakeWord}”` : (isMobile ? "Tap orb to speak" : "Click orb or press Space to speak"));
+        setHudState("idle", state.wakeWordEnabled ? idleWakeHint() : (isMobile ? "Tap orb to speak" : "Click orb or press Space to speak"));
       }
       return;
     }
@@ -1231,7 +1280,7 @@
         return;
       }
       if (!isMobile) playChime("wake");
-      setHudState("idle", `Monitoring for “Hey ${state.wakeWord}”`);
+      setHudState("idle", idleWakeHint());
       addActivity(`Wake-word listening armed (${state.wakeWord})`, "evt-ok");
     } else {
       state.wakeArmed = false;
@@ -1257,12 +1306,82 @@
   // ------------------------------------------------------------------
   // Speech Output (Cloud TTS via API -> Browser SpeechSynthesis fallback)
   // ------------------------------------------------------------------
+  function convertLatexBody(expr) {
+    let s = String(expr || "");
+    // Unwrap formatting macros (\text{...}, \mathrm{...}, etc.)
+    for (let i = 0; i < 3; i++) {
+      s = s.replace(/\\(?:text|mathrm|mathbf|mathit|operatorname|textbf|textit)\{([^{}]*)\}/g, "$1");
+    }
+    // Convert simple fractions \frac{a}{b} -> a / b (repeat once for shallow nesting)
+    for (let i = 0; i < 2; i++) {
+      s = s.replace(/\\d?frac\{([^{}]+)\}\{([^{}]+)\}/g, "$1 / $2");
+    }
+    s = s.replace(/\\sqrt\{([^{}]+)\}/g, "√($1)");
+    s = s.replace(/\^\\circ|\\degree/g, "°");
+    s = s.replace(/\\(?:left|right)(?![a-zA-Z])/g, "");
+    const symbolMap = [
+      [/\\times(?![a-zA-Z])/g, " × "],
+      [/\\div(?![a-zA-Z])/g, " ÷ "],
+      [/\\cdot(?![a-zA-Z])/g, " · "],
+      [/\\pm(?![a-zA-Z])/g, " ± "],
+      [/\\approx(?![a-zA-Z])/g, " ≈ "],
+      [/\\(?:neq|ne)(?![a-zA-Z])/g, " ≠ "],
+      [/\\(?:leq|le)(?![a-zA-Z])/g, " ≤ "],
+      [/\\(?:geq|ge)(?![a-zA-Z])/g, " ≥ "],
+      [/\\pi(?![a-zA-Z])/g, "π"],
+      [/\\infty(?![a-zA-Z])/g, "∞"],
+      [/\\%/g, "%"],
+      [/\\([,;!: ])/g, " "],
+    ];
+    for (const [re, rep] of symbolMap) {
+      s = s.replace(re, rep);
+    }
+    return s.replace(/[ \t]{2,}/g, " ").trim();
+  }
+
+  function stripLatexMath(text) {
+    let out = String(text || "");
+    if (!out) return "";
+    // Block math: $$...$$ and \[...\]
+    out = out.replace(/\$\$([\s\S]+?)\$\$/g, (_, inner) => convertLatexBody(inner));
+    out = out.replace(/\\\[([\s\S]+?)\\\]/g, (_, inner) => convertLatexBody(inner));
+    // Inline math: \(...\)
+    out = out.replace(/\\\(([\s\S]+?)\\\)/g, (_, inner) => convertLatexBody(inner));
+    // Balanced inline $...$ math (leaves normal currency pairs like "$5 and $10" intact!)
+    out = out.replace(/(?<!\\)\$(?!\s)([^$\n]{1,120}?)(?<!\s)\$/g, (full, inner) => {
+      const trimmed = inner.trim();
+      const hasLatexOrOp = /\\[a-zA-Z%]|[=+*^_×÷≤≥≠≈±√π∞°(){}]/.test(trimmed);
+      const isSingleMathToken = !/\s/.test(trimmed) && /[0-9a-zA-Z]/.test(trimmed);
+      if (hasLatexOrOp || isSingleMathToken) {
+        return convertLatexBody(trimmed);
+      }
+      return full;
+    });
+    // Handle stray LaTeX operators even if delimiters were omitted
+    if (/\\(?:times|div|cdot|frac|dfrac|sqrt|approx|neq|leq|geq|pm|pi|text|mathrm)\b|\^\\circ/.test(out)) {
+      out = convertLatexBody(out);
+    }
+    // Unescape explicit dollar prices like \$100 -> $100
+    out = out.replace(/\\\$(?=\d)/g, "$");
+    return out;
+  }
+
   function cleanForSpeech(text) {
-    return (text || "")
+    return stripLatexMath(text || "")
       .replace(/```[\s\S]*?```/g, "code block omitted.")
       .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
       .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
       .replace(/https?:\/\/\S+/g, "")
+      .replace(/×/g, " times ")
+      .replace(/÷/g, " divided by ")
+      .replace(/≈/g, " approximately ")
+      .replace(/±/g, " plus or minus ")
+      .replace(/≤/g, " less than or equal to ")
+      .replace(/≥/g, " greater than or equal to ")
+      .replace(/≠/g, " not equal to ")
+      .replace(/√\(/g, " square root of (")
+      .replace(/√/g, " square root of ")
+      .replace(/π/g, " pi ")
       .replace(/[#*_`>]/g, "")
       .replace(/\s+/g, " ")
       .trim();
@@ -1280,12 +1399,15 @@
     }
     state.speechQueue = [];
     state.speechQueueActive = false;
+    state.cloudAudioQueue = [];
+    state.cloudAudioPlaying = false;
+    state.cloudFirstChunkSent = false;
     if ("speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
     state.isSpeaking = false;
     if (state.hudState === "speaking") {
-      setHudState("idle", state.wakeWordEnabled ? `Monitoring for “Hey ${state.wakeWord}”` : "Click orb or press Space to speak");
+      setHudState("idle", state.wakeWordEnabled ? idleWakeHint() : "Click orb or press Space to speak");
     }
   }
 
@@ -1358,22 +1480,164 @@
     pumpSpeechQueue(needReset ? 30 : 0);
   }
 
+  function findSentenceEnd(rest) {
+    // Supports Japanese punctuation (。！？) with no trailing space and English ([.!?]+ )
+    const match = rest.match(/([。！？]+|[.!?]+\s+)/);
+    if (!match || match.index === undefined) return -1;
+    const end = match.index + match[0].length;
+    const candidate = rest.slice(0, end).trim();
+    const isJp = /[。！？]$/.test(candidate);
+    const minLen = isJp ? 4 : 16;
+    if (candidate.length >= minLen && !/(?:^|\s)(?:dr|mr|mrs|ms|st|vs)\.$|j\.a\.r\.v\.i\.s\.$/i.test(candidate)) {
+      return end;
+    }
+    return -1;
+  }
+
+  function fetchCloudAudio(cleanText, backend, voiceId = "") {
+    return fetch("/api/voice/tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text: cleanText,
+        language: state.voiceLanguage || "auto",
+        preset: state.voicePreset || "jarvis",
+        backend,
+        voice_id: voiceId || "",
+      }),
+    }).then(async (res) => {
+      const ct = res.headers.get("content-type") || "";
+      const actualBackend = res.headers.get("x-jarvis-tts-backend") || backend;
+      if (ct.includes("audio/")) {
+        const blob = await res.blob();
+        return { ok: true, blob, actualBackend, text: cleanText };
+      }
+      let warnMsg = "";
+      try {
+        const data = await res.json();
+        warnMsg = String(data?.warning || "");
+      } catch {
+        // ignore
+      }
+      return { ok: false, warnMsg, actualBackend, text: cleanText };
+    });
+  }
+
+  function pumpCloudSpeechQueue(myToken) {
+    if (myToken !== state.speakingToken || state.cloudAudioPlaying) return;
+    const item = state.cloudAudioQueue.shift();
+    if (!item) {
+      state.isSpeaking = false;
+      if (state.activeReplyId === null) onFinishSpeaking();
+      return;
+    }
+    state.cloudAudioPlaying = true;
+    state.isSpeaking = true;
+    setHudState("speaking", `Synthesizing voice (${item.backend})…`);
+    item.promise
+      .then(async (res) => {
+        if (myToken !== state.speakingToken) return;
+        if (res.ok && res.blob) {
+          const url = URL.createObjectURL(res.blob);
+          const audio = state.sharedAudio || new Audio();
+          state.sharedAudio = audio;
+          audio.pause();
+          audio.src = url;
+          audio.volume = 1;
+          state.currentAudio = audio;
+          audio.onplaying = () => {
+            if (myToken !== state.speakingToken) return;
+            state.isSpeaking = true;
+            setHudState("speaking", `Speaking (${res.actualBackend})… (Esc or tap to interrupt)`);
+          };
+          audio.onended = () => {
+            URL.revokeObjectURL(url);
+            if (myToken !== state.speakingToken) return;
+            state.currentAudio = null;
+            state.cloudAudioPlaying = false;
+            pumpCloudSpeechQueue(myToken);
+          };
+          audio.onerror = () => {
+            URL.revokeObjectURL(url);
+            if (myToken !== state.speakingToken) return;
+            state.currentAudio = null;
+            state.cloudAudioPlaying = false;
+            enqueueBrowserSpeech(res.text);
+            pumpCloudSpeechQueue(myToken);
+          };
+          await audio.play();
+          return;
+        }
+        if (res.warnMsg) {
+          addActivity(`Cloud TTS fallback (${item.backend}): ${res.warnMsg}`, "evt-warn");
+          const nowTs = Date.now();
+          if (!state.lastTtsWarnAt || (nowTs - state.lastTtsWarnAt) > 10000) {
+            state.lastTtsWarnAt = nowTs;
+            toast(`Cloud TTS (${item.backend}) unavailable: ${res.warnMsg.slice(0, 120)} — using browser voice.`, "warn");
+          }
+        }
+        state.cloudAudioPlaying = false;
+        enqueueBrowserSpeech(res.text);
+        if (state.cloudAudioQueue.length) pumpCloudSpeechQueue(myToken);
+      })
+      .catch((err) => {
+        if (myToken !== state.speakingToken) return;
+        state.cloudAudioPlaying = false;
+        if (err?.name === "NotAllowedError") {
+          toast("Browser blocked auto-play — tap orb once or click TEST VOICE to unlock cloud audio.", "warn");
+        }
+        enqueueBrowserSpeech(item.text);
+        if (state.cloudAudioQueue.length) pumpCloudSpeechQueue(myToken);
+      });
+  }
+
+  function enqueueCloudSpeech(chunk, backend) {
+    if (!state.ttsEnabled) return false;
+    const clean = cleanForSpeech(chunk);
+    if (!clean) return false;
+    const myToken = state.speakingToken;
+    const promise = fetchCloudAudio(clean, backend, state.cloudTtsVoice || "");
+    state.cloudAudioQueue.push({ promise, backend, text: clean });
+    if (!state.cloudAudioPlaying) {
+      pumpCloudSpeechQueue(myToken);
+    }
+    return true;
+  }
+
   function flushSpeechChunks(final = false) {
-    if (!state.ttsEnabled || effectiveTtsBackend() !== "browser") return false;
+    if (!state.ttsEnabled || state.pendingConfirm) return false;
+    const backend = effectiveTtsBackend(state.config);
     const buf = state.activeTextBuffer;
     let queuedAny = false;
+
+    if (backend !== "browser") {
+      // Pipeline first completed sentence immediately so ElevenLabs/Gemini starts speaking while LLM streams the rest
+      if (!final && !state.cloudFirstChunkSent && state.spokenLen < buf.length) {
+        const rest = buf.slice(state.spokenLen);
+        const end = findSentenceEnd(rest);
+        if (end > 0) {
+          const first = rest.slice(0, end).trim();
+          state.spokenLen += end;
+          state.cloudFirstChunkSent = true;
+          queuedAny = enqueueCloudSpeech(first, backend);
+        }
+      } else if (final && state.spokenLen < buf.length) {
+        const tail = buf.slice(state.spokenLen).trim();
+        state.spokenLen = buf.length;
+        if (tail) queuedAny = enqueueCloudSpeech(tail, backend);
+      }
+      return queuedAny;
+    }
+
     while (state.spokenLen < buf.length) {
       const rest = buf.slice(state.spokenLen);
-      const match = rest.match(/([.!?]+)\s+/);
-      if (match && match.index !== undefined) {
-        const end = match.index + match[0].length;
+      const end = findSentenceEnd(rest);
+      if (end > 0) {
         const candidate = rest.slice(0, end).trim();
-        if (candidate.length >= 24 && !/(?:^|\s)(?:dr|mr|mrs|ms|st|vs)\.$|j\.a\.r\.v\.i\.s\.$/i.test(candidate)) {
-          state.spokenLen += end;
-          enqueueBrowserSpeech(candidate);
-          queuedAny = true;
-          continue;
-        }
+        state.spokenLen += end;
+        enqueueBrowserSpeech(candidate);
+        queuedAny = true;
+        continue;
       }
       break;
     }
@@ -1433,7 +1697,7 @@
       setHudState("listening", "Listening for follow-up…");
       return;
     }
-    setHudState("idle", state.wakeWordEnabled ? `Monitoring for “Hey ${state.wakeWord}”` : "Click orb or press Space to speak");
+    setHudState("idle", state.wakeWordEnabled ? idleWakeHint() : "Click orb or press Space to speak");
   }
 
   async function speakText(text) {
@@ -1863,6 +2127,14 @@
         state.spokenLen = 0;
         state.speechQueue = [];
         state.speechQueueActive = false;
+        state.cloudAudioQueue = [];
+        state.cloudAudioPlaying = false;
+        state.cloudFirstChunkSent = false;
+        state.speakingToken += 1;
+        if (state.currentAudio) {
+          state.currentAudio.pause();
+          state.currentAudio = null;
+        }
         state.activeTools.clear();
         clearLiveMedia();
         state.activeAssistantNode = createAssistantNode();
@@ -1884,7 +2156,7 @@
           state.activeTextEl = state.activeAssistantNode.querySelector(".msg-text");
         }
         state.activeTextBuffer += evt.delta || "";
-        const displayBuf = stripMarkdownImages(state.activeTextBuffer);
+        const displayBuf = stripLatexMath(stripMarkdownImages(state.activeTextBuffer));
         state.activeTextEl.textContent = displayBuf;
         const mdImgs = extractMarkdownImages(state.activeTextBuffer);
         if (mdImgs.length) showReplyMedia(mdImgs);
@@ -2064,7 +2336,7 @@
         if (finalImgs.length) showReplyMedia(finalImgs);
         const isBrowserTts = effectiveTtsBackend(state.config) === "browser";
         const alreadyStarted = state.spokenLen > 0;
-        if (!state.pendingConfirm && isBrowserTts && state.ttsEnabled && finalSpeech) {
+        if (!state.pendingConfirm && state.ttsEnabled && finalSpeech) {
           flushSpeechChunks(true);
         }
         state.activeReplyId = null;
@@ -2072,16 +2344,17 @@
         state.activeTextEl = null;
         state.activeTextBuffer = "";
         state.spokenLen = 0;
+        state.cloudFirstChunkSent = false;
         state.turnInitiatedHere = false;
         if (!state.pendingConfirm) {
           if (isBrowserTts) {
             if (!state.ttsEnabled || (!finalSpeech && !alreadyStarted) || (!state.speechQueueActive && !state.speechQueue.length)) {
               onFinishSpeaking();
             }
-          } else if (finalSpeech) {
-            speakText(finalSpeech);
           } else {
-            onFinishSpeaking();
+            if (!state.ttsEnabled || (!finalSpeech && !alreadyStarted) || (!state.cloudAudioPlaying && !state.cloudAudioQueue.length)) {
+              onFinishSpeaking();
+            }
           }
         }
         break;
@@ -2493,7 +2766,7 @@
         : "Optional: add your ElevenLabs key for ultra-expressive anime voices.";
     }
     if ($("cfg-elevenlabs-model")) {
-      $("cfg-elevenlabs-model").value = cfg.elevenlabs_tts_model || state.elevenLabsModel || "eleven_multilingual_v2";
+      $("cfg-elevenlabs-model").value = cfg.elevenlabs_tts_model || state.elevenLabsModel || "eleven_flash_v2_5";
     }
     if (state.configLoadedOnce || !localStorage.getItem("jarvis_ui_mode")) {
       if (cfg.ui_mode === "anime" || cfg.ui_mode === "jarvis") {
@@ -2859,7 +3132,7 @@
     loadVoices();
   });
   $("cfg-elevenlabs-model")?.addEventListener("change", (e) => {
-    state.elevenLabsModel = e.target.value || "eleven_multilingual_v2";
+    state.elevenLabsModel = e.target.value || "eleven_flash_v2_5";
     localStorage.setItem("jarvis_elevenlabs_model", state.elevenLabsModel);
   });
   $("cfg-cloud-voice")?.addEventListener("change", (e) => {
@@ -2948,7 +3221,7 @@
       ui_mode: $("cfg-ui-mode")?.value || state.uiMode || "jarvis",
       tts_provider: $("cfg-tts").value,
       elevenlabs_api_key: $("cfg-elevenlabs-key")?.value.trim() || "",
-      elevenlabs_tts_model: $("cfg-elevenlabs-model")?.value || "eleven_multilingual_v2",
+      elevenlabs_tts_model: $("cfg-elevenlabs-model")?.value || "eleven_flash_v2_5",
       cloud_tts_voice: chosenCloudVoice,
       voice_language: $("cfg-voice-language")?.value || "auto",
       voice_preset: $("cfg-voice-preset")?.value || "jarvis",

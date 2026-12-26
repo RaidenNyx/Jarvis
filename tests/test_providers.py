@@ -435,9 +435,10 @@ async def test_elevenlabs_tts_and_ui_mode_routing(tmp_path: Path) -> None:
     import pytest
 
     from jarvis.local_fallback import handle_local_command
-    from jarvis.voice import _ELEVENLABS_VOICES_CACHE, resolve_tts_profile, synthesize_speech
+    from jarvis.voice import _ELEVENLABS_RESOLVED_VOICE_CACHE, _ELEVENLABS_VOICES_CACHE, resolve_tts_profile, synthesize_speech
 
     _ELEVENLABS_VOICES_CACHE.clear()
+    _ELEVENLABS_RESOLVED_VOICE_CACHE.clear()
     cfg = JarvisConfig(workspace_dir=tmp_path, data_dir=tmp_path / "data", env_file_path=tmp_path / ".env")
     fake_el_key = "sk_" + "fake_elevenlabs_key_0000"
 
@@ -507,27 +508,35 @@ async def test_elevenlabs_tts_and_ui_mode_routing(tmp_path: Path) -> None:
         assert audio.backend == "elevenlabs"
         assert audio.media_type == "audio/mpeg"
         assert "g7LVvkPWALzPxOQbF6OE" in captured_calls[0]["url"]
-        assert captured_calls[0]["json"]["model_id"] == "eleven_multilingual_v2"
-        assert "language_code" not in captured_calls[0]["json"]
+        assert "mp3_44100_64" in captured_calls[0]["url"]
+        assert captured_calls[0]["json"]["model_id"] == "eleven_flash_v2_5"
+        assert captured_calls[0]["json"]["language_code"] == "ja"
         assert "style" in captured_calls[0]["json"]["voice_settings"]
 
-        # Switch to eleven_flash_v2_5 and verify ISO language_code is passed
-        cfg.apply_updates({"elevenlabs_tts_model": "eleven_flash_v2_5"})
+        # Switch to eleven_multilingual_v2 and verify language_code is omitted
+        cfg.apply_updates({"elevenlabs_tts_model": "eleven_multilingual_v2"})
         await synthesize_speech("Ohayo!", cfg, backend="elevenlabs", preset="anime_bright")
-        assert captured_calls[1]["json"]["model_id"] == "eleven_flash_v2_5"
-        assert captured_calls[1]["json"]["language_code"] == "ja"
+        assert captured_calls[1]["json"]["model_id"] == "eleven_multilingual_v2"
+        assert "language_code" not in captured_calls[1]["json"]
 
         # Switch to eleven_v3 and check discrete stability-only payload
         cfg.apply_updates({"elevenlabs_tts_model": "eleven_v3"})
         await synthesize_speech("Sugoi!", cfg, backend="elevenlabs", preset="anime_tsundere")
         assert captured_calls[2]["json"]["voice_settings"] == {"stability": 0.0}
 
-        # 402 Library block automatically retries using accessible premade account voice
+        # 402 Library block automatically retries using accessible premade account voice and caches it
         _ELEVENLABS_VOICES_CACHE.clear()
-        cfg.apply_updates({"elevenlabs_tts_model": "eleven_multilingual_v2"})
+        _ELEVENLABS_RESOLVED_VOICE_CACHE.clear()
+        cfg.apply_updates({"elevenlabs_tts_model": "eleven_flash_v2_5"})
         recovered = await synthesize_speech("Yatta!", cfg, backend="elevenlabs", preset="anime_bright", voice_id="voiceBlockedFree123")
         assert recovered is not None
         assert recovered.backend == "elevenlabs"
+        assert "cgSgspJ2msm6clMCkdW9" in captured_calls[-1]["url"]
+        calls_before = len(captured_calls)
+        recovered2 = await synthesize_speech("Arigato!", cfg, backend="elevenlabs", preset="anime_bright", voice_id="voiceBlockedFree123")
+        assert recovered2 is not None
+        # Second call skips the blocked voice completely (only 1 HTTP request!)
+        assert len(captured_calls) == calls_before + 1
         assert "cgSgspJ2msm6clMCkdW9" in captured_calls[-1]["url"]
 
         # Explicit browser backend override bypasses cloud synthesis cleanly

@@ -47,7 +47,8 @@ User: {user_name}
 Workspace: {workspace_dir}
 
 Guidelines:
-- Speak naturally and concisely, as your replies may be read aloud via speech synthesis. Avoid heavy markdown walls when a crisp conversational answer works better; use concise structured points only when helpful for code, data, or steps.
+- Keep spoken and conversational replies fast and concise (1–3 short sentences) so speech synthesis starts immediately; avoid markdown walls and only expand with lists or code when the user explicitly asks for detail.
+- Write all math, calculations, units, and formulas in clean plain text (e.g. `6 × 7 = 42`, `sqrt(16) = 4`, `15% of 200 is 30`). Never wrap numbers or math in LaTeX delimiters (`$...$`, `$$...$$`, `\\(...\\)`, `\\[...\\]`) or commands like `\\times` / `\\frac`; only use `$` for actual dollar prices (e.g. `$20`).
 - Proactively use your tools when the user asks about time, weather, news, images, music, web information, calculations, system diagnostics, timers, reminders, notes, long-term memory, tasks, or files/commands in the workspace.
 - When the user asks to see pictures, images, photos, artwork, or asks visually about a game, movie, place, person, or object, call `search_images` so the HUD displays them inline. Briefly describe what you found without reading raw URLs or markdown image syntax aloud.
 - When the user asks to play a song, music, soundtrack, OST, or artist, call `play_music` (`source="spotify"` if they mention Spotify, `"youtube"` if YouTube, otherwise `"auto"`). For the user's Liked Songs / saved tracks on Spotify, pass `query="liked songs"` and `source="spotify"`; for a personal Spotify playlist, pass e.g. `query="my <name> playlist"` and `source="spotify"` (set `shuffle=True` if asked to shuffle). For pause, resume, stop, next, previous, skip, mute, or unmute, call `control_music`. Keep spoken confirmation to one brief sentence without reading URLs.
@@ -349,7 +350,10 @@ class JarvisAgent:
                 "message": err_msg,
             }
         finally:
-            self.save_session()
+            try:
+                asyncio.get_running_loop().run_in_executor(None, self.save_session)
+            except RuntimeError:
+                self.save_session()
 
     async def _stream_local_fallback(
         self,
@@ -403,29 +407,20 @@ class JarvisAgent:
             ).model_dump(mode="json")
 
         yield TextBlockStartEvent(reply_id=reply_id, block_id=text_block_id).model_dump(mode="json")
-        words = result.reply.split(" ")
-        chunk: list[str] = []
-        for idx, word in enumerate(words):
-            if self._cancel_requested:
-                yield {"type": "INTERRUPTED", "reply_id": reply_id}
-                return
-            chunk.append(word)
-            if len(chunk) >= 4 or idx == len(words) - 1:
-                suffix = " " if idx < len(words) - 1 else ""
-                yield TextBlockDeltaEvent(
-                    reply_id=reply_id,
-                    block_id=text_block_id,
-                    delta=" ".join(chunk) + suffix,
-                ).model_dump(mode="json")
-                chunk = []
-                await asyncio.sleep(0.015)
-
+        yield TextBlockDeltaEvent(
+            reply_id=reply_id,
+            block_id=text_block_id,
+            delta=result.reply,
+        ).model_dump(mode="json")
         yield TextBlockEndEvent(reply_id=reply_id, block_id=text_block_id).model_dump(mode="json")
-        yield ModelCallEndEvent(reply_id=reply_id, input_tokens=0, output_tokens=len(words)).model_dump(mode="json")
+        yield ModelCallEndEvent(reply_id=reply_id, input_tokens=0, output_tokens=len(result.reply.split())).model_dump(mode="json")
         yield ReplyEndEvent(session_id=self.session_id, reply_id=reply_id).model_dump(mode="json")
 
         self._local_history.append({"role": "assistant", "text": result.reply, "source": "local"})
-        self.save_session()
+        try:
+            asyncio.get_running_loop().run_in_executor(None, self.save_session)
+        except RuntimeError:
+            self.save_session()
 
     @staticmethod
     def _serialize_event(evt: AgentEvent) -> dict[str, Any]:

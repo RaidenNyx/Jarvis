@@ -552,8 +552,8 @@
         <div class="field-group">
           <label class="field-label" for="cfg-elevenlabs-model">ElevenLabs Model</label>
           <select id="cfg-elevenlabs-model" class="hud-select full-width">
+            <option value="eleven_flash_v2_5">Flash v2.5 (fastest latency, JA/EN + 32 langs)</option>
             <option value="eleven_multilingual_v2">Multilingual v2 (richest anime &amp; Japanese)</option>
-            <option value="eleven_flash_v2_5">Flash v2.5 (fastest latency, 32 langs)</option>
             <option value="eleven_v3">Eleven v3 (ultra expressive alpha)</option>
           </select>
         </div>
@@ -780,7 +780,7 @@
   <script type="module" src="/static/firebase-client.js?v=19"></script>
   <script src="/static/music-player.js?v=15"></script>
   <script src="/static/video-player.js?v=21"></script>
-  <script src="/static/app.js?v=25"></script>
+  <script src="/static/app.js?v=27"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {

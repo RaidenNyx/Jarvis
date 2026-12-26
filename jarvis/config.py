@@ -276,7 +276,7 @@ class JarvisConfig(BaseModel):
     voice_preset: str = "jarvis"
     cloud_tts_voice: str = ""
     ui_mode: UIModeName = "jarvis"
-    elevenlabs_tts_model: str = "eleven_multilingual_v2"
+    elevenlabs_tts_model: str = "eleven_flash_v2_5"
     elevenlabs_tts_voice: str = "g7LVvkPWALzPxOQbF6OE"
     openai_tts_model: str = "gpt-4o-mini-tts"
     openai_tts_voice: str = "onyx"
@@ -378,7 +378,7 @@ class JarvisConfig(BaseModel):
             voice_preset=raw_preset,
             cloud_tts_voice=(os.getenv("JARVIS_CLOUD_TTS_VOICE") or "").strip(),
             ui_mode=raw_ui_mode,  # type: ignore[arg-type]
-            elevenlabs_tts_model=os.getenv("ELEVENLABS_TTS_MODEL") or "eleven_multilingual_v2",
+            elevenlabs_tts_model=os.getenv("ELEVENLABS_TTS_MODEL") or "eleven_flash_v2_5",
             elevenlabs_tts_voice=os.getenv("ELEVENLABS_TTS_VOICE") or "g7LVvkPWALzPxOQbF6OE",
             openai_tts_model=os.getenv("OPENAI_TTS_MODEL") or "gpt-4o-mini-tts",
             openai_tts_voice=os.getenv("OPENAI_TTS_VOICE") or "onyx",

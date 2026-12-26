@@ -140,6 +140,8 @@ class JarvisGeminiChatModel(GeminiChatModel):
         config: dict[str, Any] = {**config_kwargs}
         if self.parameters.max_tokens is not None:
             config["max_output_tokens"] = self.parameters.max_tokens
+        else:
+            config["max_output_tokens"] = 640
         if not model_name.startswith(("gemini-3.5", "gemini-3.6", "gemini-3.7", "gemini-3.8", "gemini-4")):
             if self.parameters.temperature is not None:
                 config["temperature"] = self.parameters.temperature
