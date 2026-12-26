@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">J.A.R.V.I.S.</string>
+    <string name="launcher_name">J.A.R.V.I.S.</string>
+    <string name="default_url" translatable="false">https://jarvis-hud.cloud.run/</string>
+    <string name="asset_statements" translatable="false">
+        [{
+            \"relation\": [\"delegate_permission/common.handle_all_urls\"],
+            \"target\": {
+                \"namespace\": \"web\",
+                \"site\": \"https://jarvis-hud.cloud.run\"
+            }
+        }]
+    </string>
+</resources>

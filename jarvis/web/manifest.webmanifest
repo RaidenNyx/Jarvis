@@ -1,0 +1,33 @@
+{
+  "id": "/",
+  "name": "J.A.R.V.I.S. — Voice Assistant HUD",
+  "short_name": "J.A.R.V.I.S.",
+  "description": "Voice-enabled personal AI assistant HUD with Classic & Anime Sakura OS themes, 18-language TTS/STT, music & video players, and Firestore sync.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#04080f",
+  "theme_color": "#04080f",
+  "categories": ["productivity", "utilities", "lifestyle"],
+  "icons": [
+    {
+      "src": "/static/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/icons/maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

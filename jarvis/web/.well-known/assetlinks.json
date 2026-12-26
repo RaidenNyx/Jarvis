@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.raidennyx.jarvis",
+      "sha256_cert_fingerprints": [
+        "76:AC:EA:87:4C:EF:4E:A4:B2:04:1C:BB:13:81:0B:F0:E9:EF:79:5E:D5:C9:8A:EE:96:FC:13:FB:95:EE:0B:0E"
+      ]
+    }
+  }
+]

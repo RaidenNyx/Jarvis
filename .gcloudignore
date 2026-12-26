@@ -21,3 +21,8 @@ coverage/
 *.d.ts
 *.tsbuildinfo
 .DS_Store
+android/
+*.apk
+*.aab
+*.keystore
+*.jks

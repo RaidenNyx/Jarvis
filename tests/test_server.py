@@ -28,6 +28,16 @@ def test_rest_api_and_secret_redaction(tmp_path: Path) -> None:
         assert static_resp.status_code == 200
         assert "no-cache" in static_resp.headers.get("cache-control", "")
         assert client.get("/favicon.ico").status_code == 200
+        manifest_resp = client.get("/manifest.webmanifest")
+        assert manifest_resp.status_code == 200
+        assert manifest_resp.json()["start_url"] == "/"
+        sw_resp = client.get("/sw.js")
+        assert sw_resp.status_code == 200
+        assert sw_resp.headers.get("service-worker-allowed") == "/"
+        links_resp = client.get("/.well-known/assetlinks.json")
+        assert links_resp.status_code == 200
+        assert links_resp.json()[0]["target"]["package_name"] == "com.raidennyx.jarvis"
+        assert client.get("/static/icons/icon-192.png").status_code == 200
         assert client.get("/api/health").json()["ok"] is True
 
         status = client.get("/api/status").json()

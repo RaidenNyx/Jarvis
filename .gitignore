@@ -13,3 +13,12 @@ data/
 vendor/
 firebase-applet-config.json
 .firebaserc
+*.keystore
+*.jks
+keystore.properties
+*.apk
+*.aab
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties

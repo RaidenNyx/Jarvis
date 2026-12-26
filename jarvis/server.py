@@ -231,6 +231,58 @@ def create_app(
         )
         return Response(content=svg, media_type="image/svg+xml")
 
+    async def web_manifest(_request: Request) -> Response:
+        manifest_path = WEB_DIR / "manifest.webmanifest"
+        if not manifest_path.is_file():
+            return JSONResponse({"error": "Web manifest missing."}, status_code=404)
+        return FileResponse(
+            manifest_path,
+            media_type="application/manifest+json",
+            headers={"Cache-Control": "no-cache, must-revalidate"},
+        )
+
+    async def service_worker(_request: Request) -> Response:
+        sw_path = WEB_DIR / "sw.js"
+        if not sw_path.is_file():
+            return Response(content="", status_code=404)
+        return FileResponse(
+            sw_path,
+            media_type="application/javascript",
+            headers={
+                "Cache-Control": "no-cache, must-revalidate",
+                "Service-Worker-Allowed": "/",
+            },
+        )
+
+    async def asset_links(_request: Request) -> Response:
+        import os
+
+        env_pkg = (os.getenv("JARVIS_TWA_PACKAGE") or "").strip()
+        env_sha = (os.getenv("JARVIS_TWA_SHA256") or "").strip()
+        if env_pkg and env_sha:
+            fps = [fp.strip() for fp in env_sha.split(",") if fp.strip()]
+            return JSONResponse(
+                [
+                    {
+                        "relation": ["delegate_permission/common.handle_all_urls"],
+                        "target": {
+                            "namespace": "android_app",
+                            "package_name": env_pkg,
+                            "sha256_cert_fingerprints": fps,
+                        },
+                    }
+                ],
+                headers={"Cache-Control": "no-cache, must-revalidate"},
+            )
+        links_path = WEB_DIR / ".well-known" / "assetlinks.json"
+        if not links_path.is_file():
+            return JSONResponse([], headers={"Cache-Control": "no-cache, must-revalidate"})
+        return FileResponse(
+            links_path,
+            media_type="application/json",
+            headers={"Cache-Control": "no-cache, must-revalidate"},
+        )
+
     async def firebase_config(_request: Request) -> JSONResponse:
         fb_path = cfg.workspace_dir / "firebase-applet-config.json"
         if not fb_path.is_file():
@@ -597,6 +649,9 @@ def create_app(
     routes = [
         Route("/", index, methods=["GET"]),
         Route("/favicon.ico", favicon, methods=["GET"]),
+        Route("/manifest.webmanifest", web_manifest, methods=["GET"]),
+        Route("/sw.js", service_worker, methods=["GET"]),
+        Route("/.well-known/assetlinks.json", asset_links, methods=["GET"]),
         Route("/api/firebase-config", firebase_config, methods=["GET"]),
         Route("/api/health", health, methods=["GET"]),
         Route("/api/status", get_status, methods=["GET"]),
