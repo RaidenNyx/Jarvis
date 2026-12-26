@@ -458,6 +458,21 @@ class JarvisAgent:
         result = await handle_local_command(text, self.services, user_name=self.config.user_name)
 
         if result.tool_name:
+            if result.tool_name == "set_ui_mode" and isinstance(result.tool_output, dict) and result.tool_output.get("action") == "set_ui_mode":
+                updates: dict[str, Any] = {
+                    "ui_mode": result.tool_output.get("mode"),
+                    "voice_preset": result.tool_output.get("voice_preset"),
+                    "voice_language": result.tool_output.get("voice_language"),
+                    "cloud_tts_voice": "",
+                }
+                updates = {k: v for k, v in updates.items() if v is not None}
+                try:
+                    self.config.apply_updates(updates, persist=False)
+                    if self.config.voice_language != self._last_voice_language:
+                        self._switched_from_language = self._last_voice_language
+                        self._last_voice_language = self.config.voice_language
+                except ValueError:
+                    pass
             tc_id = uuid.uuid4().hex[:12]
             yield ToolCallStartEvent(
                 reply_id=reply_id,

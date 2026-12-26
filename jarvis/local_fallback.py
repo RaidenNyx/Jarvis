@@ -66,7 +66,7 @@ async def handle_local_command(
         city = city_m.group(1).strip() if city_m else ""
         brief = await services.get_daily_briefing(city=city)
         parts = [f"Good day, {user_name}. It is {brief['time']} on {brief['date']}."]
-        if brief.get("weather"):
+        if brief.get("weather") and not brief["weather"].get("error") and "location" in brief["weather"]:
             w = brief["weather"]
             parts.append(f"In {w['location']}, it's {w['temperature_c']}°C and {w['condition']}.")
         if brief.get("headlines"):
@@ -97,7 +97,7 @@ async def handle_local_command(
             tool_output=stats,
         )
 
-    if any(p in low for p in ("help", "what can you do", "commands", "capabilities")):
+    if re.fullmatch(r"(?:help|commands|what can you do|capabilities|jarvis help|show commands|list commands)", low):
         return LocalCommandResult(
             reply=(
                 "I'm currently in Local Command Mode. You can ask me: "
@@ -163,7 +163,9 @@ async def handle_local_command(
         )
 
     # Time / Date
-    if any(p in low for p in ("what time", "current time", "time is it", "what date", "today's date", "what day", "date today")):
+    if re.search(r"^(?:what(?:'s| is)\s+(?:the\s+)?)?(?:current\s+time|time\s+is\s+it|time|date(?:\s+today)?|today'?s\s+date|what\s+day(?:\s+is\s+it)?)$", low) or any(
+        p in low for p in ("what time is it", "current time", "today's date", "date today")
+    ):
         dt = services.get_datetime()
         return LocalCommandResult(
             reply=f"It is {dt['time']} on {dt['date']}, {dt['timezone']}, {user_name}.",
@@ -171,8 +173,12 @@ async def handle_local_command(
             tool_output=dt,
         )
 
-    # System diagnostics
-    if any(p in low for p in ("system", "diagnostic", "cpu", "ram", "memory usage", "disk", "uptime", "vitals", "battery")):
+    # System diagnostics (explicit diagnostic phrases only so reminders/notes/music/search aren't hijacked)
+    if re.search(
+        r"^(?:(?:run|show|check|get|give me)\s+)?(?:system\s+(?:diagnostics?|stats?|status|info|vitals?)|diagnostics?|vitals?|cpu(?:\s+usage)?|ram(?:\s+usage)?|memory\s+usage|disk(?:\s+usage|\s+space)?|uptime|battery(?:\s+status|\s+level)?)$"
+        r"|\b(?:system\s+diagnostics?|memory\s+usage|cpu\s+usage|disk\s+usage|battery\s+(?:level|percentage|status))\b",
+        low,
+    ):
         if "remember" not in low and "what do you remember" not in low:
             stats = services.get_system_stats()
             batt_txt = (
@@ -356,8 +362,9 @@ async def handle_local_command(
 
     # Weather
     wx_match = re.search(r"\bweather\s+(?:in|for|at)\s+([a-zA-Z\s,.-]{2,40})", raw, re.I)
-    if wx_match:
-        city = wx_match.group(1).strip().rstrip("?.!")
+    wx_generic = not wx_match and bool(re.search(r"\b(?:what(?:'s| is)\s+(?:the\s+)?weather|weather\s+(?:today|now|outside|report|forecast)|how(?:'s| is)\s+the\s+weather)\b", low) or low == "weather")
+    if wx_match or wx_generic:
+        city = (wx_match.group(1).strip().rstrip("?.!") if wx_match else (getattr(services, "default_city", "") or "Bengaluru"))
         try:
             wx = await services.get_weather(city)
             if "error" in wx:

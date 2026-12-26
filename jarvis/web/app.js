@@ -35,8 +35,6 @@
     voicePreset: localStorage.getItem("jarvis_voice_preset") || (initialUiMode === "anime" ? "anime_bright" : "jarvis"),
     cloudTtsVoice: localStorage.getItem("jarvis_cloud_tts_voice") || "",
     ttsBackendOverride: "",
-    elevenLabsModel: localStorage.getItem("jarvis_elevenlabs_model") || "eleven_flash_v2_5",
-    elevenLabsVoices: [],
     cloudAudioQueue: [],
     cloudAudioPlaying: false,
     cloudFirstChunkSent: false,
@@ -48,7 +46,7 @@
     silentKeySyncInFlight: false,
     lastKeySyncAt: 0,
     failedSilentSyncLlm: "",
-    failedSilentSyncEleven: "",
+    failedSilentSyncTavily: "",
     hasSyncedLocalVoicePrefs: false,
     wakeWord: "jarvis",
     wakeArmed: false,
@@ -956,9 +954,9 @@
       if (activeCloud !== "browser") {
         hint.textContent = `Cloud TTS active (${activeCloud.toUpperCase()}). Browser voice acts as instant fallback.`;
       } else if (targetLang !== "auto" && !voices.some((v) => (v.lang || "").toLowerCase().startsWith(targetBase))) {
-        hint.textContent = `No local browser voice found for ${state.voiceLanguage} — ElevenLabs/Gemini/OpenAI TTS works in the cloud, or install this language pack on your device.`;
+        hint.textContent = `No local browser voice found for ${state.voiceLanguage} — Edge Neural (free, no key), Gemini, or OpenAI TTS works in the cloud, or install this language pack on your device.`;
       } else if (state.voicePreset === "jarvis" && voices.length && recommended && scoreBritishVoice(recommended) < 0 && (targetLang === "auto" || targetLang.startsWith("en"))) {
-        hint.textContent = "Your browser only exposes female/default voices right now — use ElevenLabs/Gemini TTS or install an English (UK) male voice.";
+        hint.textContent = "Your browser only exposes female/default voices right now — use Edge Neural (free, no key) or Gemini TTS, or install an English (UK) male voice.";
       } else if (recommended) {
         hint.textContent = `Active Auto browser voice: ${recommended.name} (${recommended.lang}).`;
       } else {
@@ -1467,7 +1465,11 @@
       state.speechTimer = null;
     }
     if (state.currentAudio) {
-      state.currentAudio.pause();
+      const old = state.currentAudio;
+      old.onplaying = null;
+      old.onended = null;
+      old.onerror = null;
+      old.pause();
       state.currentAudio = null;
     }
     state.speechQueue = [];
@@ -1593,7 +1595,6 @@
   function formatTtsBackendName(backend) {
     const k = String(backend || "cloud").toLowerCase();
     if (k === "edge") return "Edge Neural";
-    if (k === "elevenlabs") return "ElevenLabs";
     if (k === "openai") return "OpenAI";
     if (k === "gemini") return "Gemini";
     if (k === "dashscope") return "DashScope";
@@ -1836,7 +1837,7 @@
     let queuedAny = false;
 
     if (backend !== "browser") {
-      // Pipeline first completed sentence immediately so ElevenLabs/Gemini/Edge starts speaking while LLM streams the rest
+      // Pipeline first completed sentence immediately so Edge/Gemini/OpenAI starts speaking while LLM streams the rest
       if (!final && !state.cloudFirstChunkSent && state.spokenLen < buf.length) {
         const rest = buf.slice(state.spokenLen);
         const end = findSentenceEnd(rest);
@@ -2117,12 +2118,12 @@
     };
   }
 
-  function wsSend(payload) {
+  function wsSend(payload, { silentOffline = false } = {}) {
     if (state.ws && state.ws.readyState === WebSocket.OPEN) {
       state.ws.send(JSON.stringify(payload));
       return true;
     }
-    toast("Not connected to Jarvis server yet.", "warn");
+    if (!silentOffline) toast("Not connected to Jarvis server yet.", "warn");
     return false;
   }
 
@@ -2184,10 +2185,14 @@
         toast(`Reminder due: ${msg.reminder?.text || ""}`, "warn");
         addActivity(`Reminder due: ${msg.reminder?.text || ""}`, "evt-warn");
         speakText(`Reminder: ${msg.reminder?.text || ""}.`);
-        fetch("/api/reminders").then((r) => r.json()).then((d) => {
-          state.reminders = d.items || [];
-          renderReminders();
-        }).catch(() => {});
+        if (!window.JarvisCloud?.isSignedIn?.()) {
+          fetch("/api/reminders").then((r) => r.json()).then((d) => {
+            if (!window.JarvisCloud?.isSignedIn?.()) {
+              state.reminders = d.items || [];
+              renderReminders();
+            }
+          }).catch(() => {});
+        }
         break;
 
       case "error_toast":
@@ -2207,14 +2212,12 @@
           if (msg.ok) {
             state.ttsQuotaCooldownUntil = {};
             state.failedSilentSyncLlm = "";
-            state.failedSilentSyncEleven = "";
             state.failedSilentSyncTavily = "";
             addActivity("Restored saved API key on server.", "evt-ok");
             applyConfigUI(msg.config);
           } else {
             state.lastKeySyncAt = Date.now();
             if (meta?.syncLlmSig) state.failedSilentSyncLlm = meta.syncLlmSig;
-            if (meta?.syncElevenSig) state.failedSilentSyncEleven = meta.syncElevenSig;
             if (meta?.syncTavilySig) state.failedSilentSyncTavily = meta.syncTavilySig;
             addActivity(`Saved API key restore skipped: ${msg.error || "invalid config"}`, "evt-warn");
             updateKeyStatusHints(state.config);
@@ -2234,17 +2237,12 @@
               state.ttsQuotaCooldownUntil = {};
               state.failedSilentSyncLlm = "";
             }
-            if (pendingKeys.elevenlabs_api_key) {
-              state.ttsQuotaCooldownUntil = {};
-              state.failedSilentSyncEleven = "";
-            }
             if (pendingKeys.tavily_api_key) {
               state.failedSilentSyncTavily = "";
             }
           }
           applyConfigUI(msg.config);
           $("cfg-api-key").value = "";
-          if ($("cfg-elevenlabs-key")) $("cfg-elevenlabs-key").value = "";
           if ($("cfg-tavily-key")) $("cfg-tavily-key").value = "";
           elCfgFeedback.className = "cfg-feedback";
           elCfgFeedback.textContent = `Applied (${msg.config.mode === "llm" ? `${msg.config.active_provider} · ${msg.config.active_model}` : "Local Command Mode"} · TTS: ${msg.config.active_tts_backend}).`;
@@ -2443,11 +2441,29 @@
         state.cloudAudioQueue = [];
         state.cloudAudioPlaying = false;
         state.cloudFirstChunkSent = false;
+        state.replyForcedBrowserTts = -1;
         state.speakingToken += 1;
+        if (state.speechTimer) {
+          clearTimeout(state.speechTimer);
+          state.speechTimer = null;
+        }
         if (state.currentAudio) {
-          state.currentAudio.pause();
+          const old = state.currentAudio;
+          old.onplaying = null;
+          old.onended = null;
+          old.onerror = null;
+          old.pause();
           state.currentAudio = null;
         }
+        if ("speechSynthesis" in window) {
+          try {
+            window.speechSynthesis.cancel();
+          } catch {
+            // ignore
+          }
+        }
+        state.isSpeaking = false;
+        state.activeSpokenText = "";
         state.activeTools.clear();
         clearLiveMedia();
         state.activeAssistantNode = createAssistantNode();
@@ -2649,10 +2665,9 @@
 
       case "REPLY_END": {
         const finalSpeech = state.activeTextBuffer.trim();
-        if (finalSpeech) saveChatTurn("assistant", finalSpeech);
+        if (finalSpeech) saveChatTurn("assistant", stripLatexMath(stripMarkdownImages(finalSpeech)));
         const finalImgs = extractMarkdownImages(finalSpeech);
         if (finalImgs.length) showReplyMedia(finalImgs);
-        const isBrowserTts = effectiveTtsBackend(state.config) === "browser";
         const alreadyStarted = state.spokenLen > 0;
         if (!state.pendingConfirm && state.ttsEnabled && finalSpeech) {
           flushSpeechChunks(true);
@@ -2793,6 +2808,8 @@
 
     // Handy slash commands
     if (text === "/clear") {
+      state.syncedToolIds.clear();
+      hideConfirmation();
       wsSend({ type: "new_session" });
       elTranscript.innerHTML = "";
       clearChatHistory();
@@ -2938,7 +2955,12 @@
     for (const r of state.reminders) {
       const row = document.createElement("div");
       row.className = `data-row ${r.completed ? "completed" : ""}`;
-      const dueStr = r.due_at ? new Date(r.due_at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "No due time";
+      const dueMs = r.due_at ? Date.parse(r.due_at) : NaN;
+      const dueStr = !r.due_at
+        ? "No due time"
+        : Number.isNaN(dueMs)
+          ? String(r.due_at)
+          : new Date(dueMs).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
       row.innerHTML = `
         <div class="data-row-top">
           <span class="data-row-text">${escapeHtml(r.text)}</span>
@@ -3084,14 +3106,9 @@
     const ollamaHost = cfg.ollama_host || "";
     $("cfg-ollama-host").value = ollamaHost.replace(/\/$/, "") === "http://127.0.0.1:11434" ? "" : ollamaHost;
     state.ttsBackendOverride = "";
-    $("cfg-tts").value = cfg.tts_provider || "auto";
-    if ($("cfg-elevenlabs-key")) $("cfg-elevenlabs-key").value = "";
-    const elevenReady = Boolean(cfg.configured_tts_providers?.elevenlabs);
+    $("cfg-tts").value = cfg.tts_provider === "elevenlabs" ? "auto" : (cfg.tts_provider || "auto");
     if ($("cfg-remember-keys")) {
       $("cfg-remember-keys").checked = state.rememberKeys;
-    }
-    if ($("cfg-elevenlabs-model")) {
-      $("cfg-elevenlabs-model").value = cfg.elevenlabs_tts_model || state.elevenLabsModel || "eleven_flash_v2_5";
     }
     if (state.configLoadedOnce || !localStorage.getItem("jarvis_ui_mode")) {
       if (cfg.ui_mode === "anime" || cfg.ui_mode === "jarvis") {
@@ -3117,16 +3134,10 @@
     }
     if ($("cfg-voice-language")) $("cfg-voice-language").value = state.voiceLanguage || "auto";
     if ($("cfg-voice-preset")) $("cfg-voice-preset").value = state.voicePreset || "jarvis";
-    if ($("cfg-custom-voice-id")) {
-      $("cfg-custom-voice-id").value = state.cloudTtsVoice.length >= 10 ? state.cloudTtsVoice : "";
-    }
     state.configLoadedOnce = true;
     updateThemeToggleButton();
     populateCloudVoices();
     loadVoices();
-    if (elevenReady && !state.elevenLabsVoices.length) {
-      syncElevenLabsVoices(false);
-    }
     const localPrefUpdates = pushLocalPrefsIfFreshServer(cfg);
     syncSavedDeviceKeysIfMissing(cfg, localPrefUpdates);
     const elVoiceLang = $("cfg-voice-language");
@@ -3137,7 +3148,13 @@
     loadVoices();
     $("cfg-wake-word").value = cfg.wake_word || "jarvis";
     $("cfg-user-name").value = cfg.user_name || "Sir";
-    if ($("cfg-user-city")) $("cfg-user-city").value = cfg.user_city || "Bengaluru";
+    const activeCity = cfg.user_city || "Bengaluru";
+    if ($("cfg-user-city")) $("cfg-user-city").value = activeCity;
+    document.querySelectorAll(".prompt-chip").forEach((chip) => {
+      if (/^Weather\b/i.test(chip.dataset.prompt || "")) {
+        chip.dataset.prompt = `Weather in ${activeCity}`;
+      }
+    });
     updateKeyStatusHints(cfg);
     syncModelPlaceholder();
   }
@@ -3229,6 +3246,8 @@
   });
 
   $("btn-new-session").addEventListener("click", () => {
+    state.syncedToolIds.clear();
+    hideConfirmation();
     stopSpeaking();
     wsSend({ type: "new_session" });
     elTranscript.innerHTML = "";
@@ -3410,7 +3429,7 @@
     localStorage.setItem("jarvis_voice_name", state.selectedVoiceName);
   });
   function syncVoicePrefToServer(updates) {
-    if (!sendConfigUpdate(updates, { kind: "prefs" })) {
+    if (!sendConfigUpdate(updates, { kind: "prefs" }, { silentOffline: true })) {
       fetch("/api/config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3441,7 +3460,6 @@
     state.voicePreset = e.target.value || "jarvis";
     state.selectedVoiceName = "";
     state.cloudTtsVoice = "";
-    if ($("cfg-custom-voice-id")) $("cfg-custom-voice-id").value = "";
     localStorage.setItem("jarvis_voice_preset", state.voicePreset);
     localStorage.setItem("jarvis_voice_name", "");
     localStorage.setItem("jarvis_cloud_tts_voice", "");
@@ -3470,33 +3488,15 @@
   $("cfg-tts")?.addEventListener("change", (e) => {
     state.ttsBackendOverride = e.target.value || "auto";
     state.cloudTtsVoice = "";
-    if ($("cfg-custom-voice-id")) $("cfg-custom-voice-id").value = "";
     localStorage.setItem("jarvis_cloud_tts_voice", "");
     populateCloudVoices();
     loadVoices();
     syncVoicePrefToServer({ tts_provider: state.ttsBackendOverride, cloud_tts_voice: "" });
   });
-  $("cfg-elevenlabs-model")?.addEventListener("change", (e) => {
-    state.elevenLabsModel = e.target.value || "eleven_flash_v2_5";
-    localStorage.setItem("jarvis_elevenlabs_model", state.elevenLabsModel);
-  });
   $("cfg-cloud-voice")?.addEventListener("change", (e) => {
     state.cloudTtsVoice = (e.target.value || "").trim();
-    if ($("cfg-custom-voice-id")) {
-      $("cfg-custom-voice-id").value = state.cloudTtsVoice.length >= 10 ? state.cloudTtsVoice : "";
-    }
     localStorage.setItem("jarvis_cloud_tts_voice", state.cloudTtsVoice);
-  });
-  $("cfg-custom-voice-id")?.addEventListener("input", (e) => {
-    const val = (e.target.value || "").trim();
-    if (val) {
-      state.cloudTtsVoice = val;
-      localStorage.setItem("jarvis_cloud_tts_voice", val);
-      populateCloudVoices();
-    } else if ($("cfg-cloud-voice")) {
-      state.cloudTtsVoice = $("cfg-cloud-voice").value || "";
-      localStorage.setItem("jarvis_cloud_tts_voice", state.cloudTtsVoice);
-    }
+    syncVoicePrefToServer({ cloud_tts_voice: state.cloudTtsVoice });
   });
   $("btn-test-voice").addEventListener("click", () => {
     unlockSpeechSynthesis();
@@ -3505,7 +3505,7 @@
         ? `Hey ${state.config.user_name || "there"}! All systems are glowing and ready to go!`
         : `Good day, ${state.config.user_name || "Sir"}. All core systems are online and awaiting your command.`);
     const selectedBackend = $("cfg-tts")?.value || state.ttsBackendOverride || state.config.tts_provider || "auto";
-    const selectedVoice = ($("cfg-custom-voice-id")?.value || $("cfg-cloud-voice")?.value || state.cloudTtsVoice || "").trim();
+    const selectedVoice = ($("cfg-cloud-voice")?.value || state.cloudTtsVoice || "").trim();
     state.pendingVoicePreview = {
       backend: selectedBackend,
       voiceId: selectedVoice,
@@ -3604,7 +3604,7 @@
     elCfgFeedback.textContent = "Applying…";
     elCfgFeedback.className = "cfg-feedback";
 
-    const chosenCloudVoice = ($("cfg-custom-voice-id")?.value || $("cfg-cloud-voice")?.value || "").trim();
+    const chosenCloudVoice = ($("cfg-cloud-voice")?.value || "").trim();
     const payload = {
       provider: $("cfg-provider").value,
       model: $("cfg-model").value.trim(),
@@ -3615,8 +3615,6 @@
       ollama_host: $("cfg-ollama-host").value.trim(),
       ui_mode: $("cfg-ui-mode")?.value || state.uiMode || "jarvis",
       tts_provider: $("cfg-tts").value,
-      elevenlabs_api_key: $("cfg-elevenlabs-key")?.value.trim() || "",
-      elevenlabs_tts_model: $("cfg-elevenlabs-model")?.value || "eleven_flash_v2_5",
       cloud_tts_voice: chosenCloudVoice,
       voice_language: $("cfg-voice-language")?.value || "auto",
       voice_preset: $("cfg-voice-preset")?.value || "jarvis",
@@ -3633,8 +3631,6 @@
       model: payload.model,
       openai_base_url: payload.openai_base_url,
       ollama_host: payload.ollama_host,
-      elevenlabs_api_key: payload.elevenlabs_api_key,
-      elevenlabs_tts_model: payload.elevenlabs_tts_model,
       tts_provider: payload.tts_provider,
       cloud_tts_voice: payload.cloud_tts_voice,
       user_city: payload.user_city,
@@ -3661,16 +3657,11 @@
         state.ttsQuotaCooldownUntil = {};
         state.failedSilentSyncLlm = "";
       }
-      if (pendingKeys.elevenlabs_api_key) {
-        state.ttsQuotaCooldownUntil = {};
-        state.failedSilentSyncEleven = "";
-      }
       if (pendingKeys.tavily_api_key) {
         state.failedSilentSyncTavily = "";
       }
       applyConfigUI(data);
       $("cfg-api-key").value = "";
-      if ($("cfg-elevenlabs-key")) $("cfg-elevenlabs-key").value = "";
       if ($("cfg-tavily-key")) $("cfg-tavily-key").value = "";
       elCfgFeedback.textContent = `Applied (${data.mode === "llm" ? `${data.active_provider} · ${data.active_model}` : "Local Command Mode"} · TTS: ${data.active_tts_backend}).`;
     } catch (err) {
@@ -3682,7 +3673,7 @@
   // Global keyboard shortcuts
   window.addEventListener("keydown", (e) => {
     const tag = (e.target && e.target.tagName) || "";
-    const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    const inInteractive = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON" || tag === "A" || Boolean(e.target?.isContentEditable);
     if (e.key === "Escape") {
       if (!elDrawerBackdrop.hidden) {
         closeAllDrawers();
@@ -3690,7 +3681,7 @@
       }
       stopSpeaking();
       wsSend({ type: "interrupt" });
-    } else if (e.key === " " && !inInput && elDrawerBackdrop.hidden) {
+    } else if (e.key === " " && !inInteractive && elDrawerBackdrop.hidden) {
       e.preventDefault();
       toggleMic();
     } else if ((e.ctrlKey || e.metaKey) && e.key === "/") {
@@ -3717,12 +3708,24 @@
     if (elBtnAccount) elBtnAccount.setAttribute("aria-expanded", "false");
   }
 
+  function syncLinkedButtons() {
+    if (elBtnYtLink && !window.JarvisCloud?.getYouTubeAccessToken?.()) {
+      elBtnYtLink.textContent = "LINK YOUTUBE";
+      if (elYtStatus) elYtStatus.textContent = "Embedded YouTube player works immediately; link Google/YouTube to grant playlist scope.";
+    }
+    if (elBtnWorkspaceLink && !window.JarvisCloud?.getGoogleWorkspaceToken?.()) {
+      elBtnWorkspaceLink.textContent = "LINK WORKSPACE";
+      if (elWorkspaceStatus) elWorkspaceStatus.textContent = "Optional: ask \"what's on my schedule?\" or \"check my email\" after linking.";
+    }
+  }
+
   function bindCloud() {
     if (!window.JarvisCloud) return;
     window.JarvisCloud.on("auth", ({ enabled, user }) => {
       if (elAuthWrap) elAuthWrap.hidden = !enabled;
       if (!enabled) return;
       closeAccountMenu();
+      syncLinkedButtons();
       if (user) {
         const displayFull = (user.displayName || user.email || "Account").trim();
         const first = displayFull.split(/\s+|@/)[0] || "Account";
@@ -3830,12 +3833,12 @@
   const elPetalsCanvas = $("anime-petals");
 
   function effectiveTtsBackend(cfg = state.config) {
-    const chosen = (state.ttsBackendOverride || $("cfg-tts")?.value || cfg.tts_provider || "auto").toLowerCase();
+    const rawChosen = (state.ttsBackendOverride || $("cfg-tts")?.value || cfg.tts_provider || "auto").toLowerCase();
+    const chosen = rawChosen === "elevenlabs" ? "auto" : rawChosen;
     const keyed = cfg.configured_tts_providers || {};
     if (chosen === "browser") return "browser";
     if (chosen === "edge") return "edge";
     if (chosen === "auto") {
-      if (keyed.elevenlabs) return "elevenlabs";
       if (keyed.openai) return "openai";
       if (keyed.gemini) return "gemini";
       if (keyed.dashscope) return "dashscope";
@@ -3848,30 +3851,15 @@
   function populateCloudVoices() {
     const sel = $("cfg-cloud-voice");
     if (!sel) return;
-    const chosen = (state.ttsBackendOverride || $("cfg-tts")?.value || state.config.tts_provider || "auto").toLowerCase();
+    const rawChosen = (state.ttsBackendOverride || $("cfg-tts")?.value || state.config.tts_provider || "auto").toLowerCase();
+    const chosen = rawChosen === "elevenlabs" ? "auto" : rawChosen;
     const keyed = state.config?.configured_tts_providers || {};
-    const backend = (chosen === "elevenlabs" || chosen === "gemini" || chosen === "openai")
+    const backend = (chosen === "gemini" || chosen === "openai")
       ? chosen
       : effectiveTtsBackend();
     const catalog = (state.config && state.config.cloud_voices) || {};
     let options = [];
-    if (backend === "elevenlabs") {
-      const defaults = Array.isArray(catalog.elevenlabs) ? catalog.elevenlabs : [];
-      const synced = Array.isArray(state.elevenLabsVoices) ? state.elevenLabsVoices : [];
-      if (synced.length) {
-        const sortedSynced = [...synced].sort((a, b) => {
-          const catA = (a.category || "").toLowerCase() === "professional" ? 1 : 0;
-          const catB = (b.category || "").toLowerCase() === "professional" ? 1 : 0;
-          return catA - catB;
-        });
-        options = sortedSynced.map((v) => ({
-          id: v.id,
-          name: `${v.name}${v.gender ? ` · ${v.gender}` : ""}${v.accent ? ` (${v.accent})` : ""}`,
-        }));
-      } else {
-        options = defaults;
-      }
-    } else if (backend === "gemini") {
+    if (backend === "gemini") {
       options = Array.isArray(catalog.gemini) ? catalog.gemini : [];
     } else if (backend === "openai") {
       options = Array.isArray(catalog.openai) ? catalog.openai : [];
@@ -3882,7 +3870,7 @@
     autoOpt.value = "";
     if (backend === "browser") {
       autoOpt.textContent = "Auto · Using Browser TTS";
-    } else if ((chosen === "elevenlabs" || chosen === "gemini" || chosen === "openai") && !keyed[chosen] && chosen !== state.config?.active_tts_backend) {
+    } else if ((chosen === "gemini" || chosen === "openai") && !keyed[chosen] && chosen !== state.config?.active_tts_backend) {
       autoOpt.textContent = `Auto · Match Voice Style (${backend} — add key above)`;
     } else {
       autoOpt.textContent = `Auto · Match Voice Style (${backend})`;
@@ -3901,32 +3889,6 @@
       sel.appendChild(customOpt);
     }
     sel.value = prev;
-  }
-
-  async function syncElevenLabsVoices(announce = false) {
-    const btn = $("btn-refresh-eleven-voices");
-    if (btn) btn.disabled = true;
-    try {
-      const res = await fetch("/api/voice/elevenlabs/voices");
-      const data = await res.json();
-      if (Array.isArray(data.voices)) {
-        state.elevenLabsVoices = data.voices;
-        populateCloudVoices();
-      }
-      if (announce) {
-        if (!data.configured) {
-          toast("Paste an ElevenLabs API key and click Apply first to sync your account library.", "warn");
-        } else if (data.error) {
-          toast(data.error, "warn");
-        } else {
-          toast(`Synced ${data.voices?.length || 0} ElevenLabs voices.`);
-        }
-      }
-    } catch {
-      if (announce) toast("Could not reach ElevenLabs voices endpoint.", "warn");
-    } finally {
-      if (btn) btn.disabled = false;
-    }
   }
 
   function updateThemeToggleButton() {
@@ -4044,7 +4006,6 @@
       syncRangePct($("cfg-speech-pitch"));
     }
     if ($("val-speech-pitch")) $("val-speech-pitch").textContent = def.pitch.toFixed(2);
-    if ($("cfg-custom-voice-id")) $("cfg-custom-voice-id").value = "";
 
     updateThemeToggleButton();
     populateCloudVoices();
@@ -4057,7 +4018,7 @@
         voice_language: nextLanguage,
         cloud_tts_voice: "",
       };
-      if (!sendConfigUpdate(updates, { kind: "prefs" })) {
+      if (!sendConfigUpdate(updates, { kind: "prefs" }, { silentOffline: true })) {
         fetch("/api/config", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -4085,10 +4046,10 @@
 
   const DEVICE_KEYS_STORAGE_KEY = "jarvis_saved_device_keys";
 
-  function sendConfigUpdate(payload, meta = { kind: "prefs" }) {
+  function sendConfigUpdate(payload, meta = { kind: "prefs" }, { silentOffline = false } = {}) {
     const reqId = `cfg-${++state.configReqSeq}`;
     state.pendingConfigReqs.set(reqId, meta || { kind: "prefs" });
-    if (wsSend({ type: "update_config", req_id: reqId, payload })) {
+    if (wsSend({ type: "update_config", req_id: reqId, payload }, { silentOffline })) {
       return true;
     }
     state.pendingConfigReqs.delete(reqId);
@@ -4099,24 +4060,27 @@
     return provider && key ? `${provider}:${key.slice(-6)}` : "";
   }
 
-  function elevenKeySig(key) {
-    return key ? `eleven:${key.slice(-6)}` : "";
-  }
-
   function tavilyKeySig(key) {
     return key ? `tavily:${key.slice(-6)}` : "";
+  }
+
+  function sanitizeDeviceKeys(raw) {
+    if (!raw || typeof raw !== "object") return { provider_keys: {} };
+    const providerKeys = raw.provider_keys && typeof raw.provider_keys === "object"
+      ? { ...raw.provider_keys }
+      : {};
+    const out = { ...raw, provider_keys: providerKeys };
+    delete out.elevenlabs_api_key;
+    delete out.elevenlabs_tts_model;
+    if (out.tts_provider === "elevenlabs") out.tts_provider = "auto";
+    return out;
   }
 
   function loadSavedDeviceKeys() {
     try {
       const raw = localStorage.getItem(DEVICE_KEYS_STORAGE_KEY);
       if (!raw) return { provider_keys: {} };
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object") return { provider_keys: {} };
-      const providerKeys = parsed.provider_keys && typeof parsed.provider_keys === "object"
-        ? { ...parsed.provider_keys }
-        : {};
-      return { ...parsed, provider_keys: providerKeys };
+      return sanitizeDeviceKeys(JSON.parse(raw));
     } catch {
       return { provider_keys: {} };
     }
@@ -4137,9 +4101,6 @@
         saved.last_provider = resolvedProv;
       }
     }
-    if (submitted.elevenlabs_api_key) {
-      saved.elevenlabs_api_key = submitted.elevenlabs_api_key;
-    }
     if (submitted.tavily_api_key) {
       saved.tavily_api_key = submitted.tavily_api_key;
     }
@@ -4155,12 +4116,12 @@
     saved.model = submitted.model ?? saved.model ?? "";
     saved.openai_base_url = submitted.openai_base_url ?? saved.openai_base_url ?? "";
     saved.ollama_host = submitted.ollama_host ?? saved.ollama_host ?? "";
-    saved.tts_provider = submitted.tts_provider || saved.tts_provider || "auto";
-    saved.elevenlabs_tts_model = submitted.elevenlabs_tts_model || saved.elevenlabs_tts_model || "eleven_flash_v2_5";
+    const reqTts = String(submitted.tts_provider || saved.tts_provider || "auto").toLowerCase();
+    saved.tts_provider = reqTts === "elevenlabs" ? "auto" : reqTts;
     saved.cloud_tts_voice = submitted.cloud_tts_voice ?? saved.cloud_tts_voice ?? "";
     if (submitted.user_city) saved.user_city = submitted.user_city;
 
-    const hasAnyKey = Object.values(providerKeys).some(Boolean) || Boolean(saved.elevenlabs_api_key) || Boolean(saved.tavily_api_key);
+    const hasAnyKey = Object.values(providerKeys).some(Boolean) || Boolean(saved.tavily_api_key);
     if (!hasAnyKey) return;
     try {
       localStorage.setItem(DEVICE_KEYS_STORAGE_KEY, JSON.stringify(saved));
@@ -4171,7 +4132,6 @@
 
   function clearSavedDeviceKeys() {
     state.failedSilentSyncLlm = "";
-    state.failedSilentSyncEleven = "";
     state.failedSilentSyncTavily = "";
     try {
       localStorage.removeItem(DEVICE_KEYS_STORAGE_KEY);
@@ -4211,26 +4171,6 @@
           : `Saved on this device (${savedProvList.join(", ")}) — restoring…`;
       } else {
         elKeyStatus.textContent = "No API keys configured yet (running Local Command Mode).";
-      }
-    }
-    const elevenReady = Boolean(cfg?.configured_tts_providers?.elevenlabs);
-    const elevenFailed = Boolean(
-      saved.elevenlabs_api_key &&
-      state.failedSilentSyncEleven &&
-      state.failedSilentSyncEleven === elevenKeySig(saved.elevenlabs_api_key)
-    );
-    const elElevenStatus = $("cfg-eleven-key-status");
-    if (elElevenStatus) {
-      if (elevenReady) {
-        elElevenStatus.textContent = state.rememberKeys && saved.elevenlabs_api_key
-          ? "ElevenLabs API key configured (remembered on this device)."
-          : "ElevenLabs API key configured on server (ready for expressive anime voices).";
-      } else if (state.rememberKeys && saved.elevenlabs_api_key) {
-        elElevenStatus.textContent = elevenFailed
-          ? "Saved ElevenLabs key could not be restored — re-enter it in Settings."
-          : "Saved ElevenLabs key on this device — restoring…";
-      } else {
-        elElevenStatus.textContent = "Optional: add your ElevenLabs key for ultra-expressive anime voices.";
       }
     }
     const tavilyReady = Boolean(cfg?.configured_search_providers?.tavily);
@@ -4285,7 +4225,6 @@
     const updates = { ...(extraUpdates || {}) };
     let syncingKeys = false;
     let syncLlmSig = "";
-    let syncElevenSig = "";
     let syncTavilySig = "";
 
     if (state.rememberKeys && !state.silentKeySyncInFlight && (Date.now() - state.lastKeySyncAt) > 15000) {
@@ -4295,7 +4234,6 @@
         ? saved.last_provider
         : Object.keys(providerKeys).find((p) => Boolean(providerKeys[p]));
       const rawLlmSig = preferredProv ? llmKeySig(preferredProv, providerKeys[preferredProv]) : "";
-      const rawElevenSig = elevenKeySig(saved.elevenlabs_api_key);
       const rawTavilySig = tavilyKeySig(saved.tavily_api_key);
 
       const needLlmKey = Boolean(
@@ -4303,12 +4241,6 @@
         !cfg?.configured_providers?.[preferredProv] &&
         rawLlmSig &&
         state.failedSilentSyncLlm !== rawLlmSig
-      );
-      const needElevenKey = Boolean(
-        saved.elevenlabs_api_key &&
-        !cfg?.configured_tts_providers?.elevenlabs &&
-        rawElevenSig &&
-        state.failedSilentSyncEleven !== rawElevenSig
       );
       const needTavilyKey = Boolean(
         saved.tavily_api_key &&
@@ -4330,16 +4262,7 @@
         }
         syncingKeys = true;
       }
-      if (needElevenKey) {
-        updates.elevenlabs_api_key = saved.elevenlabs_api_key;
-        syncElevenSig = rawElevenSig;
-        if (cfg?.tts_provider === "auto") {
-          if (saved.tts_provider && saved.tts_provider !== "auto") updates.tts_provider = saved.tts_provider;
-          if (saved.elevenlabs_tts_model) updates.elevenlabs_tts_model = saved.elevenlabs_tts_model;
-          if (saved.cloud_tts_voice && !cfg?.cloud_tts_voice) updates.cloud_tts_voice = saved.cloud_tts_voice;
-        }
-        syncingKeys = true;
-      } else if (needLlmKey && cfg?.tts_provider === "auto" && saved.tts_provider && saved.tts_provider !== "auto") {
+      if (needLlmKey && cfg?.tts_provider === "auto" && saved.tts_provider && saved.tts_provider !== "auto" && saved.tts_provider !== "elevenlabs") {
         updates.tts_provider = saved.tts_provider;
       }
       if (needTavilyKey) {
@@ -4360,8 +4283,9 @@
     const ok = sendConfigUpdate(
       updates,
       syncingKeys
-        ? { kind: "silent_sync", syncLlmSig, syncElevenSig, syncTavilySig }
-        : { kind: "prefs" }
+        ? { kind: "silent_sync", syncLlmSig, syncTavilySig }
+        : { kind: "prefs" },
+      { silentOffline: true }
     );
     if (!ok && syncingKeys) {
       state.silentKeySyncInFlight = false;
@@ -4461,10 +4385,6 @@
 
   $("cfg-ui-mode")?.addEventListener("change", (e) => {
     setUiMode(e.target.value, { speakSample: false, persistToServer: true, announce: false });
-  });
-
-  $("btn-refresh-eleven-voices")?.addEventListener("click", () => {
-    syncElevenLabsVoices(true);
   });
 
   function syncCloudMemoriesToServer() {
@@ -4595,7 +4515,7 @@
       } else {
         const node = createAssistantNode();
         const textEl = node.querySelector(".msg-text");
-        if (textEl) textEl.textContent = item.text;
+        if (textEl) textEl.textContent = stripLatexMath(stripMarkdownImages(item.text));
         const timeEl = node.querySelector(".msg-time");
         if (timeEl && item.ts) timeEl.textContent = item.ts;
       }
@@ -4699,8 +4619,15 @@
         return;
       }
       const lines = events.map((ev) => {
-        const whenRaw = ev.start?.dateTime || ev.start?.date || "";
-        const whenLabel = whenRaw ? new Date(whenRaw).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+        let whenLabel = "";
+        if (ev.start?.dateTime) {
+          whenLabel = new Date(ev.start.dateTime).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+        } else if (ev.start?.date) {
+          const parts = String(ev.start.date).split("-").map(Number);
+          whenLabel = parts.length === 3
+            ? `${new Date(parts[0], parts[1] - 1, parts[2]).toLocaleDateString([], { month: "short", day: "numeric" })} · All day`
+            : `${ev.start.date} · All day`;
+        }
         return `• ${ev.summary || "Untitled event"}${whenLabel ? ` (${whenLabel})` : ""}`;
       });
       const summary = `Upcoming Calendar events:\n${lines.join("\n")}`;
@@ -4882,7 +4809,7 @@
 
   $("btn-export-enc-keys")?.addEventListener("click", async () => {
     const saved = loadSavedDeviceKeys();
-    const hasAny = Object.values(saved.provider_keys || {}).some(Boolean) || Boolean(saved.elevenlabs_api_key) || Boolean(saved.tavily_api_key);
+    const hasAny = Object.values(saved.provider_keys || {}).some(Boolean) || Boolean(saved.tavily_api_key);
     if (!hasAny) {
       toast("No saved device API keys to back up yet.", "warn");
       return;
@@ -4944,12 +4871,12 @@
       );
       const restored = JSON.parse(new TextDecoder().decode(plainBuf));
       if (!restored || typeof restored !== "object") throw new Error("Decrypted payload is invalid.");
+      const cleanedRestored = sanitizeDeviceKeys(restored);
       state.rememberKeys = true;
       localStorage.setItem("jarvis_remember_keys", "true");
       if ($("cfg-remember-keys")) $("cfg-remember-keys").checked = true;
-      localStorage.setItem(DEVICE_KEYS_STORAGE_KEY, JSON.stringify(restored));
+      localStorage.setItem(DEVICE_KEYS_STORAGE_KEY, JSON.stringify(cleanedRestored));
       state.failedSilentSyncLlm = "";
-      state.failedSilentSyncEleven = "";
       state.failedSilentSyncTavily = "";
       state.lastKeySyncAt = 0;
       syncSavedDeviceKeysIfMissing(state.config);
@@ -4969,7 +4896,6 @@
       speech_rate: state.speechRate,
       speech_pitch: state.speechPitch,
       tts_provider: $("cfg-tts")?.value || state.config?.tts_provider || "auto",
-      elevenlabs_tts_model: $("cfg-elevenlabs-model")?.value || state.elevenLabsModel || "eleven_flash_v2_5",
       provider: $("cfg-provider")?.value || state.config?.provider || "auto",
       model: $("cfg-model")?.value.trim() || "",
       wake_word: $("cfg-wake-word")?.value.trim() || "jarvis",
@@ -5006,41 +4932,58 @@
         updates.ui_mode = parsed.ui_mode;
         setUiMode(parsed.ui_mode, { speakSample: false, persistToServer: false, announce: false });
       }
-      if (typeof parsed.voice_language === "string") {
-        updates.voice_language = parsed.voice_language;
-        state.voiceLanguage = parsed.voice_language;
-        localStorage.setItem("jarvis_voice_language", parsed.voice_language);
-        if ($("cfg-voice-language")) $("cfg-voice-language").value = parsed.voice_language;
+      if (typeof parsed.voice_language === "string" && parsed.voice_language.trim()) {
+        updates.voice_language = parsed.voice_language.trim();
+        state.voiceLanguage = updates.voice_language;
+        localStorage.setItem("jarvis_voice_language", updates.voice_language);
+        if ($("cfg-voice-language")) $("cfg-voice-language").value = updates.voice_language;
       }
-      if (typeof parsed.voice_preset === "string") {
-        updates.voice_preset = parsed.voice_preset;
-        state.voicePreset = parsed.voice_preset;
-        localStorage.setItem("jarvis_voice_preset", parsed.voice_preset);
-        if ($("cfg-voice-preset")) $("cfg-voice-preset").value = parsed.voice_preset;
+      if (typeof parsed.voice_preset === "string" && parsed.voice_preset.trim()) {
+        updates.voice_preset = parsed.voice_preset.trim();
+        state.voicePreset = updates.voice_preset;
+        localStorage.setItem("jarvis_voice_preset", updates.voice_preset);
+        if ($("cfg-voice-preset")) $("cfg-voice-preset").value = updates.voice_preset;
       }
-      if (typeof parsed.tts_provider === "string") updates.tts_provider = parsed.tts_provider;
-      if (typeof parsed.elevenlabs_tts_model === "string") updates.elevenlabs_tts_model = parsed.elevenlabs_tts_model;
-      if (typeof parsed.provider === "string") updates.provider = parsed.provider;
-      if (typeof parsed.model === "string") updates.model = parsed.model;
-      if (typeof parsed.wake_word === "string" && parsed.wake_word.trim()) updates.wake_word = parsed.wake_word.trim();
-      if (typeof parsed.user_name === "string" && parsed.user_name.trim()) updates.user_name = parsed.user_name.trim();
+      if (typeof parsed.tts_provider === "string" && parsed.tts_provider.trim()) {
+        const cleanTts = parsed.tts_provider.trim().toLowerCase() === "elevenlabs" ? "auto" : parsed.tts_provider.trim().toLowerCase();
+        updates.tts_provider = cleanTts;
+        if ($("cfg-tts")) $("cfg-tts").value = cleanTts;
+      }
+      if (typeof parsed.provider === "string" && parsed.provider.trim()) {
+        updates.provider = parsed.provider.trim();
+        if ($("cfg-provider")) $("cfg-provider").value = updates.provider;
+      }
+      if (typeof parsed.model === "string") {
+        updates.model = parsed.model;
+        if ($("cfg-model")) $("cfg-model").value = parsed.model;
+      }
+      if (typeof parsed.wake_word === "string" && parsed.wake_word.trim()) {
+        updates.wake_word = parsed.wake_word.trim();
+        if ($("cfg-wake-word")) $("cfg-wake-word").value = updates.wake_word;
+      }
+      if (typeof parsed.user_name === "string" && parsed.user_name.trim()) {
+        updates.user_name = parsed.user_name.trim();
+        if ($("cfg-user-name")) $("cfg-user-name").value = updates.user_name;
+      }
       if (typeof parsed.user_city === "string" && parsed.user_city.trim()) {
         updates.user_city = parsed.user_city.trim();
         if ($("cfg-user-city")) $("cfg-user-city").value = updates.user_city;
       }
-      if (typeof parsed.speech_rate === "number") {
+      if (typeof parsed.speech_rate === "number" && Number.isFinite(parsed.speech_rate)) {
         state.speechRate = parsed.speech_rate;
         localStorage.setItem("jarvis_speech_rate", String(parsed.speech_rate));
         if ($("cfg-speech-rate")) {
           $("cfg-speech-rate").value = String(parsed.speech_rate);
+          syncRangePct($("cfg-speech-rate"));
           $("val-speech-rate").textContent = `${parsed.speech_rate.toFixed(2)}x`;
         }
       }
-      if (typeof parsed.speech_pitch === "number") {
+      if (typeof parsed.speech_pitch === "number" && Number.isFinite(parsed.speech_pitch)) {
         state.speechPitch = parsed.speech_pitch;
         localStorage.setItem("jarvis_speech_pitch", String(parsed.speech_pitch));
         if ($("cfg-speech-pitch")) {
           $("cfg-speech-pitch").value = String(parsed.speech_pitch);
+          syncRangePct($("cfg-speech-pitch"));
           $("val-speech-pitch").textContent = parsed.speech_pitch.toFixed(2);
         }
       }
@@ -5054,7 +4997,7 @@
         if ($("cfg-remember-keys")) $("cfg-remember-keys").checked = parsed.remember_keys;
       }
       if (Object.keys(updates).length) {
-        if (!sendConfigUpdate(updates, { kind: "prefs" })) {
+        if (!sendConfigUpdate(updates, { kind: "prefs" }, { silentOffline: true })) {
           await fetch("/api/config", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -5070,7 +5013,12 @@
     }
   });
 
-  // Boot — scrub any poisoned Classic Mode Japanese/auto language from earlier builds
+  // Boot — scrub any legacy ElevenLabs storage key and poisoned Classic Mode Japanese/auto language
+  try {
+    localStorage.removeItem("jarvis_elevenlabs_model");
+  } catch {
+    // ignore
+  }
   const storedClassicLang = (localStorage.getItem("jarvis_jarvis_lang") || "").trim().toLowerCase();
   if (storedClassicLang && (storedClassicLang.startsWith("ja") || storedClassicLang === "auto")) {
     localStorage.removeItem("jarvis_jarvis_lang");

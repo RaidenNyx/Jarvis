@@ -27,7 +27,7 @@ from .config import JarvisConfig
 from .store import JarvisStore
 from .telemetry import TimerManager, collect_system_telemetry
 from .tools import parse_due_timestamp
-from .voice import close_pooled_clients, fetch_elevenlabs_voices, synthesize_speech, transcribe_audio
+from .voice import synthesize_speech, transcribe_audio
 
 WEB_DIR = Path(__file__).parent / "web"
 
@@ -381,7 +381,6 @@ def create_app(
             for sess in list(isolated_sessions.values()):
                 await sess.hub.stop()
             isolated_sessions.clear()
-            await close_pooled_clients()
 
     async def index(request: Request) -> Response:
         index_file = WEB_DIR / "index.html"
@@ -492,7 +491,10 @@ def create_app(
         return JSONResponse({k: raw[k] for k in allowed_keys if k in raw})
 
     async def health(request: Request) -> JSONResponse:
-        sess, _ = await _resolve_http_session(request) if _SID_COOKIE in request.cookies else (default_session, None)
+        raw_sid = (request.cookies.get(_SID_COOKIE) or "").strip()
+        sess = isolated_sessions.get(raw_sid) if (multi_user_enabled and raw_sid) else None
+        if sess is None:
+            sess = default_session
         return JSONResponse({"ok": True, "mode": sess.agent.mode, "session_id": sess.agent.session_id, "multi_user": multi_user_enabled})
 
     async def get_status(request: Request) -> JSONResponse:
@@ -763,50 +765,6 @@ def create_app(
             new_sid,
         )
 
-    async def voice_elevenlabs_voices(request: Request) -> Response:
-        from .config import CLOUD_VOICE_CATALOG
-
-        sess, new_sid = await _resolve_http_session(request)
-        if not sess.config.has_key("elevenlabs"):
-            return _with_sid_cookie(
-                JSONResponse(
-                    {
-                        "configured": False,
-                        "voices": [],
-                        "catalog": CLOUD_VOICE_CATALOG.get("elevenlabs", []),
-                    }
-                ),
-                request,
-                new_sid,
-            )
-        try:
-            voices = await fetch_elevenlabs_voices(sess.config)
-        except Exception as exc:
-            return _with_sid_cookie(
-                JSONResponse(
-                    {
-                        "configured": True,
-                        "error": f"Failed to fetch ElevenLabs voices: {exc}",
-                        "voices": [],
-                        "catalog": CLOUD_VOICE_CATALOG.get("elevenlabs", []),
-                    },
-                    status_code=502,
-                ),
-                request,
-                new_sid,
-            )
-        return _with_sid_cookie(
-            JSONResponse(
-                {
-                    "configured": True,
-                    "voices": voices,
-                    "catalog": CLOUD_VOICE_CATALOG.get("elevenlabs", []),
-                }
-            ),
-            request,
-            new_sid,
-        )
-
     async def voice_stt(request: Request) -> Response:
         blocked = _reject_cross_origin(request)
         if blocked is not None:
@@ -998,7 +956,6 @@ def create_app(
         Route("/api/sessions", list_sessions, methods=["GET"]),
         Route("/api/sessions/new", new_session, methods=["POST"]),
         Route("/api/voice/tts", voice_tts, methods=["POST"]),
-        Route("/api/voice/elevenlabs/voices", voice_elevenlabs_voices, methods=["GET"]),
         Route("/api/voice/stt", voice_stt, methods=["POST"]),
         WebSocketRoute("/ws", ws_endpoint),
         Mount("/static", app=_RevalidatingStaticFiles(directory=str(WEB_DIR)), name="static"),

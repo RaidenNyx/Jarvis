@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from typing import Any, Literal
 
-from dotenv import load_dotenv, set_key
+from dotenv import load_dotenv, set_key, unset_key
 from pydantic import BaseModel, Field, SecretStr
 
 ProviderName = Literal[
@@ -18,7 +18,7 @@ ProviderName = Literal[
     "deepseek",
     "ollama",
 ]
-TTSProviderName = Literal["auto", "browser", "edge", "elevenlabs", "gemini", "openai", "dashscope"]
+TTSProviderName = Literal["auto", "browser", "edge", "gemini", "openai", "dashscope"]
 STTProviderName = Literal["auto", "browser", "openai"]
 PermissionModeName = Literal["default", "accept_edits", "explore", "bypass"]
 UIModeName = Literal["jarvis", "anime"]
@@ -32,7 +32,7 @@ VALID_PROVIDERS: tuple[str, ...] = (
     "deepseek",
     "ollama",
 )
-VALID_TTS_PROVIDERS: tuple[str, ...] = ("auto", "browser", "edge", "elevenlabs", "gemini", "openai", "dashscope")
+VALID_TTS_PROVIDERS: tuple[str, ...] = ("auto", "browser", "edge", "gemini", "openai", "dashscope")
 VALID_STT_PROVIDERS: tuple[str, ...] = ("auto", "browser", "openai")
 VALID_PERMISSION_MODES: tuple[str, ...] = (
     "default",
@@ -71,9 +71,6 @@ VOICE_PRESETS: dict[str, dict[str, Any]] = {
         "preferred_gender": "male",
         "gemini_voice": "Charon",
         "openai_voice": "onyx",
-        "elevenlabs_voice": "fnYMz3F5gMEDGMWcH1ex",
-        "elevenlabs_legacy_voice": "onwK4e9ZLuTAKqWW03F9",
-        "elevenlabs_settings": {"stability": 0.62, "similarity_boost": 0.78, "style": 0.15, "speed": 0.96},
         "style": "calm, articulate, composed British male AI butler assistant",
         "rate": 0.96,
         "pitch": 0.86,
@@ -85,9 +82,6 @@ VOICE_PRESETS: dict[str, dict[str, Any]] = {
         "preferred_gender": "female",
         "gemini_voice": "Leda",
         "openai_voice": "nova",
-        "elevenlabs_voice": "g7LVvkPWALzPxOQbF6OE",
-        "elevenlabs_legacy_voice": "cgSgspJ2msm6clMCkdW9",
-        "elevenlabs_settings": {"stability": 0.36, "similarity_boost": 0.78, "style": 0.50, "speed": 1.03},
         "style": "bright, youthful, expressive anime heroine voice full of sparkle and warmth",
         "rate": 1.08,
         "pitch": 1.28,
@@ -99,9 +93,6 @@ VOICE_PRESETS: dict[str, dict[str, Any]] = {
         "preferred_gender": "female",
         "gemini_voice": "Achernar",
         "openai_voice": "shimmer",
-        "elevenlabs_voice": "OZ0L6eISlOejga3XjDFt",
-        "elevenlabs_legacy_voice": "EXAVITQu4vr4xnSDxMaL",
-        "elevenlabs_settings": {"stability": 0.42, "similarity_boost": 0.78, "style": 0.42, "speed": 0.98},
         "style": "soft, gentle, sweet anime companion voice with delicate warmth and tender cadence",
         "rate": 0.99,
         "pitch": 1.22,
@@ -113,9 +104,6 @@ VOICE_PRESETS: dict[str, dict[str, Any]] = {
         "preferred_gender": "female",
         "gemini_voice": "Kore",
         "openai_voice": "coral",
-        "elevenlabs_voice": "WQP7cQUF5aAS6Axh5yaa",
-        "elevenlabs_legacy_voice": "FGY2WhTYpPnrIDTdsKH5",
-        "elevenlabs_settings": {"stability": 0.32, "similarity_boost": 0.78, "style": 0.58, "speed": 1.04},
         "style": "crisp, spirited, playful teasing anime tsundere voice with lively inflection",
         "rate": 1.06,
         "pitch": 1.16,
@@ -127,9 +115,6 @@ VOICE_PRESETS: dict[str, dict[str, Any]] = {
         "preferred_gender": "female",
         "gemini_voice": "Aoede",
         "openai_voice": "sage",
-        "elevenlabs_voice": "22N9cF8z0o7y23njdyaY",
-        "elevenlabs_legacy_voice": "pFZP5JQG7iQjIQuC4Bku",
-        "elevenlabs_settings": {"stability": 0.44, "similarity_boost": 0.80, "style": 0.48, "speed": 0.98},
         "style": "graceful, warm, teasing-yet-composed anime senpai voice with poised charm",
         "rate": 0.98,
         "pitch": 1.08,
@@ -141,9 +126,6 @@ VOICE_PRESETS: dict[str, dict[str, Any]] = {
         "preferred_gender": "male",
         "gemini_voice": "Puck",
         "openai_voice": "echo",
-        "elevenlabs_voice": "ktkP7Nsj67dw2zcplQYt",
-        "elevenlabs_legacy_voice": "TX3LPaxmHKxFdv7VOQHJ",
-        "elevenlabs_settings": {"stability": 0.36, "similarity_boost": 0.78, "style": 0.52, "speed": 1.04},
         "style": "energetic, heroic, passionate young male shonen anime protagonist voice",
         "rate": 1.08,
         "pitch": 1.06,
@@ -155,9 +137,6 @@ VOICE_PRESETS: dict[str, dict[str, Any]] = {
         "preferred_gender": "male",
         "gemini_voice": "Fenrir",
         "openai_voice": "fable",
-        "elevenlabs_voice": "fs2OqxduwXgp9foh2xjK",
-        "elevenlabs_legacy_voice": "N2lVS1w4EtoT3dr4eOWO",
-        "elevenlabs_settings": {"stability": 0.54, "similarity_boost": 0.78, "style": 0.30, "speed": 0.98},
         "style": "calm, cool, confident low-pitched anime strategist voice with razor clarity",
         "rate": 0.98,
         "pitch": 0.90,
@@ -169,9 +148,6 @@ VOICE_PRESETS: dict[str, dict[str, Any]] = {
         "preferred_gender": "female",
         "gemini_voice": "Sulafat",
         "openai_voice": "alloy",
-        "elevenlabs_voice": "QtY3JBOUKEB5xzrRfOKc",
-        "elevenlabs_legacy_voice": "XrExE9yKIg1WjnnlVkGX",
-        "elevenlabs_settings": {"stability": 0.50, "similarity_boost": 0.78, "style": 0.25, "speed": 1.0},
         "style": "warm, natural, friendly conversational assistant",
         "rate": 1.0,
         "pitch": 1.0,
@@ -180,20 +156,6 @@ VOICE_PRESETS: dict[str, dict[str, Any]] = {
 }
 
 CLOUD_VOICE_CATALOG: dict[str, list[dict[str, str]]] = {
-    "elevenlabs": [
-        {"id": "g7LVvkPWALzPxOQbF6OE", "name": "Jade — Upbeat Bright Heroine (∞)", "gender": "female"},
-        {"id": "OZ0L6eISlOejga3XjDFt", "name": "Talia — Warm & Sweet Companion (∞)", "gender": "female"},
-        {"id": "WQP7cQUF5aAS6Axh5yaa", "name": "Elara — Crisp Spirited Narrator (∞)", "gender": "female"},
-        {"id": "22N9cF8z0o7y23njdyaY", "name": "Florence — Atmospheric Senpai (∞)", "gender": "female"},
-        {"id": "BFd5oBc2DDna33pSi4Gf", "name": "Alicia — Polished Expressive Lead (∞)", "gender": "female"},
-        {"id": "QtY3JBOUKEB5xzrRfOKc", "name": "Maisie — Friendly Soft Casual (∞)", "gender": "female"},
-        {"id": "dvbL7qkNGZY1IqPGZAjM", "name": "Elowen — Upbeat Modern (∞)", "gender": "neutral"},
-        {"id": "ktkP7Nsj67dw2zcplQYt", "name": "Lawrence — Shonen Hero (∞)", "gender": "male"},
-        {"id": "fs2OqxduwXgp9foh2xjK", "name": "Callum — Cool Husky Strategist (∞)", "gender": "male"},
-        {"id": "10NkTYmU7tSz3Kkl3Lex", "name": "Kaelen — Fierce Warrior (∞)", "gender": "male"},
-        {"id": "fnYMz3F5gMEDGMWcH1ex", "name": "Finley — Articulate Anchor (∞)", "gender": "male"},
-        {"id": "6WwXjDDEMyNmFG95zycZ", "name": "Eldrin — British Baritone (∞)", "gender": "male"},
-    ],
     "gemini": [
         {"id": "Leda", "name": "Leda — Youthful Anime Heroine", "gender": "female"},
         {"id": "Zephyr", "name": "Zephyr — Bright & Upbeat", "gender": "female"},
@@ -233,7 +195,6 @@ API_KEY_ENV_MAP: dict[str, str] = {
     "dashscope": "DASHSCOPE_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "youtube": "YOUTUBE_API_KEY",
-    "elevenlabs": "ELEVENLABS_API_KEY",
 }
 
 
@@ -262,7 +223,6 @@ class JarvisConfig(BaseModel):
     anthropic_api_key: SecretStr | None = None
     anthropic_base_url: str | None = None
     gemini_api_key: SecretStr | None = None
-    elevenlabs_api_key: SecretStr | None = None
     dashscope_api_key: SecretStr | None = None
     dashscope_base_url: str | None = None
     deepseek_api_key: SecretStr | None = None
@@ -277,8 +237,6 @@ class JarvisConfig(BaseModel):
     voice_preset: str = "jarvis"
     cloud_tts_voice: str = ""
     ui_mode: UIModeName = "jarvis"
-    elevenlabs_tts_model: str = "eleven_flash_v2_5"
-    elevenlabs_tts_voice: str = "g7LVvkPWALzPxOQbF6OE"
     openai_tts_model: str = "gpt-4o-mini-tts"
     openai_tts_voice: str = "onyx"
     gemini_tts_model: str = "gemini-3.8-flash-lite-tts"
@@ -323,7 +281,7 @@ class JarvisConfig(BaseModel):
             raw_provider = "auto"
 
         raw_tts = (os.getenv("JARVIS_TTS_PROVIDER") or "auto").strip().lower()
-        if raw_tts not in VALID_TTS_PROVIDERS:
+        if raw_tts == "elevenlabs" or raw_tts not in VALID_TTS_PROVIDERS:
             raw_tts = "auto"
 
         raw_stt = (os.getenv("JARVIS_STT_PROVIDER") or "auto").strip().lower()
@@ -367,7 +325,6 @@ class JarvisConfig(BaseModel):
             anthropic_api_key=_clean_secret(os.getenv("ANTHROPIC_API_KEY")),
             anthropic_base_url=(os.getenv("ANTHROPIC_BASE_URL") or None),
             gemini_api_key=_clean_secret(os.getenv("GEMINI_API_KEY")),
-            elevenlabs_api_key=_clean_secret(os.getenv("ELEVENLABS_API_KEY")),
             dashscope_api_key=_clean_secret(os.getenv("DASHSCOPE_API_KEY")),
             dashscope_base_url=(os.getenv("DASHSCOPE_BASE_URL") or None),
             deepseek_api_key=_clean_secret(os.getenv("DEEPSEEK_API_KEY")),
@@ -381,8 +338,6 @@ class JarvisConfig(BaseModel):
             voice_preset=raw_preset,
             cloud_tts_voice=(os.getenv("JARVIS_CLOUD_TTS_VOICE") or "").strip(),
             ui_mode=raw_ui_mode,  # type: ignore[arg-type]
-            elevenlabs_tts_model=os.getenv("ELEVENLABS_TTS_MODEL") or "eleven_flash_v2_5",
-            elevenlabs_tts_voice=os.getenv("ELEVENLABS_TTS_VOICE") or "g7LVvkPWALzPxOQbF6OE",
             openai_tts_model=os.getenv("OPENAI_TTS_MODEL") or "gpt-4o-mini-tts",
             openai_tts_voice=os.getenv("OPENAI_TTS_VOICE") or "onyx",
             gemini_tts_model=os.getenv("GEMINI_TTS_MODEL") or "gemini-3.8-flash-lite-tts",
@@ -410,8 +365,6 @@ class JarvisConfig(BaseModel):
             return bool(self.anthropic_api_key and self.anthropic_api_key.get_secret_value())
         if provider_name == "gemini":
             return bool(self.gemini_api_key and self.gemini_api_key.get_secret_value())
-        if provider_name == "elevenlabs":
-            return bool(self.elevenlabs_api_key and self.elevenlabs_api_key.get_secret_value())
         if provider_name == "dashscope":
             return bool(self.dashscope_api_key and self.dashscope_api_key.get_secret_value())
         if provider_name == "deepseek":
@@ -453,16 +406,12 @@ class JarvisConfig(BaseModel):
             return "browser"
         if self.tts_provider == "edge":
             return "edge"
-        if self.tts_provider == "elevenlabs":
-            return "elevenlabs" if self.has_key("elevenlabs") else "browser"
         if self.tts_provider == "gemini":
             return "gemini" if self.has_key("gemini") else "browser"
         if self.tts_provider == "openai":
             return "openai" if self.has_key("openai") else "browser"
         if self.tts_provider == "dashscope":
             return "dashscope" if self.has_key("dashscope") else "browser"
-        if self.has_key("elevenlabs"):
-            return "elevenlabs"
         if self.has_key("openai"):
             return "openai"
         if self.has_key("gemini"):
@@ -483,21 +432,30 @@ class JarvisConfig(BaseModel):
         """Apply safe runtime configuration updates atomically (never logging secret values)."""
         backup = {name: getattr(self, name) for name in type(self).model_fields}
         env_changes: dict[str, str] = {}
+        env_unset: list[str] = []
         try:
-            self._apply_updates_inner(updates, env_changes)
+            self._apply_updates_inner(updates, env_changes, env_unset)
         except Exception:
             for name, val in backup.items():
                 setattr(self, name, val)
             raise
 
-        if persist and env_changes:
+        if persist and (env_changes or env_unset):
             self.env_file_path.parent.mkdir(parents=True, exist_ok=True)
             if not self.env_file_path.exists():
                 self.env_file_path.touch(mode=0o600)
             for k, v in env_changes.items():
                 set_key(str(self.env_file_path), k, v)
+            for k in env_unset:
+                unset_key(str(self.env_file_path), k)
 
-    def _apply_updates_inner(self, updates: dict[str, Any], env_changes: dict[str, str]) -> None:
+    def _apply_updates_inner(
+        self,
+        updates: dict[str, Any],
+        env_changes: dict[str, str],
+        env_unset: list[str] | None = None,
+    ) -> None:
+        unset = env_unset if env_unset is not None else []
         prev_provider = self.provider
         if "provider" in updates and updates["provider"] is not None:
             prov = str(updates["provider"]).strip().lower()
@@ -507,6 +465,7 @@ class JarvisConfig(BaseModel):
             env_changes["JARVIS_PROVIDER"] = prov
             if prov != prev_provider and not str(updates.get("model") or "").strip():
                 self.model = None
+                unset.append("JARVIS_MODEL")
 
         if "model" in updates:
             val = _sanitize_env_value(str(updates["model"] or ""))
@@ -526,27 +485,37 @@ class JarvisConfig(BaseModel):
             self.model = val or None
             if val:
                 env_changes["JARVIS_MODEL"] = val
+            else:
+                unset.append("JARVIS_MODEL")
 
         if "openai_base_url" in updates:
             val = _sanitize_env_value(str(updates["openai_base_url"] or ""))
             self.openai_base_url = val or None
             if val:
                 env_changes["OPENAI_BASE_URL"] = val
+            else:
+                unset.append("OPENAI_BASE_URL")
 
         if "ollama_host" in updates:
             val = _sanitize_env_value(str(updates["ollama_host"] or ""))
             self.ollama_host = val or None
             if val:
                 env_changes["OLLAMA_HOST"] = val
+            else:
+                unset.append("OLLAMA_HOST")
 
         if "ollama_model" in updates:
             val = _sanitize_env_value(str(updates["ollama_model"] or ""))
             self.ollama_model = val or None
             if val:
                 env_changes["OLLAMA_MODEL"] = val
+            else:
+                unset.append("OLLAMA_MODEL")
 
         if "tts_provider" in updates and updates["tts_provider"] is not None:
             tts = str(updates["tts_provider"]).strip().lower()
+            if tts == "elevenlabs":
+                tts = "auto"
             if tts not in VALID_TTS_PROVIDERS:
                 raise ValueError(f"Unsupported TTS provider: {tts}")
             self.tts_provider = tts  # type: ignore[assignment]
@@ -606,20 +575,13 @@ class JarvisConfig(BaseModel):
             self.dashscope_tts_voice = val
             env_changes["DASHSCOPE_TTS_VOICE"] = val
 
-        if "elevenlabs_tts_model" in updates and updates["elevenlabs_tts_model"]:
-            val = _sanitize_env_value(str(updates["elevenlabs_tts_model"]))
-            self.elevenlabs_tts_model = val
-            env_changes["ELEVENLABS_TTS_MODEL"] = val
-
-        if "elevenlabs_tts_voice" in updates and updates["elevenlabs_tts_voice"]:
-            val = _sanitize_env_value(str(updates["elevenlabs_tts_voice"]))
-            self.elevenlabs_tts_voice = val
-            env_changes["ELEVENLABS_TTS_VOICE"] = val
-
         if "cloud_tts_voice" in updates and updates["cloud_tts_voice"] is not None:
             val = _sanitize_env_value(str(updates["cloud_tts_voice"]))
             self.cloud_tts_voice = val
-            env_changes["JARVIS_CLOUD_TTS_VOICE"] = val
+            if val:
+                env_changes["JARVIS_CLOUD_TTS_VOICE"] = val
+            else:
+                unset.append("JARVIS_CLOUD_TTS_VOICE")
 
         if "ui_mode" in updates and updates["ui_mode"] is not None:
             ui_mode = str(updates["ui_mode"]).strip().lower()
@@ -634,13 +596,6 @@ class JarvisConfig(BaseModel):
                 raise ValueError(f"Unsupported permission mode: {mode}")
             self.permission_mode = mode  # type: ignore[assignment]
             env_changes["JARVIS_PERMISSION_MODE"] = mode
-
-        # Write-only ElevenLabs API key update: empty string leaves existing key untouched
-        raw_eleven_key = updates.get("elevenlabs_api_key")
-        if isinstance(raw_eleven_key, str) and raw_eleven_key.strip():
-            clean_eleven = _sanitize_env_value(raw_eleven_key)
-            self.elevenlabs_api_key = SecretStr(clean_eleven)
-            env_changes["ELEVENLABS_API_KEY"] = clean_eleven
 
         # Write-only Tavily search API key update: empty string leaves existing key untouched
         raw_tavily_key = updates.get("tavily_api_key")
@@ -662,8 +617,8 @@ class JarvisConfig(BaseModel):
                     key_provider = "anthropic"
                 elif clean_key.startswith("sk_"):
                     raise ValueError(
-                        "That key looks like an ElevenLabs key (starts with sk_). "
-                        "Paste ElevenLabs keys in the 'ElevenLabs TTS API Key' field under Voice Settings.",
+                        "Unsupported API key format (starts with sk_). "
+                        "Please select the LLM Provider explicitly (e.g. Google Gemini, OpenAI, Anthropic, DeepSeek, or DashScope).",
                     )
                 elif clean_key.startswith("sk-") or self.openai_base_url:
                     key_provider = "openai"
@@ -717,7 +672,7 @@ class JarvisConfig(BaseModel):
             },
             "configured_tts_providers": {
                 name: self.has_key(name)
-                for name in ("edge", "elevenlabs", "gemini", "openai", "dashscope")
+                for name in ("edge", "gemini", "openai", "dashscope")
             },
             "configured_search_providers": {
                 "tavily": self.has_key("tavily"),
@@ -735,8 +690,6 @@ class JarvisConfig(BaseModel):
             "voice_languages": [dict(item) for item in VOICE_LANGUAGE_OPTIONS],
             "voice_presets": [dict(item) for item in VOICE_PRESETS.values()],
             "cloud_voices": CLOUD_VOICE_CATALOG,
-            "elevenlabs_tts_model": self.elevenlabs_tts_model,
-            "elevenlabs_tts_voice": self.elevenlabs_tts_voice,
             "openai_tts_voice": self.openai_tts_voice,
             "gemini_tts_voice": self.gemini_tts_voice,
             "dashscope_tts_voice": self.dashscope_tts_voice,

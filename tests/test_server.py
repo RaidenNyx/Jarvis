@@ -128,55 +128,41 @@ def test_websocket_snapshot_and_local_reply(tmp_path: Path) -> None:
                 raise AssertionError("Did not receive data_sync with memory")
 
 
-def test_elevenlabs_config_voices_and_tts_endpoint(tmp_path: Path) -> None:
+def test_tts_endpoint_and_elevenlabs_removed(tmp_path: Path) -> None:
     from unittest.mock import AsyncMock, patch
 
     from jarvis.voice import SynthesizedAudio
 
     app = create_app(_make_config(tmp_path))
     with TestClient(app) as client:
-        # Unkeyed voices endpoint still returns built-in catalog safely
-        unkeyed = client.get("/api/voice/elevenlabs/voices")
-        assert unkeyed.status_code == 200
-        assert unkeyed.json()["configured"] is False
-        assert len(unkeyed.json()["catalog"]) >= 8
+        # Removed ElevenLabs endpoint must return 404
+        assert client.get("/api/voice/elevenlabs/voices").status_code == 404
 
-        fake_el_key = "sk_" + "fake-el-server-key-999"
         upd = client.post(
             "/api/config",
             json={
-                "elevenlabs_api_key": fake_el_key,
                 "tts_provider": "elevenlabs",
                 "ui_mode": "anime",
                 "voice_preset": "anime_bright",
-                "cloud_tts_voice": "g7LVvkPWALzPxOQbF6OE",
                 "persist": False,
             },
         )
         assert upd.status_code == 200
-        assert fake_el_key not in upd.text
         data = upd.json()
-        assert data["configured_tts_providers"]["elevenlabs"] is True
-        assert data["active_tts_backend"] == "elevenlabs"
+        assert "elevenlabs" not in data["configured_tts_providers"]
+        assert "elevenlabs" not in data["cloud_voices"]
+        assert data["tts_provider"] == "auto"
         assert data["ui_mode"] == "anime"
         assert data["voice_preset"] == "anime_bright"
-        assert data["cloud_tts_voice"] == "g7LVvkPWALzPxOQbF6OE"
 
-        mocked_voices = [{"id": "customVoice123", "name": "Hana", "category": "cloned", "accent": "japanese", "gender": "female", "description": "Anime", "preview_url": ""}]
-        with patch("jarvis.server.fetch_elevenlabs_voices", new=AsyncMock(return_value=mocked_voices)):
-            v_res = client.get("/api/voice/elevenlabs/voices")
-            assert v_res.status_code == 200
-            assert v_res.json()["configured"] is True
-            assert v_res.json()["voices"][0]["name"] == "Hana"
-
-        mocked_audio = SynthesizedAudio(audio_bytes=b"MP3BYTES", media_type="audio/mpeg", backend="elevenlabs")
+        mocked_audio = SynthesizedAudio(audio_bytes=b"MP3BYTES", media_type="audio/mpeg", backend="edge")
         with patch("jarvis.server.synthesize_speech", new=AsyncMock(return_value=mocked_audio)):
             tts_res = client.post(
                 "/api/voice/tts",
-                json={"text": "Konichiwa!", "preset": "anime_bright", "backend": "elevenlabs", "voice_id": "g7LVvkPWALzPxOQbF6OE"},
+                json={"text": "Konichiwa!", "preset": "anime_bright", "backend": "edge"},
             )
             assert tts_res.status_code == 200
-            assert tts_res.headers.get("x-jarvis-tts-backend") == "elevenlabs"
+            assert tts_res.headers.get("x-jarvis-tts-backend") == "edge"
             assert tts_res.content == b"MP3BYTES"
 
         # Explicit browser override in live preview returns browser mode
@@ -195,6 +181,10 @@ def test_multi_user_isolation_and_origin_guards(tmp_path: Path) -> None:
         assert ra.status_code == 200 and rb.status_code == 200
         assert "jarvis_sid" in ra.cookies and "jarvis_sid" in rb.cookies
         assert ra.cookies["jarvis_sid"] != rb.cookies["jarvis_sid"]
+
+        # /api/health with unknown cookie must not allocate a session or fail
+        h_bad = client_a.get("/api/health", headers={"Cookie": "jarvis_sid=nonexistent_session_cookie_12345"})
+        assert h_bad.status_code == 200 and h_bad.json()["ok"] is True
 
         # Cross-origin mutation rejected with 403
         bad = client_a.post(
@@ -255,7 +245,7 @@ def test_atomic_config_retry_after_and_hashed_voice_caches(tmp_path: Path) -> No
     # Invalid key alongside ui_mode change must roll back ui_mode completely
     try:
         cfg.apply_updates({"ui_mode": "anime", "api_key": "sk_wrong_slot", "api_key_provider": "auto"})
-        raise AssertionError("Expected ValueError for ElevenLabs key in LLM field")
+        raise AssertionError("Expected ValueError for unsupported sk_ key in LLM field")
     except ValueError:
         pass
     assert cfg.ui_mode == "jarvis"

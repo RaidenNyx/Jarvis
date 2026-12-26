@@ -48,14 +48,19 @@ def test_safe_calculate() -> None:
     assert safe_calculate("1,000 + 250 = ?") == 1250
     assert safe_calculate("15% of 200") == 30
     assert safe_calculate("50%") == 0.5
+    assert safe_calculate("10 % 3") == 1
     assert safe_calculate("√144 − 2 · 3") == 6
     assert safe_calculate("factorial(5)") == 120
     with pytest.raises(ValueError):
         safe_calculate("factorial(171)")
     with pytest.raises(ValueError):
+        safe_calculate("factorial(True)")
+    with pytest.raises(ValueError):
         safe_calculate("__import__('os').system('echo hi')")
     with pytest.raises(ValueError):
         safe_calculate("10 ** 5000")
+    with pytest.raises(ValueError):
+        safe_calculate("999999 ** 500")
 
 
 def test_edge_voice_script_and_verified_voices() -> None:

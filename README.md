@@ -9,7 +9,7 @@
 <p>
   <a href="https://jarvis-hud.cloud.run"><img src="https://img.shields.io/badge/LIVE_DEMO-jarvis--hud.cloud.run-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=38daf8" alt="Live Demo" /></a>
   <a href="https://jarvis-hud.cloud.run/download/jarvis-v1.4.4.apk"><img src="https://img.shields.io/badge/ANDROID_APK-v1.4.4-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Download Android APK" /></a>
-  <a href="https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.7"><img src="https://img.shields.io/badge/RELEASE-v1.4.7-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Release v1.4.7" /></a>
+  <a href="https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.8"><img src="https://img.shields.io/badge/RELEASE-v1.4.8-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Release v1.4.8" /></a>
   <img src="https://img.shields.io/badge/PYTHON-3.12%2B-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=38daf8" alt="Python 3.12+" />
   <img src="https://img.shields.io/badge/AGENTSCOPE-2.0-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=5ee7ff" alt="AgentScope 2.0" />
   <img src="https://img.shields.io/badge/CLOUD_RUN-LIVE-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=f2a93b" alt="Google Cloud Run" />
@@ -29,7 +29,7 @@
 
 <p>
   A voice-enabled personal AI assistant with dual-mode <strong>Classic J.A.R.V.I.S. &amp; Anime Sakura OS</strong> HUD themes powered by <strong>AgentScope 2.0</strong>.<br />
-  Runs locally or on <strong>Google Cloud Run</strong> with real-time WebSocket streaming, <strong>ElevenLabs &amp; Gemini 18-language TTS voices</strong> (with automatic JA ↔ EN mode switching), an inbuilt <strong>YouTube &amp; Spotify</strong> music player,<br />
+  Runs locally or on <strong>Google Cloud Run</strong> with real-time WebSocket streaming, <strong>Edge Neural, Gemini, OpenAI &amp; DashScope 18-language TTS voices</strong> (with automatic JA ↔ EN mode switching), an inbuilt <strong>YouTube &amp; Spotify</strong> music player,<br />
   a minimizable/maximizable <strong>YouTube video player</strong>, zero-key news, weather &amp; image search, safe website/app launchers, <strong>Firebase Auth + Firestore</strong> sync, and an offline <strong>Local Command Mode</strong>.
 </p>
 
@@ -52,12 +52,12 @@
       </ul>
     </td>
     <td width="50%" valign="top">
-      <h3>Voice Pipeline (ElevenLabs, 18 Languages &amp; Anime OS)</h3>
+      <h3>Voice Pipeline (Edge Neural, 18 Languages &amp; Anime OS)</h3>
       <ul>
         <li>Push-to-talk (tap core, press <code>Space</code>, or click <strong>MIC</strong>), wake-word detection, barge-in (<code>Esc</code> / <strong>STOP</strong>), and synchronized single-stream audio queueing</li>
         <li><strong>Auto JA ↔ EN Mode Switching</strong>: Toggling Anime Mode switches speech/STT/LLM to Japanese (<code>ja-JP</code>); returning to Classic Mode restores British English (<code>en-GB</code>)</li>
-        <li><strong>ElevenLabs Expressive TTS</strong> (<code>eleven_multilingual_v2</code>, <code>eleven_flash_v2_5</code>, <code>eleven_v3</code>) with live voice sync &amp; automatic library-voice fallback</li>
-        <li><strong>8 voice presets</strong> including <code>J.A.R.V.I.S.</code>, <code>Anime · Bright</code>, <code>Soft</code>, <code>Tsundere</code>, <code>Senpai</code>, <code>Shonen</code>, <code>Cool</code> &amp; <code>Warm</code> backed by <strong>ElevenLabs</strong>, <strong>Gemini TTS</strong>, <strong>OpenAI</strong>, <strong>DashScope</strong> &amp; browser fallback</li>
+        <li><strong>Edge Neural TTS (Free, Zero-Quota)</strong> with British male (<code>RyanNeural</code>), Japanese anime (<code>NanamiNeural</code> / <code>KeitaNeural</code>), and 18-language automatic fallback</li>
+        <li><strong>8 voice presets</strong> including <code>J.A.R.V.I.S.</code>, <code>Anime · Bright</code>, <code>Soft</code>, <code>Tsundere</code>, <code>Senpai</code>, <code>Shonen</code>, <code>Cool</code> &amp; <code>Warm</code> backed by <strong>Edge Neural</strong>, <strong>Gemini TTS</strong>, <strong>OpenAI</strong>, <strong>DashScope</strong> &amp; browser fallback</li>
         <li><strong>18 languages</strong> + localized <strong>TEST VOICE</strong> sample phrases &amp; optional Whisper STT</li>
       </ul>
     </td>
@@ -164,13 +164,15 @@ cp .env.example .env
 | Variable | Provider / Feature | Default |
 | --- | --- | --- |
 | `GEMINI_API_KEY` | Google Gemini (`AQ.…` or `AIza…`) | `gemini-3.5-flash-lite` (TTS: `gemini-3.8-flash-lite-tts` / `Charon`) |
-| `ELEVENLABS_API_KEY` | ElevenLabs expressive voice synthesis | Optional (`eleven_multilingual_v2` + auto voice fallback) |
 | `OPENAI_API_KEY` | OpenAI / compatible (+ optional `OPENAI_BASE_URL`) | `gpt-4o-mini` (TTS: `onyx`) |
 | `ANTHROPIC_API_KEY` | Anthropic (Claude) | `claude-sonnet-4-5` |
 | `DASHSCOPE_API_KEY` | Alibaba DashScope (Qwen) | `qwen-plus` |
 | `DEEPSEEK_API_KEY` | DeepSeek | `deepseek-chat` |
 | `OLLAMA_HOST` / `OLLAMA_MODEL` | Local Ollama | `qwen2.5:7b` |
+| `TAVILY_API_KEY` | Optional Tavily web search | Falls back to DuckDuckGo &amp; Wikipedia |
 | `YOUTUBE_API_KEY` | Optional YouTube Data API v3 search | Falls back to zero-key search |
+| `JARVIS_TTS_PROVIDER` | TTS backend (`auto`, `edge`, `gemini`, `openai`, `dashscope`, `browser`) | `auto` (Edge Neural fallback on failure) |
+| `JARVIS_USER_CITY` | Default city for weather &amp; daily briefing | `Bengaluru` |
 | `JARVIS_UI_MODE` | Spatial HUD theme (`jarvis` classic or `anime` Sakura OS) | `jarvis` |
 | `JARVIS_VOICE_LANGUAGE` | Voice &amp; reply language (`auto`, `ja-JP`, `en-GB`, …) | `auto` (`ja-JP` in Anime Mode) |
 | `JARVIS_VOICE_PRESET` | Voice persona (`jarvis`, `anime_bright`, `anime_soft`, `anime_tsundere`, `anime_senpai`, `anime_shonen`, `anime_cool`, `warm`) | `jarvis` |
@@ -224,10 +226,10 @@ jarvis/
 ├── store.py                # Thread-safe SQLite store with JSON fallback (memories, notes, reminders, sessions)
 ├── telemetry.py            # psutil host vitals & countdown TimerManager
 ├── tools.py                # JarvisTool, AST calc, SSRF-safe fetch, news/weather/images/music/video & launchers
-├── voice.py                # Multilingual ElevenLabs/Gemini/OpenAI/DashScope TTS + auto voice fallback & Whisper STT
+├── voice.py                # Multilingual Edge Neural/Gemini/OpenAI/DashScope TTS & Whisper STT
 ├── local_fallback.py       # Offline Local Command Mode router (including English & Japanese mode triggers)
 ├── agent.py                # JarvisAgent wrapping AgentScope 2.0 Agent, voice prompt tuning & confirmations
-├── server.py               # Starlette WebSocket + REST server, Cache-Control headers & ElevenLabs voice endpoints
+├── server.py               # Starlette WebSocket + REST server, Cache-Control headers & isolated sessions
 ├── cli.py                  # Rich CLI launcher (HUD server & --cli terminal mode)
 └── web/
     ├── index.html          # Spatial HUD shell, corner frame, unified console row, voice options & video player
@@ -235,7 +237,7 @@ jarvis/
     ├── app.js              # Dual-mode Volumetric Core / Sakura Mandala orb, sakura petals, voice queue, WS & Firestore
     ├── music-player.js     # YouTube IFrame API & Spotify OAuth PKCE / SDK / Embed player
     ├── video-player.js     # Floating minimizable/maximizable YouTube video player (PiP / pill / theater)
-    └── firebase-client.js  # Firebase Auth (Google + YouTube scope, select_account) & Firestore realtime sync
+    └── firebase-client.js  # Firebase Auth (Google + YouTube/Workspace scopes, select_account) & Firestore realtime sync
 ```
 
 </details>
@@ -246,7 +248,8 @@ jarvis/
 
 | Version | Highlights |
 | --- | --- |
-| [**v1.4.7**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.7) *(Latest)* | Fixed silent audio/TTS playback: guarded `SILENT_WAV` unlock race on `sharedAudio`, preserved `speakingToken` across cloud→browser fallback so remaining chunks aren't dropped, checked both queues in `REPLY_END`, added `speechSynthesis.resume()` + Android `80ms` post-cancel delay, explicitly unmuted `sharedAudio`, and fell back through free zero-quota Edge Neural TTS before browser SpeechSynthesis *(auto-loaded by `v1.4.4` APK)* |
+| [**v1.4.8**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.8) *(Latest)* | Removed ElevenLabs across backend, HUD, docs &amp; tests (with safe legacy `"elevenlabs"` → `"auto"` fallback &amp; `localStorage` cleanup), plus full-repo bug audit fixes: `.env` `unset_key`, `/api/health` cookie leak fix, Local Mode `set_ui_mode` config sync, modulo/factorial/exponent math guards, briefing weather error guard &amp; tighter fallback regexes, account-switch OAuth token clearing, YouTube/Spotify player race &amp; status fixes, speech/history/offline-sync/Calendar all-day/reminder fixes *(auto-loaded by `v1.4.4` APK)* |
+| [**v1.4.7**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.7) | Fixed silent audio/TTS playback: guarded `SILENT_WAV` unlock race on `sharedAudio`, preserved `speakingToken` across cloud→browser fallback so remaining chunks aren't dropped, checked both queues in `REPLY_END`, added `speechSynthesis.resume()` + Android `80ms` post-cancel delay, explicitly unmuted `sharedAudio`, and fell back through free zero-quota Edge Neural TTS before browser SpeechSynthesis *(auto-loaded by `v1.4.4` APK)* |
 | [**v1.4.6**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.6) | Registered `email_check` and `calendar_check` as AgentScope tools in `build_toolkit()` &amp; system prompt so LLM mode triggers Gmail/Calendar lookups instead of refusing access, broadened Local Mode phrasings (`"tell me my mails"`, `"read my mail"`), queued spoken summaries of top 3 emails/events after replies, and surfaced real Google API `403` errors *(auto-loaded by `v1.4.4` APK)* |
 | [**v1.4.5**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.5) | Fixed Classic J.A.R.V.I.S. mode continuing to speak Japanese after switching back from Anime Mode: `CRITICAL RESPONSE LANGUAGE` + `MODE JUST SWITCHED` end-of-prompt override, immediate server-side `set_ui_mode` config sync, poisoned `jarvis_jarvis_lang` scrub/guard, stop lingering TTS on mode switch, and fresh-server sync guard *(auto-loaded by `v1.4.4` APK)* |
 | [**v1.4.4**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.4) | Voice-language &amp; math hardening (`zh-CN`/`ta-IN`/`bn-IN` Edge detection, verified FR/DE/IT voices, immediate server sync, per-mode language memory, JP voice confirmations, echo-safe barge-in, currency-safe `$5+$10` &amp; unbraced LaTeX cleanup, JP/spoken math, factorial cap), configurable default city &amp; optional Tavily search, read-only Google Calendar &amp; Gmail linking, live 12-bar waveform &amp; PWA install button, persistent chat history &amp; offline queue, Web Crypto encrypted key backup/restore, and Android launcher shortcuts (`v1.4.4` APK) |

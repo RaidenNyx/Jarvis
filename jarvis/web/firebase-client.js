@@ -156,6 +156,8 @@ async function init() {
       currentUser = user || null;
       if (prevUid && prevUid !== nextUid) {
         clearSubscriptions();
+        clearYouTubeToken();
+        clearWorkspaceToken();
         emit("memories", []);
         emit("notes", []);
         emit("reminders", []);
@@ -318,6 +320,9 @@ window.JarvisCloud = {
     if (!enabled || !auth) return { ok: false, error: "Firebase auth is not configured." };
     const provider = new GoogleAuthProvider();
     provider.addScope("https://www.googleapis.com/auth/youtube.readonly");
+    if (auth.currentUser?.email) {
+      provider.setCustomParameters({ login_hint: auth.currentUser.email });
+    }
     try {
       const result = await signInWithPopup(auth, provider);
       const cred = GoogleAuthProvider.credentialFromResult(result);
@@ -337,6 +342,9 @@ window.JarvisCloud = {
     const provider = new GoogleAuthProvider();
     provider.addScope("https://www.googleapis.com/auth/calendar.readonly");
     provider.addScope("https://www.googleapis.com/auth/gmail.readonly");
+    if (auth.currentUser?.email) {
+      provider.setCustomParameters({ login_hint: auth.currentUser.email });
+    }
     try {
       const result = await signInWithPopup(auth, provider);
       const cred = GoogleAuthProvider.credentialFromResult(result);

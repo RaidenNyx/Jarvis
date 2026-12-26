@@ -78,3 +78,34 @@ async def test_local_commands(tmp_path: Path) -> None:
 
     r_mail3 = await handle_local_command("read my mail", services)
     assert r_mail3.tool_name == "email_check"
+
+    # Regression: words like "help", "ram", "battery" must not hijack reminders/notes/music
+    r_help_rem = await handle_local_command("remind me to help mom in 10 minutes", services)
+    assert r_help_rem.tool_name == "add_reminder"
+    r_ram_note = await handle_local_command("save a note about upgrading ram", services)
+    assert r_ram_note.tool_name == "add_note"
+    r_help = await handle_local_command("help", services)
+    assert "Local Command Mode" in r_help.reply
+    r_diag = await handle_local_command("system diagnostics", services)
+    assert r_diag.tool_name == "get_system_stats"
+
+    # Regression: weather without city uses default_city, and briefing handles error weather dict safely
+    seen_city = ""
+
+    async def _fake_wx(city: str):
+        nonlocal seen_city
+        seen_city = city
+        return {"location": city, "condition": "Clear", "temperature_c": 26, "feels_like_c": 26, "humidity_percent": 40, "wind_kmh": 8}
+
+    services.default_city = "Pune"
+    services.get_weather = _fake_wx  # type: ignore[method-assign]
+    r_wx = await handle_local_command("what's the weather?", services)
+    assert r_wx.tool_name == "get_weather"
+    assert seen_city == "Pune"
+
+    async def _err_wx(city: str):
+        return {"error": f"Could not find location '{city}'."}
+
+    services.get_weather = _err_wx  # type: ignore[method-assign]
+    r_brief_err = await handle_local_command("morning briefing", services)
+    assert r_brief_err.tool_name == "get_daily_briefing"

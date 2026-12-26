@@ -166,7 +166,7 @@
     } else {
       playerState.isMuted = true;
     }
-    if (persist && v > 0) localStorage.setItem(STORAGE.volume, String(v));
+    if (persist) localStorage.setItem(STORAGE.volume, String(v));
     if (playerState.ytPlayer) {
       try {
         playerState.ytPlayer.setVolume?.(v);
@@ -254,8 +254,12 @@
     const leftRail = $("left-rail");
     const mobileSlot = $("mobile-player-slot");
     if (!player || !leftRail || !mobileSlot) return;
-    // Reparenting a live Spotify embed iframe reloads it and interrupts playback
-    if (playerState.activeSource === "spotify" && playerState.spUsingEmbed && player.parentElement) {
+    // Reparenting a live embed iframe reloads it and interrupts playback
+    if (
+      ((playerState.activeSource === "spotify" && playerState.spUsingEmbed) ||
+        (playerState.activeSource === "youtube" && playerState.isPlaying)) &&
+      player.parentElement
+    ) {
       return;
     }
     const isNarrow = window.matchMedia("(max-width: 960px)").matches;
@@ -363,20 +367,29 @@
   // ------------------------------------------------------------------
   // YouTube IFrame Player API
   // ------------------------------------------------------------------
+  const ytReadyCallbacks = [];
   function ensureYouTubeApi(onReady) {
     if (window.YT && window.YT.Player) {
       playerState.ytReady = true;
       onReady();
       return;
     }
-    const prev = window.onYouTubeIframeAPIReady;
-    window.onYouTubeIframeAPIReady = () => {
-      if (typeof prev === "function") prev();
-      playerState.ytReady = true;
-      onReady();
-    };
+    ytReadyCallbacks.push(onReady);
     if (!playerState.ytLoading) {
       playerState.ytLoading = true;
+      const prev = window.onYouTubeIframeAPIReady;
+      window.onYouTubeIframeAPIReady = () => {
+        if (typeof prev === "function") prev();
+        playerState.ytReady = true;
+        while (ytReadyCallbacks.length) {
+          const cb = ytReadyCallbacks.shift();
+          try {
+            cb();
+          } catch {
+            // ignore
+          }
+        }
+      };
       const tag = document.createElement("script");
       tag.src = "https://www.youtube.com/iframe_api";
       tag.async = true;
@@ -408,11 +421,13 @@
     setStatus("LOADING…");
 
     const load = () => {
+      const target = playerState.queue[playerState.index] || track;
+      if (playerState.activeSource !== "youtube" || !target?.id) return;
       if (!playerState.ytPlayer) {
         playerState.ytPlayer = new window.YT.Player("yt-player-host", {
           height: "180",
           width: "100%",
-          videoId: track.id,
+          videoId: target.id,
           playerVars: {
             autoplay: 1,
             playsinline: 1,
@@ -449,7 +464,9 @@
               } else if (e.data === YT.ENDED) {
                 playerState.isPlaying = false;
                 stopProgressTimer();
-                playNext();
+                if (!playNext()) {
+                  setStatus("ENDED");
+                }
               } else if (e.data === YT.BUFFERING) {
                 setStatus("BUFFERING…");
               } else if (e.data === YT.UNSTARTED || e.data === YT.CUED) {
@@ -776,9 +793,12 @@
   }
 
   function showSpotifyReconnectNotice(reason) {
+    stopYouTubePlayback();
     const sec = $("music-player");
     if (sec) sec.hidden = false;
     playerState.activeSource = "spotify";
+    playerState.spUsingEmbed = false;
+    syncEmbedVisibility();
     renderTrackMeta({
       source: "spotify",
       title: "Reconnect Spotify",
@@ -858,6 +878,7 @@
     return { tracks, playlistId: match.id, label: match.name || name };
   }
 
+  const spSdkWaiters = [];
   function ensureSpotifySdk() {
     return new Promise((resolve) => {
       if (playerState.spDeviceId && playerState.spPlayer) {
@@ -865,6 +886,15 @@
         return;
       }
       const setup = () => {
+        if (playerState.spPlayer) {
+          try {
+            playerState.spPlayer.disconnect();
+          } catch {
+            // ignore
+          }
+          playerState.spPlayer = null;
+          playerState.spDeviceId = null;
+        }
         const player = new window.Spotify.Player({
           name: "J.A.R.V.I.S. HUD",
           getOAuthToken: async (cb) => {
@@ -877,6 +907,17 @@
         const finish = (id) => {
           if (!settled) {
             settled = true;
+            if (!id) {
+              try {
+                player.disconnect();
+              } catch {
+                // ignore
+              }
+              if (playerState.spPlayer === player) {
+                playerState.spPlayer = null;
+                playerState.spDeviceId = null;
+              }
+            }
             resolve(id);
           }
         };
@@ -927,13 +968,21 @@
         setup();
         return;
       }
-      const prev = window.onSpotifyWebPlaybackSDKReady;
-      window.onSpotifyWebPlaybackSDKReady = () => {
-        if (typeof prev === "function") prev();
-        setup();
-      };
+      spSdkWaiters.push(setup);
       if (!playerState.spSdkLoading) {
         playerState.spSdkLoading = true;
+        const prev = window.onSpotifyWebPlaybackSDKReady;
+        window.onSpotifyWebPlaybackSDKReady = () => {
+          if (typeof prev === "function") prev();
+          while (spSdkWaiters.length) {
+            const fn = spSdkWaiters.shift();
+            try {
+              fn();
+            } catch {
+              // ignore
+            }
+          }
+        };
         const tag = document.createElement("script");
         tag.src = "https://sdk.scdn.co/spotify-player.js";
         tag.async = true;
@@ -1041,9 +1090,12 @@
           );
           return;
         }
+        stopYouTubePlayback();
+        playerState.activeSource = "spotify";
+        playerState.spUsingEmbed = false;
+        syncEmbedVisibility();
         const sec = $("music-player");
         if (sec) sec.hidden = false;
-        playerState.activeSource = "spotify";
         renderTrackMeta({
           source: "spotify",
           title: collection === "liked_songs" ? "Liked Songs" : (query || "Spotify not connected"),
@@ -1081,6 +1133,10 @@
         return;
       }
       if (spRes?.error === "not_found") {
+        stopYouTubePlayback();
+        playerState.activeSource = "spotify";
+        playerState.spUsingEmbed = false;
+        syncEmbedVisibility();
         const sec = $("music-player");
         if (sec) sec.hidden = false;
         setStatus("NOT FOUND");
@@ -1099,6 +1155,10 @@
         return;
       }
       if (collection === "liked_songs") {
+        stopYouTubePlayback();
+        playerState.activeSource = "spotify";
+        playerState.spUsingEmbed = false;
+        syncEmbedVisibility();
         const sec = $("music-player");
         if (sec) sec.hidden = false;
         setStatus("EMPTY");
@@ -1126,9 +1186,43 @@
           playYouTubeTrack(playerState.queue[0]);
           return;
         }
-      } else {
-        notify("Link YouTube in Settings to play your private playlists or liked videos.", "warn");
+        stopYouTubePlayback();
+        stopSpotifyPlayback();
+        playerState.activeSource = "youtube";
+        playerState.spUsingEmbed = false;
+        syncEmbedVisibility();
+        const sec = $("music-player");
+        if (sec) sec.hidden = false;
+        setStatus("NOT FOUND");
+        setNotice(
+          collection === "liked_songs"
+            ? "No liked YouTube videos were found on your linked account."
+            : `Couldn't find a YouTube playlist named "${playlistName}".`,
+        );
+        return;
       }
+      stopYouTubePlayback();
+      stopSpotifyPlayback();
+      playerState.activeSource = "youtube";
+      playerState.spUsingEmbed = false;
+      syncEmbedVisibility();
+      const sec = $("music-player");
+      if (sec) sec.hidden = false;
+      renderTrackMeta({
+        source: "youtube",
+        title: collection === "liked_songs" ? "YouTube Liked Videos" : `${playlistName} playlist`,
+        channel: "Link YouTube in Settings to access your private library.",
+      });
+      setStatus("AUTH NEEDED");
+      setNotice(
+        "Link YouTube in Settings to play your private playlists or liked videos.",
+        "LINK YOUTUBE",
+        () => {
+          const btn = $("btn-settings");
+          if (btn) btn.click();
+        },
+      );
+      return;
     }
 
     if (ytTracks.length) {
@@ -1137,6 +1231,11 @@
       playYouTubeTrack(playerState.queue[0]);
       return;
     }
+    stopYouTubePlayback();
+    stopSpotifyPlayback();
+    playerState.activeSource = null;
+    playerState.spUsingEmbed = false;
+    syncEmbedVisibility();
     const sec = $("music-player");
     if (sec) sec.hidden = false;
     setStatus("NOT FOUND");
@@ -1181,12 +1280,13 @@
   }
 
   function playNext() {
-    if (!playerState.queue.length) return;
-    if (playerState.index + 1 >= playerState.queue.length) return;
+    if (!playerState.queue.length) return false;
+    if (playerState.index + 1 >= playerState.queue.length) return false;
     playerState.index += 1;
     const t = playerState.queue[playerState.index];
     if (t.source === "spotify") playSpotifyTrack(t);
     else playYouTubeTrack(t);
+    return true;
   }
 
   function playPrev() {
@@ -1203,9 +1303,12 @@
     if (cmd === "stop" || cmd === "close") {
       stopYouTubePlayback();
       stopSpotifyPlayback();
+      playerState.activeSource = null;
+      playerState.spUsingEmbed = false;
       playerState.isPlaying = false;
       playerState.queue = [];
       playerState.index = -1;
+      syncEmbedVisibility();
       renderProgress(0, 0);
       setNotice("");
       const sec = $("music-player");
@@ -1223,6 +1326,10 @@
       return;
     }
     if (cmd === "pause") {
+      if (playerState.activeSource === "spotify" && playerState.spUsingEmbed) {
+        setStatus("SPOTIFY EMBED");
+        return;
+      }
       if (playerState.activeSource === "youtube" && playerState.ytPlayer?.pauseVideo) {
         playerState.ytPlayer.pauseVideo();
       } else if (playerState.activeSource === "spotify" && playerState.spPlayer?.pause) {
@@ -1235,6 +1342,10 @@
       return;
     }
     if (cmd === "resume" || cmd === "play") {
+      if (playerState.activeSource === "spotify" && playerState.spUsingEmbed) {
+        setStatus("SPOTIFY EMBED");
+        return;
+      }
       if (playerState.activeSource === "youtube" && playerState.ytPlayer?.playVideo) {
         playerState.ytPlayer.playVideo();
       } else if (playerState.activeSource === "spotify" && playerState.spPlayer?.resume) {

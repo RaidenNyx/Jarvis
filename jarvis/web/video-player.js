@@ -127,8 +127,12 @@
       params.set("origin", window.location.origin);
     }
     const nextSrc = `https://www.youtube.com/embed/${vid.id}?${params.toString()}`;
-    if (elIframe && elIframe.src !== nextSrc) {
-      elIframe.src = nextSrc;
+    if (elIframe) {
+      if (elIframe.src !== nextSrc) {
+        elIframe.src = nextSrc;
+      } else if (autoplay) {
+        sendYouTubeCmd("playVideo");
+      }
     }
 
     const hasQueue = playerState.queue.length > 1;

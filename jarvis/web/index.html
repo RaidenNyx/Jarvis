@@ -547,35 +547,13 @@
       <div class="field-group">
         <label class="field-label" for="cfg-tts">Speech Output (TTS) Backend</label>
         <select id="cfg-tts" class="hud-select full-width">
-          <option value="auto">Auto (ElevenLabs / OpenAI / Gemini / DashScope, else Browser)</option>
+          <option value="auto">Auto (OpenAI / Gemini / DashScope, else Browser)</option>
           <option value="edge">Edge Neural TTS (Free, no key — British &amp; Anime JP)</option>
-          <option value="elevenlabs">ElevenLabs TTS (most expressive anime voices)</option>
           <option value="gemini">Google Gemini TTS (multilingual + anime styles)</option>
           <option value="openai">OpenAI TTS</option>
           <option value="dashscope">DashScope Qwen TTS (AgentScope native)</option>
           <option value="browser">Browser Speech Synthesis (free, local)</option>
         </select>
-      </div>
-
-      <div class="field-group">
-        <label class="field-label" for="cfg-elevenlabs-key">ElevenLabs TTS API Key (write-only)</label>
-        <input id="cfg-elevenlabs-key" class="hud-input full-width" type="password" placeholder="Paste ElevenLabs API Key (sk_...) for anime cloud voices" autocomplete="new-password" />
-        <small id="cfg-eleven-key-status" class="field-hint"></small>
-      </div>
-
-      <div class="field-row">
-        <div class="field-group">
-          <label class="field-label" for="cfg-elevenlabs-model">ElevenLabs Model</label>
-          <select id="cfg-elevenlabs-model" class="hud-select full-width">
-            <option value="eleven_flash_v2_5">Flash v2.5 (fastest latency, JA/EN + 32 langs)</option>
-            <option value="eleven_multilingual_v2">Multilingual v2 (richest anime &amp; Japanese)</option>
-            <option value="eleven_v3">Eleven v3 (ultra expressive alpha)</option>
-          </select>
-        </div>
-        <div class="field-group">
-          <label class="field-label" for="cfg-custom-voice-id">Custom Voice ID (optional)</label>
-          <input id="cfg-custom-voice-id" class="hud-input full-width" type="text" placeholder="ElevenLabs Voice ID override" />
-        </div>
       </div>
 
       <div class="field-row">
@@ -619,8 +597,7 @@
 
       <div class="field-group">
         <label class="field-label" for="cfg-cloud-voice">
-          <span>Cloud Voice (ElevenLabs / Gemini / OpenAI)</span>
-          <button id="btn-refresh-eleven-voices" class="mini-chip" type="button">SYNC VOICES</button>
+          <span>Cloud Voice (Gemini / OpenAI)</span>
         </label>
         <select id="cfg-cloud-voice" class="hud-select full-width">
           <option value="">Auto · Match selected Voice Style</option>
@@ -821,10 +798,10 @@
 
   <div id="toast-stack" class="toast-stack" aria-live="assertive"></div>
 
-  <script type="module" src="/static/firebase-client.js?v=21"></script>
-  <script src="/static/music-player.js?v=16"></script>
-  <script src="/static/video-player.js?v=22"></script>
-  <script src="/static/app.js?v=34"></script>
+  <script type="module" src="/static/firebase-client.js?v=22"></script>
+  <script src="/static/music-player.js?v=17"></script>
+  <script src="/static/video-player.js?v=23"></script>
+  <script src="/static/app.js?v=35"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {

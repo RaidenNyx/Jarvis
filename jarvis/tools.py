@@ -89,14 +89,14 @@ def safe_calculate(expression: str) -> float | int:
     )
     # Strip thousands-separator commas inside numbers (e.g., 1,200.5 -> 1200.5)
     expr = re.sub(r"(?<=\d),(?=\d{3}\b)", "", expr)
-    # Support "15% of 200" and standalone "50%"
+    # Support "15% of 200" and standalone postfix "50%" without breaking modulo ("10 % 3")
     expr = re.sub(
-        r"(\d+(?:\.\d+)?)\s*%\s*(?:of\s+)?(\d+(?:\.\d+)?)",
+        r"(\d+(?:\.\d+)?)\s*%\s+of\s+(\d+(?:\.\d+)?)",
         r"((\1/100)*\2)",
         expr,
         flags=re.I,
     )
-    expr = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"(\1/100)", expr)
+    expr = re.sub(r"(\d+(?:\.\d+)?)\s*%(?!\s*[\d(a-zA-Z_])", r"(\1/100)", expr)
     # Support √144 without parentheses
     expr = re.sub(r"√\s*(\d+(?:\.\d+)?)", r"sqrt(\1)", expr)
     if not expr or len(expr) > 200:
@@ -116,7 +116,10 @@ def safe_calculate(expression: str) -> float | int:
         if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_BINOPS:
             left = _eval(node.left)
             right = _eval(node.right)
-            if isinstance(node.op, ast.Pow) and abs(right) > 1000:
+            if isinstance(node.op, ast.Pow) and (
+                abs(right) > 1000
+                or (isinstance(left, (int, float)) and abs(left) > 10 and right > 300)
+            ):
                 raise ValueError("Exponent is too large.")
             return _SAFE_BINOPS[type(node.op)](left, right)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
@@ -125,7 +128,9 @@ def safe_calculate(expression: str) -> float | int:
             if fn is None or node.keywords:
                 raise ValueError(f"Unsupported function: {node.func.id}")
             args = [_eval(a) for a in node.args]
-            if fn_name == "factorial" and args and (not isinstance(args[0], int) or args[0] < 0 or args[0] > 170):
+            if fn_name == "factorial" and args and (
+                isinstance(args[0], bool) or not isinstance(args[0], int) or args[0] < 0 or args[0] > 170
+            ):
                 raise ValueError("Factorial input must be an integer between 0 and 170.")
             return fn(*args)
         raise ValueError("Unsupported syntax in mathematical expression.")
@@ -744,7 +749,7 @@ class AssistantServices:
                 "feels_like_c": curr.get("apparent_temperature"),
                 "humidity_percent": curr.get("relative_humidity_2m"),
                 "wind_kmh": curr.get("wind_speed_10m"),
-                "condition": _wmo_description(int(curr.get("weather_code", -1))),
+                "condition": _wmo_description(int(curr.get("weather_code") if curr.get("weather_code") is not None else -1)),
             }
 
     async def web_search(self, query: str) -> dict[str, Any]:
