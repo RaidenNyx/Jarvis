@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
+import tempfile
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -23,6 +25,11 @@ except ImportError:
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def _escape_like(text: str) -> str:
+    """Escape SQLite LIKE wildcards so searches match literally like JSON fallback."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 class JarvisStore:
@@ -135,15 +142,15 @@ class JarvisStore:
             if self._use_sqlite:
                 with self._connect() as conn:
                     if query and query.strip():
-                        like = f"%{query.strip()}%"
+                        like = f"%{_escape_like(query.strip())}%"
                         rows = conn.execute(
-                            "SELECT * FROM memories WHERE fact LIKE ? OR category LIKE ? "
-                            "ORDER BY created_at DESC LIMIT ?",
+                            "SELECT * FROM memories WHERE fact LIKE ? ESCAPE '\\' OR category LIKE ? ESCAPE '\\' "
+                            "ORDER BY created_at DESC, rowid DESC LIMIT ?",
                             (like, like, limit),
                         ).fetchall()
                     else:
                         rows = conn.execute(
-                            "SELECT * FROM memories ORDER BY created_at DESC LIMIT ?",
+                            "SELECT * FROM memories ORDER BY created_at DESC, rowid DESC LIMIT ?",
                             (limit,),
                         ).fetchall()
                 return [dict(r) for r in rows]
@@ -204,15 +211,15 @@ class JarvisStore:
             if self._use_sqlite:
                 with self._connect() as conn:
                     if query and query.strip():
-                        like = f"%{query.strip()}%"
+                        like = f"%{_escape_like(query.strip())}%"
                         rows = conn.execute(
-                            "SELECT * FROM notes WHERE title LIKE ? OR content LIKE ? "
-                            "ORDER BY updated_at DESC LIMIT ?",
+                            "SELECT * FROM notes WHERE title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\' "
+                            "ORDER BY updated_at DESC, rowid DESC LIMIT ?",
                             (like, like, limit),
                         ).fetchall()
                     else:
                         rows = conn.execute(
-                            "SELECT * FROM notes ORDER BY updated_at DESC LIMIT ?",
+                            "SELECT * FROM notes ORDER BY updated_at DESC, rowid DESC LIMIT ?",
                             (limit,),
                         ).fetchall()
                 return [dict(r) for r in rows]
@@ -293,12 +300,12 @@ class JarvisStore:
                     if include_completed:
                         rows = conn.execute(
                             "SELECT * FROM reminders ORDER BY completed ASC, "
-                            "CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, due_at ASC, created_at DESC",
+                            "CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, due_at ASC, created_at DESC, rowid DESC",
                         ).fetchall()
                     else:
                         rows = conn.execute(
                             "SELECT * FROM reminders WHERE completed = 0 ORDER BY "
-                            "CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, due_at ASC, created_at DESC",
+                            "CASE WHEN due_at IS NULL THEN 1 ELSE 0 END, due_at ASC, created_at DESC, rowid DESC",
                         ).fetchall()
                 return [self._format_reminder(dict(r)) for r in rows]
 
@@ -416,24 +423,48 @@ class JarvisStore:
             raise ValueError("Invalid session_id.")
         return self.sessions_dir / f"{safe}.json"
 
+    def _collect_session_files(self) -> list[tuple[int, Path]]:
+        entries: list[tuple[int, Path]] = []
+        for p in self.sessions_dir.glob("*.json"):
+            try:
+                entries.append((p.stat().st_mtime_ns, p))
+            except OSError:
+                continue
+        entries.sort(key=lambda item: item[0], reverse=True)
+        return entries
+
     def save_session(self, session_id: str, payload: dict[str, Any], *, max_sessions: int = 20) -> None:
         path = self._safe_session_path(session_id)
-        try:
-            tmp = path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(path)
-            self._prune_sessions(max_sessions=max_sessions)
-        except OSError:
-            pass
+        data = json.dumps(payload, indent=2, ensure_ascii=False)
+        with self._lock:
+            tmp_path: str | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=self.sessions_dir,
+                    prefix=f".{path.stem}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as tmp_file:
+                    tmp_path = tmp_file.name
+                    tmp_file.write(data)
+                os.replace(tmp_path, path)
+                tmp_path = None
+                self._prune_sessions(max_sessions=max_sessions)
+            except OSError:
+                pass
+            finally:
+                if tmp_path is not None:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
 
     def _prune_sessions(self, *, max_sessions: int = 20) -> None:
         try:
-            files = sorted(
-                self.sessions_dir.glob("*.json"),
-                key=lambda p: p.stat().st_mtime,
-                reverse=True,
-            )
-            for stale in files[max(1, max_sessions):]:
+            files = self._collect_session_files()
+            for _, stale in files[max(1, max_sessions):]:
                 stale.unlink(missing_ok=True)
         except OSError:
             pass
@@ -448,20 +479,15 @@ class JarvisStore:
             return None
 
     def list_sessions(self, limit: int = 20) -> list[dict[str, Any]]:
-        files = sorted(
-            self.sessions_dir.glob("*.json"),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )[:limit]
         results = []
-        for f in files:
+        for mtime_ns, f in self._collect_session_files()[:limit]:
             try:
                 data = json.loads(f.read_text(encoding="utf-8"))
                 results.append(
                     {
                         "session_id": f.stem,
                         "updated_at": datetime.fromtimestamp(
-                            f.stat().st_mtime,
+                            mtime_ns / 1_000_000_000,
                             tz=timezone.utc,
                         ).isoformat(),
                         "message_count": len(data.get("state", {}).get("context", [])),

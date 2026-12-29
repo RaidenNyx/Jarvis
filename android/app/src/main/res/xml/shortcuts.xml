@@ -8,8 +8,8 @@
         android:shortcutLongLabel="@string/shortcut_talk_long">
         <intent
             android:action="android.intent.action.VIEW"
-            android:data="https://jarvis-hud.cloud.run/?listen=1"
-            android:targetPackage="com.raidennyx.jarvis"
+            android:data="@string/shortcut_listen_url"
+            android:targetPackage="@string/shortcut_target_package"
             android:targetClass="com.google.androidbrowserhelper.trusted.LauncherActivity" />
     </shortcut>
     <shortcut
@@ -20,8 +20,8 @@
         android:shortcutLongLabel="@string/shortcut_briefing_long">
         <intent
             android:action="android.intent.action.VIEW"
-            android:data="https://jarvis-hud.cloud.run/?cmd=morning%20briefing"
-            android:targetPackage="com.raidennyx.jarvis"
+            android:data="@string/shortcut_briefing_url"
+            android:targetPackage="@string/shortcut_target_package"
             android:targetClass="com.google.androidbrowserhelper.trusted.LauncherActivity" />
     </shortcut>
 </shortcuts>

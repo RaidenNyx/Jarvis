@@ -53,6 +53,7 @@
     ytReady: false,
     ytLoading: false,
     ytPlayer: null,
+    ytPlayerReady: false,
     ytPendingId: null,
     ytRetryTimer: null,
     ytFailedId: null,
@@ -63,6 +64,16 @@
     spDeviceId: null,
     spUsingEmbed: false,
   };
+
+  let playRequestSeq = 0;
+
+  function pauseOtherVideo() {
+    try {
+      window.JarvisVideo?.control?.("pause");
+    } catch {
+      // ignore
+    }
+  }
 
   function safeHttps(url) {
     try {
@@ -257,7 +268,7 @@
     // Reparenting a live embed iframe reloads it and interrupts playback
     if (
       ((playerState.activeSource === "spotify" && playerState.spUsingEmbed) ||
-        (playerState.activeSource === "youtube" && playerState.isPlaying)) &&
+        (playerState.activeSource === "youtube" && playerState.ytPlayer)) &&
       player.parentElement
     ) {
       return;
@@ -368,31 +379,60 @@
   // YouTube IFrame Player API
   // ------------------------------------------------------------------
   const ytReadyCallbacks = [];
-  function ensureYouTubeApi(onReady) {
+  let prevYtApiReady = null;
+  function handleYtApiReady() {
+    if (typeof prevYtApiReady === "function" && prevYtApiReady !== handleYtApiReady) {
+      try {
+        prevYtApiReady();
+      } catch {
+        // ignore
+      }
+    }
+    playerState.ytReady = true;
+    playerState.ytLoading = false;
+    while (ytReadyCallbacks.length) {
+      const entry = ytReadyCallbacks.shift();
+      try {
+        entry.onReady?.();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  function flushYtError() {
+    while (ytReadyCallbacks.length) {
+      const entry = ytReadyCallbacks.shift();
+      try {
+        entry.onError?.();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  function ensureYouTubeApi(onReady, onError) {
     if (window.YT && window.YT.Player) {
       playerState.ytReady = true;
+      playerState.ytLoading = false;
       onReady();
       return;
     }
-    ytReadyCallbacks.push(onReady);
+    ytReadyCallbacks.push({ onReady, onError });
     if (!playerState.ytLoading) {
       playerState.ytLoading = true;
-      const prev = window.onYouTubeIframeAPIReady;
-      window.onYouTubeIframeAPIReady = () => {
-        if (typeof prev === "function") prev();
-        playerState.ytReady = true;
-        while (ytReadyCallbacks.length) {
-          const cb = ytReadyCallbacks.shift();
-          try {
-            cb();
-          } catch {
-            // ignore
-          }
-        }
-      };
+      if (window.onYouTubeIframeAPIReady !== handleYtApiReady) {
+        prevYtApiReady = window.onYouTubeIframeAPIReady;
+        window.onYouTubeIframeAPIReady = handleYtApiReady;
+      }
       const tag = document.createElement("script");
       tag.src = "https://www.youtube.com/iframe_api";
       tag.async = true;
+      tag.onerror = () => {
+        playerState.ytLoading = false;
+        tag.remove();
+        flushYtError();
+      };
       document.head.appendChild(tag);
     }
   }
@@ -404,12 +444,14 @@
     }
   }
 
-  function playYouTubeTrack(track) {
+  function playYouTubeTrack(track, reqSeq = ++playRequestSeq) {
     if (!track || !track.id) return;
     clearYtRetry();
     playerState.ytFailedId = null;
+    playerState.ytPendingId = track.id;
     playerState.isPlaying = false;
     stopSpotifyPlayback();
+    pauseOtherVideo();
     playerState.activeSource = "youtube";
     playerState.spUsingEmbed = false;
     setNotice("");
@@ -421,9 +463,13 @@
     setStatus("LOADING…");
 
     const load = () => {
+      if (reqSeq !== playRequestSeq || playerState.activeSource !== "youtube") return;
       const target = playerState.queue[playerState.index] || track;
-      if (playerState.activeSource !== "youtube" || !target?.id) return;
+      if (!target?.id) return;
       if (!playerState.ytPlayer) {
+        playerState.ytPlayerReady = false;
+        const initialVideoId = target.id;
+        playerState.ytPendingId = target.id;
         playerState.ytPlayer = new window.YT.Player("yt-player-host", {
           height: "180",
           width: "100%",
@@ -437,16 +483,33 @@
           },
           events: {
             onReady: (e) => {
+              playerState.ytPlayerReady = true;
               e.target.setVolume?.(playerState.volume);
               if (playerState.isMuted || playerState.volume === 0) e.target.mute?.();
               else e.target.unMute?.();
-              e.target.playVideo();
+              const pendingId = playerState.ytPendingId;
+              playerState.ytPendingId = null;
+              if (playerState.activeSource !== "youtube" || !pendingId) {
+                try {
+                  e.target.stopVideo?.();
+                } catch {
+                  // ignore
+                }
+                return;
+              }
+              pauseOtherVideo();
+              if (pendingId !== initialVideoId && typeof e.target.loadVideoById === "function") {
+                e.target.loadVideoById(pendingId);
+              }
+              e.target.playVideo?.();
             },
             onStateChange: (e) => {
+              if (playerState.activeSource !== "youtube") return;
               const YT = window.YT.PlayerState;
               const cur = playerState.queue[playerState.index];
               if (e.data === YT.PLAYING) {
                 clearYtRetry();
+                pauseOtherVideo();
                 playerState.ytFailedId = null;
                 playerState.isPlaying = true;
                 setStatus("PLAYING");
@@ -477,6 +540,7 @@
               syncPlayIcons();
             },
             onError: (e) => {
+              if (playerState.activeSource !== "youtube") return;
               clearYtRetry();
               stopProgressTimer();
               const cur = playerState.queue[playerState.index] || track;
@@ -509,16 +573,23 @@
                 openFn,
               );
               if (hasNext) {
+                const retrySeq = playRequestSeq;
                 playerState.ytRetryTimer = setTimeout(() => {
                   playerState.ytRetryTimer = null;
-                  playNext();
+                  if (playerState.activeSource === "youtube" && playRequestSeq === retrySeq) {
+                    playNext();
+                  }
                 }, 1200);
               }
             },
           },
         });
+      } else if (!playerState.ytPlayerReady) {
+        playerState.ytPendingId = target.id;
       } else if (typeof playerState.ytPlayer.loadVideoById === "function") {
-        playerState.ytPlayer.loadVideoById(track.id);
+        playerState.ytPendingId = null;
+        pauseOtherVideo();
+        playerState.ytPlayer.loadVideoById(target.id);
         playerState.ytPlayer.setVolume?.(playerState.volume);
         if (playerState.isMuted || playerState.volume === 0) playerState.ytPlayer.mute?.();
         else playerState.ytPlayer.unMute?.();
@@ -526,14 +597,36 @@
       }
     };
 
-    ensureYouTubeApi(load);
+    const onScriptError = () => {
+      if (reqSeq !== playRequestSeq || playerState.activeSource !== "youtube") return;
+      clearYtRetry();
+      stopProgressTimer();
+      playerState.ytPendingId = null;
+      playerState.isPlaying = false;
+      syncPlayIcons();
+      setStatus("ERROR");
+      const openUrl = safeHttps(track.url);
+      const openFn = openUrl ? () => window.open(openUrl, "_blank", "noopener,noreferrer") : null;
+      setNotice(
+        "Couldn't load the YouTube player script — check your connection or ad blocker and try again.",
+        openFn ? "OPEN" : "",
+        openFn,
+      );
+    };
+
+    ensureYouTubeApi(load, onScriptError);
   }
 
   function stopYouTubePlayback() {
     clearYtRetry();
     stopProgressTimer();
     playerState.ytFailedId = null;
-    if (playerState.ytPlayer && typeof playerState.ytPlayer.stopVideo === "function") {
+    playerState.ytPendingId = null;
+    if (
+      playerState.ytPlayer &&
+      playerState.ytPlayerReady &&
+      typeof playerState.ytPlayer.stopVideo === "function"
+    ) {
       try {
         playerState.ytPlayer.stopVideo();
       } catch {
@@ -600,6 +693,15 @@
   }
 
   function disconnectSpotify() {
+    if (playerState.activeSource === "spotify") {
+      playRequestSeq += 1;
+      playerState.activeSource = null;
+      playerState.isPlaying = false;
+      playerState.spUsingEmbed = false;
+      stopProgressTimer();
+      syncEmbedVisibility();
+      syncPlayIcons();
+    }
     stopSpotifyPlayback();
     for (const k of [STORAGE.spAccess, STORAGE.spRefresh, STORAGE.spExpires, STORAGE.spUser, STORAGE.spScopes, STORAGE.spVerifier, STORAGE.spState]) {
       localStorage.removeItem(k);
@@ -615,6 +717,27 @@
     }
     updateSpotifySettingsUI();
     notify("Spotify disconnected.");
+  }
+
+  function clearSpotifyPkce() {
+    localStorage.removeItem(STORAGE.spVerifier);
+    localStorage.removeItem(STORAGE.spState);
+  }
+
+  function clearSpotifyAuth() {
+    for (const k of [STORAGE.spAccess, STORAGE.spRefresh, STORAGE.spExpires, STORAGE.spUser, STORAGE.spScopes]) {
+      localStorage.removeItem(k);
+    }
+    if (playerState.spPlayer) {
+      try {
+        playerState.spPlayer.disconnect();
+      } catch {
+        // ignore
+      }
+      playerState.spPlayer = null;
+      playerState.spDeviceId = null;
+    }
+    updateSpotifySettingsUI();
   }
 
   async function handleSpotifyCallback() {
@@ -633,12 +756,16 @@
     window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
 
     if (err) {
+      clearSpotifyPkce();
       notify(`Spotify authorization declined (${err}).`, "warn");
       return;
     }
     const verifier = localStorage.getItem(STORAGE.spVerifier);
     const cid = getSpotifyClientId();
-    if (!verifier || !cid) return;
+    if (!verifier || !cid) {
+      clearSpotifyPkce();
+      return;
+    }
 
     try {
       const res = await fetch("https://accounts.spotify.com/api/token", {
@@ -652,21 +779,26 @@
           code_verifier: verifier,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.access_token) {
+        clearSpotifyPkce();
         notify(`Spotify token exchange failed: ${data.error_description || data.error || res.status}`, "warn");
         return;
       }
       localStorage.setItem(STORAGE.spAccess, data.access_token);
       if (data.refresh_token) localStorage.setItem(STORAGE.spRefresh, data.refresh_token);
-      localStorage.setItem(STORAGE.spScopes, String(data.scope || SPOTIFY_SCOPES));
+      localStorage.setItem(STORAGE.spScopes, String(data.scope || ""));
       localStorage.setItem(STORAGE.spExpires, String(Date.now() + Number(data.expires_in || 3600) * 1000 - 30000));
-      localStorage.removeItem(STORAGE.spVerifier);
-      localStorage.removeItem(STORAGE.spState);
+      clearSpotifyPkce();
       await fetchSpotifyProfile();
       updateSpotifySettingsUI();
-      notify("Spotify account connected.");
+      if (data.scope && !hasSpotifyLibraryScopes()) {
+        notify("Spotify connected, but Liked Songs/playlist permissions are missing — reconnect to grant them.", "warn");
+      } else {
+        notify("Spotify account connected.");
+      }
     } catch (e) {
+      clearSpotifyPkce();
       notify(`Spotify connection failed: ${e?.message || e}`, "warn");
     }
   }
@@ -689,10 +821,18 @@
           client_id: cid,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data.access_token) return null;
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.access_token) {
+        if (res.status === 400 || data?.error === "invalid_grant") {
+          clearSpotifyAuth();
+        }
+        return null;
+      }
       localStorage.setItem(STORAGE.spAccess, data.access_token);
       if (data.refresh_token) localStorage.setItem(STORAGE.spRefresh, data.refresh_token);
+      if (typeof data.scope === "string" && data.scope.trim()) {
+        localStorage.setItem(STORAGE.spScopes, data.scope);
+      }
       localStorage.setItem(STORAGE.spExpires, String(Date.now() + Number(data.expires_in || 3600) * 1000 - 30000));
       return data.access_token;
     } catch {
@@ -794,16 +934,21 @@
 
   function showSpotifyReconnectNotice(reason) {
     stopYouTubePlayback();
+    stopSpotifyPlayback();
     const sec = $("music-player");
     if (sec) sec.hidden = false;
     playerState.activeSource = "spotify";
     playerState.spUsingEmbed = false;
+    playerState.isPlaying = false;
+    stopProgressTimer();
+    renderProgress(0, 0);
     syncEmbedVisibility();
     renderTrackMeta({
       source: "spotify",
       title: "Reconnect Spotify",
       channel: "Updated permission needed for Liked Songs & playlists.",
     });
+    syncPlayIcons();
     setStatus("RECONNECT");
     setNotice(reason, "RECONNECT", () => connectSpotify());
   }
@@ -879,13 +1024,77 @@
   }
 
   const spSdkWaiters = [];
-  function ensureSpotifySdk() {
-    return new Promise((resolve) => {
-      if (playerState.spDeviceId && playerState.spPlayer) {
-        resolve(playerState.spDeviceId);
-        return;
+  let spSdkPromise = null;
+  let prevSpSdkReady = null;
+
+  function flushSpSdkWaiters(ok) {
+    while (spSdkWaiters.length) {
+      const fn = spSdkWaiters.shift();
+      try {
+        fn(ok);
+      } catch {
+        // ignore
       }
+    }
+  }
+
+  function handleSpSdkReady() {
+    if (typeof prevSpSdkReady === "function" && prevSpSdkReady !== handleSpSdkReady) {
+      try {
+        prevSpSdkReady();
+      } catch {
+        // ignore
+      }
+    }
+    playerState.spSdkLoading = false;
+    flushSpSdkWaiters(true);
+  }
+
+  function ensureSpotifySdk() {
+    if (playerState.spDeviceId && playerState.spPlayer) {
+      return Promise.resolve(playerState.spDeviceId);
+    }
+    if (spSdkPromise) {
+      return spSdkPromise;
+    }
+    let settled = false;
+    let promise;
+    promise = new Promise((resolve) => {
+      let createdPlayer = null;
+      let waiterFn = null;
+
+      const finish = (id) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        if (waiterFn) {
+          const idx = spSdkWaiters.indexOf(waiterFn);
+          if (idx >= 0) spSdkWaiters.splice(idx, 1);
+          waiterFn = null;
+        }
+        if (!id && createdPlayer) {
+          try {
+            createdPlayer.disconnect();
+          } catch {
+            // ignore
+          }
+          if (playerState.spPlayer === createdPlayer) {
+            playerState.spPlayer = null;
+            playerState.spDeviceId = null;
+          }
+        }
+        if (spSdkPromise === promise) spSdkPromise = null;
+        resolve(id || null);
+      };
+
+      // Start timeout immediately so hung/blocked SDK script loads fall back cleanly
+      const timeoutId = setTimeout(() => finish(null), 5000);
+
       const setup = () => {
+        if (settled || !isSpotifyConnected() || !window.Spotify?.Player) {
+          finish(null);
+          return;
+        }
         if (playerState.spPlayer) {
           try {
             playerState.spPlayer.disconnect();
@@ -895,41 +1104,37 @@
           playerState.spPlayer = null;
           playerState.spDeviceId = null;
         }
-        const player = new window.Spotify.Player({
-          name: "J.A.R.V.I.S. HUD",
-          getOAuthToken: async (cb) => {
-            const t = await getValidSpotifyToken();
-            if (t) cb(t);
-          },
-          volume: playerState.isMuted ? 0 : playerState.volume / 100,
-        });
-        let settled = false;
-        const finish = (id) => {
-          if (!settled) {
-            settled = true;
-            if (!id) {
-              try {
-                player.disconnect();
-              } catch {
-                // ignore
-              }
-              if (playerState.spPlayer === player) {
-                playerState.spPlayer = null;
-                playerState.spDeviceId = null;
-              }
-            }
-            resolve(id);
-          }
-        };
+        let player;
+        try {
+          player = new window.Spotify.Player({
+            name: "J.A.R.V.I.S. HUD",
+            getOAuthToken: async (cb) => {
+              const t = await getValidSpotifyToken();
+              if (t) cb(t);
+            },
+            volume: playerState.isMuted ? 0 : playerState.volume / 100,
+          });
+        } catch {
+          finish(null);
+          return;
+        }
+        createdPlayer = player;
         player.addListener("ready", ({ device_id }) => {
-          playerState.spDeviceId = device_id;
-          finish(device_id);
+          if (playerState.spPlayer === player) {
+            playerState.spDeviceId = device_id;
+            finish(device_id);
+          } else {
+            finish(null);
+          }
         });
         player.addListener("not_ready", () => {
-          playerState.spDeviceId = null;
+          if (playerState.spPlayer === player) {
+            playerState.spDeviceId = null;
+          }
         });
         player.addListener("player_state_changed", (st) => {
-          if (!st) return;
+          if (!st || playerState.activeSource !== "spotify" || playerState.spUsingEmbed) return;
+          if (!st.paused) pauseOtherVideo();
           const sdkTrack = st.track_window?.current_track;
           if (sdkTrack?.id) {
             const idx = playerState.queue.findIndex((t) => t.id === sdkTrack.id);
@@ -960,45 +1165,65 @@
           player.addListener(ev, () => finish(null));
         }
         playerState.spPlayer = player;
-        player.connect();
-        setTimeout(() => finish(null), 5000);
+        try {
+          Promise.resolve(player.connect())
+            .then((ok) => {
+              if (ok === false) finish(null);
+            })
+            .catch(() => finish(null));
+        } catch {
+          finish(null);
+        }
       };
 
       if (window.Spotify && window.Spotify.Player) {
         setup();
         return;
       }
-      spSdkWaiters.push(setup);
+      waiterFn = (ok) => {
+        if (!ok) finish(null);
+        else setup();
+      };
+      spSdkWaiters.push(waiterFn);
       if (!playerState.spSdkLoading) {
         playerState.spSdkLoading = true;
-        const prev = window.onSpotifyWebPlaybackSDKReady;
-        window.onSpotifyWebPlaybackSDKReady = () => {
-          if (typeof prev === "function") prev();
-          while (spSdkWaiters.length) {
-            const fn = spSdkWaiters.shift();
-            try {
-              fn();
-            } catch {
-              // ignore
-            }
-          }
-        };
+        if (window.onSpotifyWebPlaybackSDKReady !== handleSpSdkReady) {
+          prevSpSdkReady = window.onSpotifyWebPlaybackSDKReady;
+          window.onSpotifyWebPlaybackSDKReady = handleSpSdkReady;
+        }
         const tag = document.createElement("script");
         tag.src = "https://sdk.scdn.co/spotify-player.js";
         tag.async = true;
+        tag.onerror = () => {
+          playerState.spSdkLoading = false;
+          tag.remove();
+          flushSpSdkWaiters(false);
+        };
         document.head.appendChild(tag);
       }
     });
+    if (!settled) spSdkPromise = promise;
+    return promise;
   }
 
-  async function playSpotifyTrack(track, { playlistId = "" } = {}) {
+  async function playSpotifyTrack(track, { playlistId = "", reqSeq = ++playRequestSeq } = {}) {
+    if (!track || reqSeq !== playRequestSeq) return;
     stopYouTubePlayback();
+    pauseOtherVideo();
     playerState.activeSource = "spotify";
+    playerState.spUsingEmbed = false;
+    playerState.isPlaying = false;
+    stopProgressTimer();
+    renderProgress(0, 0);
     renderTrackMeta(track);
+    syncEmbedVisibility();
+    syncPlayIcons();
     setStatus("CONNECTING…");
 
     const token = await getValidSpotifyToken();
+    if (reqSeq !== playRequestSeq) return;
     const deviceId = token ? await ensureSpotifySdk() : null;
+    if (reqSeq !== playRequestSeq) return;
     if (token && deviceId && track.uri) {
       const slice = playerState.queue
         .slice(Math.max(0, playerState.index), Math.max(0, playerState.index) + 50)
@@ -1014,7 +1239,18 @@
           },
           body: JSON.stringify({ uris }),
         });
+        if (reqSeq !== playRequestSeq) {
+          if (res.status === 204 || res.ok) {
+            try {
+              playerState.spPlayer?.pause?.();
+            } catch {
+              // ignore
+            }
+          }
+          return;
+        }
         if (res.status === 204 || res.ok) {
+          pauseOtherVideo();
           playerState.spUsingEmbed = false;
           playerState.isPlaying = true;
           setNotice("");
@@ -1024,12 +1260,18 @@
           return;
         }
       } catch {
+        if (reqSeq !== playRequestSeq) return;
         // Fall through to official Spotify Embed
       }
     }
 
+    if (reqSeq !== playRequestSeq) return;
     // Fallback to official Spotify Embed (works for Spotify Free / mobile browsers without Premium SDK)
+    pauseOtherVideo();
     playerState.spUsingEmbed = true;
+    playerState.isPlaying = false;
+    stopProgressTimer();
+    renderProgress(0, 0);
     const spFrame = $("spotify-embed-frame");
     if (spFrame) {
       spFrame.src = playlistId
@@ -1056,11 +1298,30 @@
     }
   }
 
+  function showPlayerNoticeState({ source, title, channel, status, notice, actionLabel = "", actionFn = null }) {
+    stopYouTubePlayback();
+    stopSpotifyPlayback();
+    playerState.activeSource = source;
+    playerState.spUsingEmbed = false;
+    playerState.isPlaying = false;
+    stopProgressTimer();
+    renderProgress(0, 0);
+    syncEmbedVisibility();
+    const sec = $("music-player");
+    if (sec) sec.hidden = false;
+    renderTrackMeta({ source: source || "youtube", title, channel });
+    setStatus(status);
+    setNotice(notice, actionLabel, actionFn);
+    syncPlayIcons();
+  }
+
   // ------------------------------------------------------------------
   // Queue & Control Actions
   // ------------------------------------------------------------------
   async function executePlayRequest(payload) {
     if (!payload) return;
+    playerState.pendingPlay = null;
+    const reqSeq = ++playRequestSeq;
     const query = String(payload.query || "").trim();
     const requestedSource = payload.requested_source || payload.source || "auto";
     const collection =
@@ -1068,59 +1329,59 @@
       (isLikedSongsQuery(query) ? "liked_songs" : extractPlaylistName(query) ? "playlist" : "track");
     const playlistName = payload.playlist_name || (collection === "playlist" ? extractPlaylistName(query) : "");
     const shouldShuffle = Boolean(payload.shuffle) || /\bshuffle(?:d)?\b/i.test(query);
+    const hasYouTubeToken = Boolean(window.JarvisCloud?.getYouTubeAccessToken?.());
     const wantsSpotify =
       requestedSource === "spotify" ||
-      collection === "liked_songs" ||
+      (requestedSource !== "youtube" && collection === "liked_songs" && (isSpotifyConnected() || !hasYouTubeToken)) ||
       (requestedSource === "auto" && playerState.defaultSource === "spotify");
     const ytTracks = Array.isArray(payload.tracks) ? payload.tracks : [];
+    const openSettings = () => {
+      const btn = $("btn-settings");
+      if (btn) btn.click();
+    };
 
     if (wantsSpotify) {
       if (!isSpotifyConnected()) {
         if (requestedSource === "auto" && collection === "track" && ytTracks.length) {
           playerState.queue = ytTracks;
           playerState.index = 0;
-          playYouTubeTrack(ytTracks[0]);
-          setNotice(
-            "Spotify not connected — playing on YouTube.",
-            "CONNECT",
-            () => {
-              const btn = $("btn-settings");
-              if (btn) btn.click();
-            },
-          );
+          playYouTubeTrack(ytTracks[0], reqSeq);
+          setNotice("Spotify not connected — playing on YouTube.", "CONNECT", openSettings);
           return;
         }
-        stopYouTubePlayback();
-        playerState.activeSource = "spotify";
-        playerState.spUsingEmbed = false;
-        syncEmbedVisibility();
-        const sec = $("music-player");
-        if (sec) sec.hidden = false;
-        renderTrackMeta({
+        showPlayerNoticeState({
           source: "spotify",
           title: collection === "liked_songs" ? "Liked Songs" : (query || "Spotify not connected"),
           channel: "Grant Spotify permission in Settings to play songs.",
+          status: "AUTH NEEDED",
+          notice: "Connect your Spotify account in Settings to play Spotify tracks.",
+          actionLabel: "CONNECT SPOTIFY",
+          actionFn: openSettings,
         });
-        setStatus("AUTH NEEDED");
-        setNotice(
-          "Connect your Spotify account in Settings to play Spotify tracks.",
-          "CONNECT SPOTIFY",
-          () => {
-            const btn = $("btn-settings");
-            if (btn) btn.click();
-          },
-        );
         return;
       }
 
       let spRes;
-      if (collection === "liked_songs") {
-        spRes = await fetchSpotifyLikedSongs(50);
-      } else if (collection === "playlist" && playlistName) {
-        spRes = await fetchSpotifyPlaylistTracks(playlistName);
-      } else {
-        spRes = await searchSpotifyTracks(query);
+      try {
+        if (collection === "liked_songs") {
+          spRes = await fetchSpotifyLikedSongs(50);
+        } else if (collection === "playlist" && playlistName) {
+          spRes = await fetchSpotifyPlaylistTracks(playlistName);
+        } else {
+          spRes = await searchSpotifyTracks(query);
+        }
+      } catch (err) {
+        if (reqSeq !== playRequestSeq) return;
+        showPlayerNoticeState({
+          source: "spotify",
+          title: collection === "liked_songs" ? "Liked Songs" : (playlistName || query || "Spotify"),
+          channel: "Could not reach Spotify.",
+          status: "ERROR",
+          notice: `Spotify request failed: ${err?.message || "network error"}. Please try again.`,
+        });
+        return;
       }
+      if (reqSeq !== playRequestSeq) return;
 
       if (spRes?.error === "scope") {
         showSpotifyReconnectNotice(
@@ -1132,15 +1393,24 @@
         showSpotifyReconnectNotice("Your Spotify session expired — tap Reconnect.");
         return;
       }
+      if (spRes?.error === "http") {
+        showPlayerNoticeState({
+          source: "spotify",
+          title: collection === "liked_songs" ? "Liked Songs" : (playlistName || query || "Spotify"),
+          channel: "Spotify returned an error.",
+          status: "ERROR",
+          notice: `Spotify request failed (HTTP ${spRes.status}). Please try again.`,
+        });
+        return;
+      }
       if (spRes?.error === "not_found") {
-        stopYouTubePlayback();
-        playerState.activeSource = "spotify";
-        playerState.spUsingEmbed = false;
-        syncEmbedVisibility();
-        const sec = $("music-player");
-        if (sec) sec.hidden = false;
-        setStatus("NOT FOUND");
-        setNotice(`Couldn't find a playlist named "${playlistName}" in your Spotify library.`);
+        showPlayerNoticeState({
+          source: "spotify",
+          title: playlistName || "Playlist not found",
+          channel: "Spotify library",
+          status: "NOT FOUND",
+          notice: `Couldn't find a playlist named "${playlistName}" in your Spotify library.`,
+        });
         return;
       }
 
@@ -1151,95 +1421,133 @@
       if (spTracks.length) {
         playerState.queue = spTracks;
         playerState.index = 0;
-        await playSpotifyTrack(spTracks[0], { playlistId: spRes?.playlistId || "" });
+        await playSpotifyTrack(spTracks[0], { playlistId: spRes?.playlistId || "", reqSeq });
         return;
       }
       if (collection === "liked_songs") {
-        stopYouTubePlayback();
-        playerState.activeSource = "spotify";
-        playerState.spUsingEmbed = false;
-        syncEmbedVisibility();
-        const sec = $("music-player");
-        if (sec) sec.hidden = false;
-        setStatus("EMPTY");
-        setNotice("Your Spotify Liked Songs library appears empty.");
+        showPlayerNoticeState({
+          source: "spotify",
+          title: "Liked Songs",
+          channel: "Your Spotify Liked Songs library appears empty.",
+          status: "EMPTY",
+          notice: "Your Spotify Liked Songs library appears empty.",
+        });
         return;
       }
       if (requestedSource === "auto" && ytTracks.length) {
         playerState.queue = ytTracks;
         playerState.index = 0;
-        playYouTubeTrack(ytTracks[0]);
+        playYouTubeTrack(ytTracks[0], reqSeq);
         setNotice(`No Spotify match for "${query}" — playing from YouTube.`);
         return;
       }
+      showPlayerNoticeState({
+        source: "spotify",
+        title: query || "No results",
+        channel: "No matching tracks found on Spotify.",
+        status: "NOT FOUND",
+        notice: `No Spotify results for "${query}".`,
+      });
       notify(`No Spotify results for "${query}".`, "warn");
       return;
     }
 
-    if (requestedSource === "youtube" && (collection === "liked_songs" || (collection === "playlist" && playlistName))) {
+    const wantsYouTubeLibrary =
+      (requestedSource === "youtube" && (collection === "liked_songs" || (collection === "playlist" && playlistName))) ||
+      (collection === "liked_songs" && hasYouTubeToken) ||
+      (collection === "playlist" && playlistName && hasYouTubeToken);
+
+    if (wantsYouTubeLibrary) {
       const ytToken = window.JarvisCloud?.getYouTubeAccessToken?.() || "";
       if (ytToken) {
         const ytLib = await fetchYouTubeCollection(ytToken, collection, playlistName);
-        if (ytLib.length) {
-          playerState.queue = shouldShuffle && ytLib.length > 1 ? shuffleTracks(ytLib) : ytLib;
-          playerState.index = 0;
-          playYouTubeTrack(playerState.queue[0]);
+        if (reqSeq !== playRequestSeq) return;
+        if (ytLib.error === "auth") {
+          showPlayerNoticeState({
+            source: "youtube",
+            title: collection === "liked_songs" ? "YouTube Liked Videos" : `${playlistName} playlist`,
+            channel: "Your YouTube link expired.",
+            status: "RECONNECT",
+            notice: "Your YouTube link expired — link YouTube again in Settings.",
+            actionLabel: "LINK YOUTUBE",
+            actionFn: openSettings,
+          });
           return;
         }
-        stopYouTubePlayback();
-        stopSpotifyPlayback();
-        playerState.activeSource = "youtube";
-        playerState.spUsingEmbed = false;
-        syncEmbedVisibility();
-        const sec = $("music-player");
-        if (sec) sec.hidden = false;
-        setStatus("NOT FOUND");
-        setNotice(
-          collection === "liked_songs"
-            ? "No liked YouTube videos were found on your linked account."
-            : `Couldn't find a YouTube playlist named "${playlistName}".`,
-        );
+        if (ytLib.error === "scope") {
+          showPlayerNoticeState({
+            source: "youtube",
+            title: collection === "liked_songs" ? "YouTube Liked Videos" : `${playlistName} playlist`,
+            channel: "Missing YouTube read permission.",
+            status: "RECONNECT",
+            notice: "YouTube permission denied — re-link YouTube in Settings to access your library.",
+            actionLabel: "LINK YOUTUBE",
+            actionFn: openSettings,
+          });
+          return;
+        }
+        if (ytLib.error === "http" || ytLib.error === "network") {
+          showPlayerNoticeState({
+            source: "youtube",
+            title: collection === "liked_songs" ? "YouTube Liked Videos" : `${playlistName} playlist`,
+            channel: "Could not load YouTube library.",
+            status: "ERROR",
+            notice:
+              ytLib.error === "http"
+                ? `YouTube request failed (HTTP ${ytLib.status}). Please try again.`
+                : "Couldn't reach YouTube — check your connection and try again.",
+          });
+          return;
+        }
+        if (ytLib.tracks.length) {
+          playerState.queue = shouldShuffle && ytLib.tracks.length > 1 ? shuffleTracks(ytLib.tracks) : ytLib.tracks;
+          playerState.index = 0;
+          playYouTubeTrack(playerState.queue[0], reqSeq);
+          return;
+        }
+        if (requestedSource === "auto" && collection === "playlist" && ytTracks.length) {
+          playerState.queue = shouldShuffle && ytTracks.length > 1 ? shuffleTracks(ytTracks) : ytTracks;
+          playerState.index = 0;
+          playYouTubeTrack(playerState.queue[0], reqSeq);
+          return;
+        }
+        showPlayerNoticeState({
+          source: "youtube",
+          title: collection === "liked_songs" ? "YouTube Liked Videos" : `${playlistName} playlist`,
+          channel: collection === "liked_songs" ? "No liked videos found." : "Playlist not found.",
+          status: collection === "liked_songs" ? "EMPTY" : "NOT FOUND",
+          notice:
+            collection === "liked_songs"
+              ? "No liked YouTube videos were found on your linked account."
+              : `Couldn't find a YouTube playlist named "${playlistName}".`,
+        });
         return;
       }
-      stopYouTubePlayback();
-      stopSpotifyPlayback();
-      playerState.activeSource = "youtube";
-      playerState.spUsingEmbed = false;
-      syncEmbedVisibility();
-      const sec = $("music-player");
-      if (sec) sec.hidden = false;
-      renderTrackMeta({
+      showPlayerNoticeState({
         source: "youtube",
         title: collection === "liked_songs" ? "YouTube Liked Videos" : `${playlistName} playlist`,
         channel: "Link YouTube in Settings to access your private library.",
+        status: "AUTH NEEDED",
+        notice: "Link YouTube in Settings to play your private playlists or liked videos.",
+        actionLabel: "LINK YOUTUBE",
+        actionFn: openSettings,
       });
-      setStatus("AUTH NEEDED");
-      setNotice(
-        "Link YouTube in Settings to play your private playlists or liked videos.",
-        "LINK YOUTUBE",
-        () => {
-          const btn = $("btn-settings");
-          if (btn) btn.click();
-        },
-      );
       return;
     }
 
     if (ytTracks.length) {
       playerState.queue = shouldShuffle && ytTracks.length > 1 ? shuffleTracks(ytTracks) : ytTracks;
       playerState.index = 0;
-      playYouTubeTrack(playerState.queue[0]);
+      playYouTubeTrack(playerState.queue[0], reqSeq);
       return;
     }
-    stopYouTubePlayback();
-    stopSpotifyPlayback();
-    playerState.activeSource = null;
-    playerState.spUsingEmbed = false;
-    syncEmbedVisibility();
-    const sec = $("music-player");
-    if (sec) sec.hidden = false;
-    setStatus("NOT FOUND");
-    setNotice(`No playable YouTube track found for "${query}".`);
+    showPlayerNoticeState({
+      source: null,
+      title: query || "No results",
+      channel: "No playable YouTube track found.",
+      status: "NOT FOUND",
+      notice: `No playable YouTube track found for "${query}".`,
+    });
   }
 
   async function fetchYouTubeCollection(accessToken, collection, playlistName) {
@@ -1257,31 +1565,44 @@
         url: `https://www.youtube.com/watch?v=${encodeURIComponent(vid)}`,
       };
     };
+    const errorFromStatus = (status) => {
+      if (status === 401) {
+        try {
+          window.JarvisCloud?.clearYouTubeToken?.();
+        } catch {
+          // ignore
+        }
+        return { error: "auth", status, tracks: [] };
+      }
+      if (status === 403) return { error: "scope", status, tracks: [] };
+      return { error: "http", status, tracks: [] };
+    };
     try {
       if (collection === "liked_songs") {
         const res = await fetch("https://www.googleapis.com/youtube/v3/videos?part=snippet&myRating=like&maxResults=25", { headers });
-        if (!res.ok) return [];
+        if (!res.ok) return errorFromStatus(res.status);
         const data = await res.json();
-        return (data.items || []).map((it) => toTrack(it, it.id)).filter(Boolean);
+        return { tracks: (data.items || []).map((it) => toTrack(it, it.id)).filter(Boolean) };
       }
       const plRes = await fetch("https://www.googleapis.com/youtube/v3/playlists?part=snippet&mine=true&maxResults=50", { headers });
-      if (!plRes.ok) return [];
+      if (!plRes.ok) return errorFromStatus(plRes.status);
       const plData = await plRes.json();
       const target = String(playlistName || "").toLowerCase().trim();
       const found = (plData.items || []).find((p) => String(p?.snippet?.title || "").toLowerCase().includes(target));
-      if (!found?.id) return [];
+      if (!found?.id) return { error: "not_found", tracks: [] };
       const itRes = await fetch(`https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&playlistId=${encodeURIComponent(found.id)}&maxResults=25`, { headers });
-      if (!itRes.ok) return [];
+      if (!itRes.ok) return errorFromStatus(itRes.status);
       const itData = await itRes.json();
-      return (itData.items || []).map((it) => toTrack(it)).filter(Boolean);
-    } catch {
-      return [];
+      return { tracks: (itData.items || []).map((it) => toTrack(it)).filter(Boolean) };
+    } catch (err) {
+      return { error: "network", message: err?.message || String(err), tracks: [] };
     }
   }
 
   function playNext() {
     if (!playerState.queue.length) return false;
     if (playerState.index + 1 >= playerState.queue.length) return false;
+    playerState.pendingPlay = null;
     playerState.index += 1;
     const t = playerState.queue[playerState.index];
     if (t.source === "spotify") playSpotifyTrack(t);
@@ -1291,6 +1612,7 @@
 
   function playPrev() {
     if (!playerState.queue.length) return;
+    playerState.pendingPlay = null;
     if (playerState.index <= 0) playerState.index = 0;
     else playerState.index -= 1;
     const t = playerState.queue[playerState.index];
@@ -1301,6 +1623,8 @@
   function control(command, value) {
     const cmd = String(command || "").toLowerCase();
     if (cmd === "stop" || cmd === "close") {
+      playRequestSeq += 1;
+      playerState.pendingPlay = null;
       stopYouTubePlayback();
       stopSpotifyPlayback();
       playerState.activeSource = null;
@@ -1330,8 +1654,11 @@
         setStatus("SPOTIFY EMBED");
         return;
       }
-      if (playerState.activeSource === "youtube" && playerState.ytPlayer?.pauseVideo) {
-        playerState.ytPlayer.pauseVideo();
+      if (playerState.activeSource === "youtube") {
+        playerState.ytPendingId = null;
+        if (playerState.ytPlayerReady && playerState.ytPlayer?.pauseVideo) {
+          playerState.ytPlayer.pauseVideo();
+        }
       } else if (playerState.activeSource === "spotify" && playerState.spPlayer?.pause) {
         playerState.spPlayer.pause();
       }
@@ -1346,9 +1673,15 @@
         setStatus("SPOTIFY EMBED");
         return;
       }
-      if (playerState.activeSource === "youtube" && playerState.ytPlayer?.playVideo) {
-        playerState.ytPlayer.playVideo();
+      if (playerState.activeSource === "youtube") {
+        pauseOtherVideo();
+        if (playerState.ytPlayerReady && playerState.ytPlayer?.playVideo) {
+          playerState.ytPlayer.playVideo();
+        } else if (playerState.queue[playerState.index]?.id) {
+          playerState.ytPendingId = playerState.queue[playerState.index].id;
+        }
       } else if (playerState.activeSource === "spotify" && playerState.spPlayer?.resume) {
+        pauseOtherVideo();
         playerState.spPlayer.resume();
       }
       return;
@@ -1457,6 +1790,9 @@
   window.JarvisMusic = {
     queuePlay: (payload) => {
       playerState.pendingPlay = payload;
+    },
+    clearPending: () => {
+      playerState.pendingPlay = null;
     },
     flushPending: () => {
       if (playerState.pendingPlay) {

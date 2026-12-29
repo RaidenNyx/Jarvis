@@ -66,7 +66,7 @@
 
             <meta-data
                 android:name="android.support.customtabs.trusted.FILE_PROVIDER_AUTHORITY"
-                android:value="com.raidennyx.jarvis.fileprovider" />
+                android:value="${applicationId}.fileprovider" />
 
             <meta-data
                 android:name="android.support.customtabs.trusted.FALLBACK_STRATEGY"
@@ -110,7 +110,7 @@
             android:exported="true">
             <meta-data
                 android:name="android.support.customtabs.trusted.SMALL_ICON"
-                android:resource="@mipmap/ic_launcher" />
+                android:resource="@drawable/ic_stat_jarvis" />
             <intent-filter>
                 <action android:name="android.support.customtabs.trusted.TRUSTED_WEB_ACTIVITY_SERVICE" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -119,7 +119,7 @@
 
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="com.raidennyx.jarvis.fileprovider"
+            android:authorities="${applicationId}.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data

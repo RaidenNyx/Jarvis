@@ -7,6 +7,7 @@ import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   signInWithPopup,
   signOut as fbSignOut,
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
@@ -43,8 +44,12 @@ const listeners = {
   reminders: [],
   error: [],
 };
+const latestEvents = new Map();
 
 function emit(channel, payload) {
+  if (channel !== "error") {
+    latestEvents.set(channel, payload);
+  }
   for (const fn of listeners[channel] || []) {
     try {
       fn(payload);
@@ -59,14 +64,16 @@ const YT_EXPIRES_KEY = "jarvis_youtube_expires_at";
 const WS_TOKEN_KEY = "jarvis_workspace_access_token";
 const WS_EXPIRES_KEY = "jarvis_workspace_expires_at";
 
-function handleFirestoreError(error, operationType, path, { rethrow = true } = {}) {
+function handleFirestoreError(error, operationType, path, { rethrow = true, notify = !rethrow } = {}) {
   const errInfo = {
     error: error instanceof Error ? error.message : String(error),
     operationType,
     path,
   };
   console.warn("Firestore error:", errInfo.operationType, errInfo.path, errInfo.error);
-  emit("error", errInfo);
+  if (notify) {
+    emit("error", errInfo);
+  }
   if (rethrow) {
     throw new Error(errInfo.error);
   }
@@ -141,9 +148,15 @@ function subscribeUserData(uid) {
 async function init() {
   try {
     const res = await fetch("/api/firebase-config", { cache: "no-store" });
-    if (!res.ok) return;
+    if (!res.ok) {
+      emit("auth", { enabled: false, user: null });
+      return;
+    }
     const cfg = await res.json();
-    if (!cfg || !cfg.projectId || !cfg.apiKey || !cfg.firestoreDatabaseId) return;
+    if (!cfg || !cfg.projectId || !cfg.apiKey || !cfg.firestoreDatabaseId) {
+      emit("auth", { enabled: false, user: null });
+      return;
+    }
 
     const app = initializeApp(cfg);
     auth = getAuth(app);
@@ -311,8 +324,18 @@ window.JarvisCloud = {
   getUser: () => currentUser,
   getYouTubeAccessToken,
   getGoogleWorkspaceToken,
+  clearYouTubeToken,
+  clearWorkspaceToken,
   on(channel, fn) {
-    if (listeners[channel]) listeners[channel].push(fn);
+    if (!listeners[channel] || typeof fn !== "function") return;
+    listeners[channel].push(fn);
+    if (channel !== "error" && latestEvents.has(channel)) {
+      try {
+        fn(latestEvents.get(channel));
+      } catch (err) {
+        console.error("JarvisCloud listener error:", err);
+      }
+    }
   },
   signIn,
   switchAccount: () => signIn(),
@@ -320,11 +343,20 @@ window.JarvisCloud = {
     if (!enabled || !auth) return { ok: false, error: "Firebase auth is not configured." };
     const provider = new GoogleAuthProvider();
     provider.addScope("https://www.googleapis.com/auth/youtube.readonly");
+    const prevUid = auth.currentUser?.uid || null;
     if (auth.currentUser?.email) {
       provider.setCustomParameters({ login_hint: auth.currentUser.email });
     }
     try {
-      const result = await signInWithPopup(auth, provider);
+      const result = prevUid
+        ? await reauthenticateWithPopup(auth.currentUser, provider)
+        : await signInWithPopup(auth, provider);
+      if (prevUid && result.user?.uid !== prevUid) {
+        return {
+          ok: false,
+          error: "Please select the same Google account that is currently signed in.",
+        };
+      }
       const cred = GoogleAuthProvider.credentialFromResult(result);
       const token = cred?.accessToken || "";
       if (token) saveYouTubeToken(token);
@@ -334,6 +366,12 @@ window.JarvisCloud = {
         hasToken: Boolean(token),
       };
     } catch (err) {
+      if (err?.code === "auth/user-mismatch") {
+        return {
+          ok: false,
+          error: "Please select the same Google account that is currently signed in.",
+        };
+      }
       return { ok: false, error: err?.message || "Could not link YouTube account." };
     }
   },
@@ -342,11 +380,20 @@ window.JarvisCloud = {
     const provider = new GoogleAuthProvider();
     provider.addScope("https://www.googleapis.com/auth/calendar.readonly");
     provider.addScope("https://www.googleapis.com/auth/gmail.readonly");
+    const prevUid = auth.currentUser?.uid || null;
     if (auth.currentUser?.email) {
       provider.setCustomParameters({ login_hint: auth.currentUser.email });
     }
     try {
-      const result = await signInWithPopup(auth, provider);
+      const result = prevUid
+        ? await reauthenticateWithPopup(auth.currentUser, provider)
+        : await signInWithPopup(auth, provider);
+      if (prevUid && result.user?.uid !== prevUid) {
+        return {
+          ok: false,
+          error: "Please select the same Google account that is currently signed in.",
+        };
+      }
       const cred = GoogleAuthProvider.credentialFromResult(result);
       const token = cred?.accessToken || "";
       if (token) saveWorkspaceToken(token);
@@ -356,6 +403,12 @@ window.JarvisCloud = {
         hasToken: Boolean(token),
       };
     } catch (err) {
+      if (err?.code === "auth/user-mismatch") {
+        return {
+          ok: false,
+          error: "Please select the same Google account that is currently signed in.",
+        };
+      }
       return { ok: false, error: err?.message || "Could not link Calendar & Gmail." };
     }
   },
@@ -463,5 +516,7 @@ window.JarvisCloud = {
     }
   },
 };
+
+window.dispatchEvent(new CustomEvent("jarvis-cloud-ready"));
 
 init();

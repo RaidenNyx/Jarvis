@@ -24,12 +24,85 @@ class LocalCommandResult:
     tool_output: Any = None
 
 
+_DURATION_UNIT_RE = re.compile(
+    r"(\d+)\s*(hour|hours|hr|hrs|h|minute|minutes|min|mins|m|second|seconds|sec|secs|s)\b",
+    re.I,
+)
+_PURE_DURATION_RE = re.compile(
+    r"^(?:in\s+)?"
+    r"(?:\d+\s*(?:hour|hours|hr|hrs|h|minute|minutes|min|mins|m|second|seconds|sec|secs|s)(?:\s*,?\s*(?:and\s+)?|\s+))*"
+    r"\d+\s*(?:hour|hours|hr|hrs|h|minute|minutes|min|mins|m|second|seconds|sec|secs|s)$",
+    re.I,
+)
+_NON_CITY_WORDS = {
+    "morning",
+    "the morning",
+    "afternoon",
+    "the afternoon",
+    "evening",
+    "the evening",
+    "night",
+    "tonight",
+    "today",
+    "tomorrow",
+    "yesterday",
+    "now",
+    "me",
+    "us",
+    "week",
+    "the week",
+    "weekend",
+    "the weekend",
+    "day",
+    "the day",
+    "outside",
+    "report",
+    "forecast",
+}
+
+
+def _format_timer_label(candidate: str) -> str:
+    clean = candidate.strip()
+    if not clean:
+        return "Timer"
+    # Preserve mixed/numeric labels like "10m run", capitalize plain lowercase phrases like "mom" -> "Mom".
+    if clean.islower() and clean[0].isalpha():
+        return clean[0].upper() + clean[1:]
+    return clean
+
+
+def _extract_city(raw_city: str) -> str:
+    cand = raw_city.strip().rstrip("?!.,。？").strip()
+    cand = re.sub(r"\s+(?:today|tomorrow|tonight|now|please)$", "", cand, flags=re.I).strip()
+    if not cand or any(ch.isdigit() for ch in cand):
+        return ""
+    if cand.lower() in _NON_CITY_WORDS:
+        return ""
+    return cand
+
+
 def _parse_duration_seconds(text: str) -> tuple[int, str] | None:
-    pattern = re.compile(
-        r"(\d+)\s*(hour|hours|hr|hrs|h|minute|minutes|min|mins|m|second|seconds|sec|secs|s)\b",
-        re.I,
-    )
-    matches = list(pattern.finditer(text))
+    clean = (text or "").strip().rstrip("?!.,。？").strip()
+    dur_text = clean
+    label = "Timer"
+
+    # Extract explicit named label first so digits/units inside the label (e.g. "called 10m run") don't alter duration.
+    named_match = re.search(r"\b(?:called|named|labeled|labelled)\s+(.{1,40})$", dur_text, re.I)
+    if named_match:
+        cand = named_match.group(1).strip().rstrip("?!.,")
+        if cand:
+            label = _format_timer_label(cand)
+        dur_text = dur_text[: named_match.start()].strip()
+    else:
+        for_match = re.search(r"\bfor\s+((?:(?!\bfor\b).){1,40})$", dur_text, re.I)
+        if for_match:
+            cand = for_match.group(1).strip().rstrip("?!.,")
+            prefix = dur_text[: for_match.start()].strip()
+            if cand and not _PURE_DURATION_RE.fullmatch(cand) and _DURATION_UNIT_RE.search(prefix):
+                label = _format_timer_label(cand)
+                dur_text = prefix
+
+    matches = list(_DURATION_UNIT_RE.finditer(dur_text))
     if not matches:
         return None
     total = 0
@@ -42,12 +115,6 @@ def _parse_duration_seconds(text: str) -> tuple[int, str] | None:
             total += val * 60
         else:
             total += val
-    label = "Timer"
-    for_match = re.search(r"\b(?:for|called|named|labeled)\s+([a-zA-Z0-9\s_-]{2,40})$", text, re.I)
-    if for_match:
-        candidate = for_match.group(1).strip()
-        if not pattern.fullmatch(candidate):
-            label = candidate.title()
     return (total, label) if total > 0 else None
 
 
@@ -58,12 +125,162 @@ async def handle_local_command(
 ) -> LocalCommandResult:
     """Route a voice or text utterance to local Jarvis tools without an LLM."""
     raw = (text or "").strip()
-    low = raw.lower().rstrip("?.!")
+    clean_raw = raw.rstrip("?!.,。？").strip()
+    low = clean_raw.lower()
+
+    # --- Explicit prefix-anchored commands first so embedded words (timer, recall, news, anime mode) never hijack them ---
+
+    # Reminders creation
+    rem_match = re.match(
+        r"^(?:remind me to|add (?:a )?reminder(?: to)?|set (?:a )?reminder(?: to)?)\s+(.+)$",
+        clean_raw,
+        re.I,
+    )
+    if rem_match:
+        body = rem_match.group(1).strip().rstrip("?!.,")
+        due_expr = ""
+        in_match = re.search(
+            r"\b(in\s+(?:\d+\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?)(?:\s*(?:and\s+)?\d+\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?))*))\s*$",
+            body,
+            re.I,
+        )
+        at_match = re.search(
+            r"\b((?:(?:today|tomorrow)\s+)?at\s+\d{1,2}(?::\d{2})?(?:\s*(?:am|pm))?)\s*$",
+            body,
+            re.I,
+        )
+        if in_match:
+            due_expr = in_match.group(1).strip()
+            body = body[: in_match.start()].strip()
+        elif at_match:
+            due_expr = re.sub(r"^at\s+", "", at_match.group(1).strip(), flags=re.I)
+            body = body[: at_match.start()].strip()
+        try:
+            item = services.add_reminder(text=body, due=due_expr)
+        except ValueError as exc:
+            return LocalCommandResult(
+                reply=str(exc),
+                tool_name="add_reminder",
+                tool_args={"text": body, "due": due_expr},
+                tool_output={"error": str(exc)},
+            )
+        when = f" due {due_expr}" if due_expr else ""
+        return LocalCommandResult(
+            reply=f"Reminder saved{when}: {item['text']}.",
+            tool_name="add_reminder",
+            tool_args={"text": body, "due": due_expr},
+            tool_output=item,
+        )
+
+    # Memory creation
+    mem_match = re.match(r"^(?:remember(?: that)?|memorize)\s+(.+)$", clean_raw, re.I)
+    if mem_match:
+        fact = mem_match.group(1).strip().rstrip("?!.,")
+        try:
+            item = services.remember_fact(fact=fact, category="preference" if "prefer" in fact.lower() else "fact")
+        except ValueError as exc:
+            return LocalCommandResult(
+                reply=str(exc),
+                tool_name="remember_fact",
+                tool_args={"fact": fact},
+                tool_output={"error": str(exc)},
+            )
+        return LocalCommandResult(
+            reply=f"Committed to memory: {item['fact']}.",
+            tool_name="remember_fact",
+            tool_args={"fact": fact},
+            tool_output=item,
+        )
+
+    # Notes creation
+    note_match = re.match(
+        r"^(?:save|create|write|take|add)\s+(?:a\s+)?note(?:\s+(?:with(?:\s+the)?\s+content|saying|that|reading))?\s*:?\s+(.+)$|^note\s*:?\s+(.+)$",
+        clean_raw,
+        re.I,
+    )
+    if note_match:
+        content = (note_match.group(1) or note_match.group(2) or "").strip()
+        if content:
+            try:
+                item = services.add_note(content=content, title=content[:36])
+            except ValueError as exc:
+                return LocalCommandResult(
+                    reply=str(exc),
+                    tool_name="add_note",
+                    tool_args={"content": content},
+                    tool_output={"error": str(exc)},
+                )
+            return LocalCommandResult(
+                reply=f"Note saved: {item['content']}.",
+                tool_name="add_note",
+                tool_args={"content": content},
+                tool_output=item,
+            )
+
+    # Image search (zero API key via Wikipedia / Wikimedia Commons)
+    img_match = re.match(
+        r"^(?:show(?:\s+me)?(?:\s+(?:an?|some))?\s+(?:images?|pictures?|pics?|photos?|artwork|cover)(?:\s+of)?\s+|(?:images?|pictures?|pics?|photos?)\s+of\s+|find\s+(?:an?|some)\s+(?:images?|pictures?|pics?|photos?)\s+of\s+)(.+)$",
+        clean_raw,
+        re.I,
+    )
+    if img_match:
+        query = img_match.group(1).strip().rstrip("?!.,")
+        try:
+            res = await services.search_images(query, limit=4)
+            imgs = res.get("images") or []
+            if not imgs:
+                return LocalCommandResult(
+                    reply=f"I couldn't find images for '{query}'.",
+                    tool_name="search_images",
+                    tool_args={"query": query},
+                    tool_output=res,
+                )
+            return LocalCommandResult(
+                reply=f"Here are {len(imgs)} image(s) for {query}, {user_name}.",
+                tool_name="search_images",
+                tool_args={"query": query},
+                tool_output=res,
+            )
+        except Exception as exc:
+            return LocalCommandResult(
+                reply=f"Image search is currently unavailable ({exc}).",
+                tool_name="search_images",
+                tool_args={"query": query},
+                tool_output={"error": str(exc)},
+            )
+
+    # Web search
+    search_match = re.match(r"^(?:search(?: for)?|look up|google)\s+(.+)$", clean_raw, re.I)
+    if search_match:
+        query = search_match.group(1).strip().rstrip("?!.,")
+        try:
+            res = await services.web_search(query)
+            if not res["results"]:
+                return LocalCommandResult(
+                    reply=f"No instant results found for '{query}'. Add an LLM API key in Settings for deeper research.",
+                    tool_name="web_search",
+                    tool_args={"query": query},
+                    tool_output=res,
+                )
+            top = res["results"][0]
+            return LocalCommandResult(
+                reply=f"Top result for '{query}': {top['snippet']}",
+                tool_name="web_search",
+                tool_args={"query": query},
+                tool_output=res,
+            )
+        except Exception as exc:
+            return LocalCommandResult(
+                reply=f"Web search is currently unreachable ({exc}).",
+                tool_name="web_search",
+                tool_args={"query": query},
+                tool_output={"error": str(exc)},
+            )
 
     # Daily / morning briefing
     if re.search(r"\b(morning|daily|today'?s)\s+(?:briefing|summary|digest|update|rundown)\b|\bbrief\s+me\b", low):
-        city_m = re.search(r"\b(?:for|in)\s+([a-zA-Z\s]{2,40})$", raw, re.I)
-        city = city_m.group(1).strip() if city_m else ""
+        city_m = re.search(r"\b(?:for|in)\s+([^\W\d_][\w\s,.'-]{1,39})$", clean_raw, re.I)
+        city = _extract_city(city_m.group(1)) if city_m else ""
         brief = await services.get_daily_briefing(city=city)
         parts = [f"Good day, {user_name}. It is {brief['time']} on {brief['date']}."]
         if brief.get("weather") and not brief["weather"].get("error") and "location" in brief["weather"]:
@@ -163,9 +380,10 @@ async def handle_local_command(
         )
 
     # Time / Date
-    if re.search(r"^(?:what(?:'s| is)\s+(?:the\s+)?)?(?:current\s+time|time\s+is\s+it|time|date(?:\s+today)?|today'?s\s+date|what\s+day(?:\s+is\s+it)?)$", low) or any(
-        p in low for p in ("what time is it", "current time", "today's date", "date today")
-    ):
+    if re.search(
+        r"^(?:what(?:'s| is)\s+(?:the\s+)?)?(?:current\s+time|time\s+is\s+it|time|date(?:\s+today)?|today'?s\s+date|what\s+day(?:\s+is\s+it)?)$",
+        low,
+    ) or any(p in low for p in ("what time is it", "current time", "today's date", "date today")):
         dt = services.get_datetime()
         return LocalCommandResult(
             reply=f"It is {dt['time']} on {dt['date']}, {dt['timezone']}, {user_name}.",
@@ -179,27 +397,76 @@ async def handle_local_command(
         r"|\b(?:system\s+diagnostics?|memory\s+usage|cpu\s+usage|disk\s+usage|battery\s+(?:level|percentage|status))\b",
         low,
     ):
-        if "remember" not in low and "what do you remember" not in low:
-            stats = services.get_system_stats()
-            batt_txt = (
-                f" Battery is at {stats['battery']['percent']}% ({'charging' if stats['battery']['plugged'] else 'discharging'})."
-                if stats.get("battery")
-                else ""
-            )
+        stats = services.get_system_stats()
+        batt_txt = (
+            f" Battery is at {stats['battery']['percent']}% ({'charging' if stats['battery']['plugged'] else 'discharging'})."
+            if stats.get("battery")
+            else ""
+        )
+        return LocalCommandResult(
+            reply=(
+                f"System diagnostics for {stats['hostname']}: "
+                f"CPU {stats['cpu_percent']}% across {stats['cpu_cores']} cores, "
+                f"memory {stats['memory_used_gb']} of {stats['memory_total_gb']} GB ({stats['memory_percent']}%), "
+                f"disk {stats['disk_percent']}% used, uptime {stats['uptime_human']}.{batt_txt}"
+            ),
+            tool_name="get_system_stats",
+            tool_output=stats,
+        )
+
+    # Timers (explicit start / list / cancel commands only)
+    if re.search(r"\btimers?\b", low):
+        cancel_m = re.match(
+            r"^(?:please\s+)?(?:cancel|stop|clear|delete|remove|abort|end)\s+(?:my\s+|the\s+|active\s+)?(?:(.+?)\s+)?timers?$",
+            low,
+        )
+        if cancel_m or re.search(r"\b(?:cancel|stop|clear|delete|remove)\s+(?:my\s+|the\s+|all\s+)?timers?\b", low):
+            target_hint = (cancel_m.group(1) or "").strip() if cancel_m else ""
+            active = services.list_timers()
+            if not active:
+                return LocalCommandResult(
+                    reply="You have no active timers to cancel.",
+                    tool_name="cancel_timer",
+                    tool_args={"timer_id": ""},
+                    tool_output={"cancelled": False, "id": ""},
+                )
+            if target_hint in ("all", "every") or re.search(r"\ball\s+timers?\b", low):
+                for t in active:
+                    services.cancel_timer(t["id"])
+                return LocalCommandResult(
+                    reply=f"Cancelled {len(active)} active timer(s), {user_name}.",
+                    tool_name="cancel_timer",
+                    tool_args={"timer_id": "all"},
+                    tool_output={"cancelled": True, "count": len(active)},
+                )
+            chosen = None
+            if target_hint and target_hint not in ("current", "latest", "last", "running", "active", "that", "this"):
+                for t in active:
+                    if target_hint in t["label"].lower() or t["id"].lower() == target_hint:
+                        chosen = t
+                        break
+                if chosen is None:
+                    return LocalCommandResult(
+                        reply=f"I couldn't find an active timer matching '{target_hint}'.",
+                        tool_name="cancel_timer",
+                        tool_args={"timer_id": ""},
+                        tool_output={"cancelled": False, "id": ""},
+                    )
+            else:
+                chosen = max(active, key=lambda t: t.get("started_at_ms", 0))
+            res = services.cancel_timer(chosen["id"])
             return LocalCommandResult(
-                reply=(
-                    f"System diagnostics for {stats['hostname']}: "
-                    f"CPU {stats['cpu_percent']}% across {stats['cpu_cores']} cores, "
-                    f"memory {stats['memory_used_gb']} of {stats['memory_total_gb']} GB ({stats['memory_percent']}%), "
-                    f"disk {stats['disk_percent']}% used, uptime {stats['uptime_human']}.{batt_txt}"
-                ),
-                tool_name="get_system_stats",
-                tool_output=stats,
+                reply=f"Cancelled timer '{chosen['label']}', {user_name}.",
+                tool_name="cancel_timer",
+                tool_args={"timer_id": chosen["id"]},
+                tool_output=res,
             )
 
-    # Timers
-    if "timer" in low:
-        if any(w in low for w in ("list", "show", "active", "status", "check")):
+        if re.search(
+            r"^(?:please\s+)?(?:list|show|check|get|what(?:'s| are)(?:\s+my)?|any)\s+(?:my\s+|the\s+|active\s+|running\s+)?timers?(?:\s+status|\s+running|\s+active)?$"
+            r"|\b(?:active|running)\s+timers?\b|\btimer\s+status\b",
+            low,
+        ):
             active = services.list_timers()
             if not active:
                 return LocalCommandResult(
@@ -213,39 +480,38 @@ async def handle_local_command(
                 tool_name="list_timers",
                 tool_output=active,
             )
-        parsed = _parse_duration_seconds(raw)
-        if parsed:
-            seconds, label = parsed
-            timer = services.start_timer(seconds, label=label)
-            return LocalCommandResult(
-                reply=f"Timer '{timer['label']}' set for {seconds} seconds, {user_name}. I will alert you when it completes.",
-                tool_name="start_timer",
-                tool_args={"seconds": seconds, "label": label},
-                tool_output=timer,
+
+        is_explicit_start = bool(
+            re.search(
+                r"^(?:please\s+)?(?:set|start|create|add|run|make|put)(?:\s+(?:a|an|me|the))?\b|\btimer\s+for\s+\d",
+                low,
             )
-
-    # Reminders
-    rem_match = re.match(r"^(?:remind me to|add (?:a )?reminder(?: to)?|set (?:a )?reminder(?: to)?)\s+(.+)$", raw, re.I)
-    if rem_match:
-        body = rem_match.group(1).strip().rstrip(".")
-        due_expr = ""
-        in_match = re.search(r"\b(in\s+\d+\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?))\s*$", body, re.I)
-        at_match = re.search(r"\bat\s+(\d{1,2}:\d{2}(?:\s*(?:am|pm))?)\s*$", body, re.I)
-        if in_match:
-            due_expr = in_match.group(1)
-            body = body[: in_match.start()].strip()
-        elif at_match:
-            due_expr = at_match.group(1)
-            body = body[: at_match.start()].strip()
-        item = services.add_reminder(text=body, due=due_expr)
-        when = f" due {due_expr}" if due_expr else ""
-        return LocalCommandResult(
-            reply=f"Reminder saved{when}: {item['text']}.",
-            tool_name="add_reminder",
-            tool_args={"text": body, "due": due_expr},
-            tool_output=item,
+            or re.fullmatch(
+                r"(?:a\s+)?(?:\d+\s*(?:hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\s+)+timer(?:\s+(?:for|called|named|labeled|labelled)\s+.+)?",
+                low,
+            )
         )
+        if is_explicit_start:
+            parsed = _parse_duration_seconds(clean_raw)
+            if parsed:
+                seconds, label = parsed
+                try:
+                    timer = services.start_timer(seconds, label=label)
+                except ValueError as exc:
+                    return LocalCommandResult(
+                        reply=str(exc),
+                        tool_name="start_timer",
+                        tool_args={"seconds": seconds, "label": label},
+                        tool_output={"error": str(exc)},
+                    )
+                return LocalCommandResult(
+                    reply=f"Timer '{timer['label']}' set for {seconds} seconds, {user_name}. I will alert you when it completes.",
+                    tool_name="start_timer",
+                    tool_args={"seconds": seconds, "label": label},
+                    tool_output=timer,
+                )
 
+    # Reminders listing
     if any(p in low for p in ("list reminders", "show reminders", "my reminders", "pending reminders")):
         items = services.list_reminders()
         if not items:
@@ -261,19 +527,8 @@ async def handle_local_command(
             tool_output=items,
         )
 
-    # Memory
-    mem_match = re.match(r"^(?:remember(?: that)?|memorize)\s+(.+)$", raw, re.I)
-    if mem_match:
-        fact = mem_match.group(1).strip().rstrip(".")
-        item = services.remember_fact(fact=fact, category="preference" if "prefer" in fact.lower() else "fact")
-        return LocalCommandResult(
-            reply=f"Committed to memory: {item['fact']}.",
-            tool_name="remember_fact",
-            tool_args={"fact": fact},
-            tool_output=item,
-        )
-
-    if any(p in low for p in ("what do you remember", "list memories", "show memories", "my memories", "recall")):
+    # Memory recall
+    if re.search(r"\b(?:what do you remember|list memories|show memories|my memories|recall)\b", low):
         items = services.recall_memories()
         if not items:
             return LocalCommandResult(
@@ -288,23 +543,7 @@ async def handle_local_command(
             tool_output=items,
         )
 
-    # Notes
-    note_match = re.match(
-        r"^(?:save|create|write|take|add)\s+(?:a\s+)?note(?:\s+(?:with(?:\s+the)?\s+content|saying|that|reading))?\s*:?\s+(.+)$|^note\s*:?\s+(.+)$",
-        raw,
-        re.I,
-    )
-    if note_match:
-        content = (note_match.group(1) or note_match.group(2) or "").strip()
-        if content:
-            item = services.add_note(content=content, title=content[:36])
-            return LocalCommandResult(
-                reply=f"Note saved: {item['content']}.",
-                tool_name="add_note",
-                tool_args={"content": content},
-                tool_output=item,
-            )
-
+    # Notes listing
     if any(p in low for p in ("list notes", "show notes", "my notes")):
         items = services.list_notes()
         if not items:
@@ -328,7 +567,10 @@ async def handle_local_command(
         .replace("−", "-")
         .replace("·", "*")
     )
-    jp_calc = re.match(r"^(?:計算(?:して)?\s*)?([0-9+\-*/().,^\s%√]+)\s*(?:はいくつ|を計算(?:して)?|っていくつ|は)?$", calc_norm)
+    jp_calc = re.match(
+        r"^(計算(?:して)?\s*)?([0-9+\-*/().,^\s%√]+)\s*(はいくつ|を計算(?:して)?|っていくつ|は)?$",
+        calc_norm,
+    )
     spoken_calc = re.match(
         r"^(?:calculate|compute|eval|what is|what's)\s+(.+)$",
         calc_norm,
@@ -345,8 +587,18 @@ async def handle_local_command(
         body = re.sub(r"\bsquare root of\s+([0-9.]+)", r"sqrt(\1)", body, flags=re.I)
         if re.fullmatch(r"[0-9+\-*/().,^\s%√a-zA-Z]+", body) and any(ch.isdigit() for ch in body):
             expr_candidate = body
-    elif jp_calc and any(op in jp_calc.group(1) for op in ("+", "-", "*", "/", "^", "%", "√")) and any(ch.isdigit() for ch in jp_calc.group(1)):
-        expr_candidate = jp_calc.group(1).strip()
+    elif jp_calc:
+        cand = jp_calc.group(2).strip()
+        has_calc_framing = bool(jp_calc.group(1) or jp_calc.group(3))
+        is_date_literal = bool(
+            re.fullmatch(r"\d{4}-\d{1,2}-\d{1,2}|\d{4}/\d{1,2}/\d{1,2}|\d{1,2}/\d{1,2}/\d{4}", cand),
+        )
+        if (
+            (has_calc_framing or not is_date_literal)
+            and any(op in cand for op in ("+", "-", "*", "/", "^", "%", "√"))
+            and any(ch.isdigit() for ch in cand)
+        ):
+            expr_candidate = cand
 
     if expr_candidate:
         try:
@@ -361,10 +613,18 @@ async def handle_local_command(
             pass
 
     # Weather
-    wx_match = re.search(r"\bweather\s+(?:in|for|at)\s+([a-zA-Z\s,.-]{2,40})", raw, re.I)
-    wx_generic = not wx_match and bool(re.search(r"\b(?:what(?:'s| is)\s+(?:the\s+)?weather|weather\s+(?:today|now|outside|report|forecast)|how(?:'s| is)\s+the\s+weather)\b", low) or low == "weather")
-    if wx_match or wx_generic:
-        city = (wx_match.group(1).strip().rstrip("?.!") if wx_match else (getattr(services, "default_city", "") or "Bengaluru"))
+    wx_match = re.search(r"\bweather\s+(?:in|for|at)\s+([^\W\d_][\w\s,.'-]{1,39})", clean_raw, re.I)
+    wx_city = _extract_city(wx_match.group(1)) if wx_match else ""
+    wx_generic = not wx_city and bool(
+        re.search(
+            r"\b(?:what(?:'s| is)\s+(?:the\s+)?weather|weather\s+(?:today|now|outside|report|forecast)|how(?:'s| is)\s+the\s+weather)\b",
+            low,
+        )
+        or low == "weather"
+        or bool(wx_match)
+    )
+    if wx_city or wx_generic:
+        city = wx_city or (getattr(services, "default_city", "") or "Bengaluru")
         try:
             wx = await services.get_weather(city)
             if "error" in wx:
@@ -388,11 +648,14 @@ async def handle_local_command(
             )
 
     # Breaking news / live headlines (zero API key via Google News RSS)
-    if re.search(r"\b(breaking news|latest news|top headlines|headlines|news today|world news|tech news|sports news|business news|india news|science news|health news|entertainment news|news about|news on|the news|any news)\b", low) or low == "news":
+    if re.search(
+        r"\b(breaking news|latest news|top headlines|headlines|news today|world news|tech news|sports news|business news|india news|science news|health news|entertainment news|news about|news on|the news|any news)\b",
+        low,
+    ) or low == "news":
         topic = ""
-        about_match = re.search(r"\bnews\s+(?:about|on|for)\s+([a-zA-Z0-9\s,.-]{2,40})", raw, re.I)
+        about_match = re.search(r"\bnews\s+(?:about|on|for)\s+([a-zA-Z0-9\s,.-]{2,40})", clean_raw, re.I)
         if about_match:
-            topic = about_match.group(1).strip().rstrip("?.!")
+            topic = about_match.group(1).strip().rstrip("?!.,")
         else:
             for key in ("world", "tech", "technology", "business", "sports", "science", "health", "entertainment", "india"):
                 if re.search(rf"\b{key}\s+news\b", low):
@@ -427,30 +690,60 @@ async def handle_local_command(
             )
 
     # Open websites or apps ("open youtube", "open youtube and search lo-fi", "launch spotify", "open calculator")
-    open_match = re.match(r"^(?:open|launch|go to|start)\s+(.+)$", raw, re.I)
+    open_match = re.match(r"^(?:open|launch|go to|start)\s+(.+)$", clean_raw, re.I)
     if open_match:
-        body = open_match.group(1).strip().rstrip("?.!")
-        # Avoid intercepting "start a timer ..." or "start a reminder ..."
-        if not re.search(r"\b(timer|reminder|note|session)\b", body, re.I):
-            search_q = ""
-            and_search = re.match(r"^(.+?)\s+(?:and\s+)?(?:search(?:\s+for)?|find)\s+(.+)$", body, re.I)
-            if and_search:
-                body = and_search.group(1).strip()
-                search_q = and_search.group(2).strip()
-            body_clean = re.sub(
-                r"\s+(?:in\s+(?:the\s+)?browser|on\s+(?:the\s+)?browser|website|site)$",
-                "",
-                body,
-                flags=re.I,
-            ).strip()
+        body = open_match.group(1).strip().rstrip("?!.,")
+        search_q = ""
+        and_search = re.match(r"^(.+?)\s+(?:and\s+)?(?:search(?:\s+for)?|find)\s+(.+)$", body, re.I)
+        if and_search:
+            body = and_search.group(1).strip()
+            search_q = and_search.group(2).strip()
+        # Avoid intercepting "start a timer ..." / "start a new session" (only inspect target, not search_q).
+        if not re.search(r"\b(?:timer|reminder|note|session)s?\b", body, re.I):
+            body_clean = body
+            suffix_re = re.compile(
+                r"\s+(?:in\s+(?:the\s+)?browser|on\s+(?:the\s+)?browser|on\s+(?:my\s+)?(?:pc|computer|laptop|phone|mobile|device)|website|site|app|application)$",
+                re.I,
+            )
+            while True:
+                nxt = suffix_re.sub("", body_clean).strip()
+                if nxt == body_clean:
+                    break
+                body_clean = nxt
             from .tools import SITE_SHORTCUTS, lookup_app_entry
 
-            is_explicit_app = bool(re.search(r"\b(?:app|application|on\s+(?:my\s+)?(?:pc|computer|laptop|phone|mobile))\b", body, re.I))
-            is_domain = bool(re.search(r"^(?:https?://)?[a-z0-9-]+(?:\.[a-z0-9-]+)+\b", body_clean, re.I))
+            is_explicit_app = bool(
+                re.search(r"\b(?:app|application|on\s+(?:my\s+)?(?:pc|computer|laptop|phone|mobile|device))\b", body, re.I),
+            )
+            is_domain = bool(
+                re.fullmatch(
+                    r"(?:https?://)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d{1,5})?(?:/\S*)?",
+                    body_clean,
+                    re.I,
+                ),
+            )
             app_hit = lookup_app_entry(body)
             site_key = body_clean.lower()
+            site_has_search = bool(site_key in SITE_SHORTCUTS and SITE_SHORTCUTS[site_key][2])
 
-            if is_explicit_app or (app_hit and not is_domain and not search_q and site_key not in ("google", "gmail", "reddit", "github", "wikipedia", "wiki", "amazon", "flipkart")):
+            if search_q and (site_has_search or is_domain):
+                try:
+                    res = services.open_website(body_clean, search=search_q)
+                    return LocalCommandResult(
+                        reply=f"Opening {res['label']} for '{search_q}', {user_name}.",
+                        tool_name="open_website",
+                        tool_args={"target": body_clean, "search": search_q},
+                        tool_output=res,
+                    )
+                except ValueError as exc:
+                    return LocalCommandResult(reply=str(exc))
+
+            if is_explicit_app or (
+                app_hit
+                and not is_domain
+                and not search_q
+                and site_key not in ("google", "gmail", "reddit", "github", "wikipedia", "wiki", "amazon", "flipkart")
+            ):
                 if app_hit and site_key in SITE_SHORTCUTS and re.search(r"\b(?:website|site|browser)\b", body, re.I):
                     try:
                         res = services.open_website(body_clean, search=search_q)
@@ -500,18 +793,26 @@ async def handle_local_command(
 
     watch_match = re.match(
         r"^(?:watch|play\s+(?:a\s+|the\s+)?video(?:\s+of|\s+for|\s+about)?|show\s+(?:me\s+)?(?:a\s+|the\s+)?video(?:\s+of|\s+for|\s+about)?|open\s+video(?:\s+of|\s+for)?)\s+(.+)$",
-        raw,
+        clean_raw,
         re.I,
     )
     if not watch_match:
-        yt_direct = services.extract_youtube_video_id(raw)
+        yt_direct = ""
+        for tok in re.findall(
+            r"https?://\S+|(?:www\.|m\.)?(?:youtu\.be|(?:music\.)?youtube(?:-nocookie)?\.com)/\S+",
+            clean_raw,
+            re.I,
+        ):
+            yt_direct = services.extract_youtube_video_id(tok.rstrip(").,!?'\""))
+            if yt_direct:
+                break
         if yt_direct and re.search(r"\b(play|watch|show|open)\b", low):
-            watch_match = re.match(r"^(?:play|watch|show|open)\s+(.+)$", raw, re.I)
-    if not watch_match and re.match(r"^(?:play|put on)\s+.+\b(?:music video|official video|trailer|gameplay|video)\b", raw, re.I):
-        watch_match = re.match(r"^(?:play|put on)\s+(.+)$", raw, re.I)
+            watch_match = re.match(r"^(?:play|watch|show|open)\s+(.+)$", clean_raw, re.I)
+    if not watch_match and re.match(r"^(?:play|put on)\s+.+\b(?:music video|official video|trailer|gameplay|video)\b", clean_raw, re.I):
+        watch_match = re.match(r"^(?:play|put on)\s+(.+)$", clean_raw, re.I)
 
     if watch_match:
-        vreq = watch_match.group(1).strip().rstrip("?.!")
+        vreq = watch_match.group(1).strip().rstrip("?!.,")
         vreq = re.sub(r"\s+(?:on|from|via)\s+youtube\s*$", "", vreq, flags=re.I).strip()
         if vreq:
             try:
@@ -553,16 +854,21 @@ async def handle_local_command(
             tool_output=res,
         )
 
-    play_match = re.match(r"^(play|put on|shuffle)\s+(.+)$", raw, re.I)
+    play_match = re.match(r"^(play|put on|shuffle)\s+(.+)$", clean_raw, re.I)
     if play_match:
         verb = play_match.group(1).lower()
-        req = play_match.group(2).strip().rstrip("?.!")
+        req = play_match.group(2).strip().rstrip("?!.,")
         src = "auto"
-        src_match = re.search(r"\s+(?:on|from|via)\s+(youtube|spotify)\s*$", req, re.I)
+        trailing_shuffle = False
+        src_match = re.search(r"\s+(?:on|from|via)\s+(youtube|spotify)(\s+shuffle(?:d)?)?\s*$", req, re.I)
         if src_match:
             src = src_match.group(1).lower()
+            trailing_shuffle = bool(src_match.group(2))
             req = req[: src_match.start()].strip()
-        shuffle = verb == "shuffle" or bool(re.search(r"\bshuffle(?:d)?\b", raw, re.I))
+        elif re.search(r"\s+shuffle(?:d)?$", req, re.I):
+            trailing_shuffle = True
+            req = re.sub(r"\s+shuffle(?:d)?$", "", req, flags=re.I).strip()
+        shuffle = verb == "shuffle" or trailing_shuffle
         if req and req.lower() not in ("a game", "music"):
             try:
                 res = await services.play_music(req, source=src, shuffle=shuffle)
@@ -603,75 +909,21 @@ async def handle_local_command(
                     tool_output={"error": str(exc)},
                 )
 
-    # Image search (zero API key via Wikipedia / Wikimedia Commons)
-    img_match = re.match(
-        r"^(?:show(?:\s+me)?(?:\s+(?:an?|some))?\s+(?:images?|pictures?|pics?|photos?|artwork|cover)(?:\s+of)?\s+|(?:images?|pictures?|pics?|photos?)\s+of\s+|find\s+(?:an?|some)\s+(?:images?|pictures?|pics?|photos?)\s+of\s+)(.+)$",
-        raw,
-        re.I,
-    )
-    if img_match:
-        query = img_match.group(1).strip().rstrip("?.!")
-        try:
-            res = await services.search_images(query, limit=4)
-            imgs = res.get("images") or []
-            if not imgs:
-                return LocalCommandResult(
-                    reply=f"I couldn't find images for '{query}'.",
-                    tool_name="search_images",
-                    tool_args={"query": query},
-                    tool_output=res,
-                )
-            return LocalCommandResult(
-                reply=f"Here are {len(imgs)} image(s) for {query}, {user_name}.",
-                tool_name="search_images",
-                tool_args={"query": query},
-                tool_output=res,
-            )
-        except Exception as exc:
-            return LocalCommandResult(
-                reply=f"Image search is currently unavailable ({exc}).",
-                tool_name="search_images",
-                tool_args={"query": query},
-                tool_output={"error": str(exc)},
-            )
-
-    # Web search
-    search_match = re.match(r"^(?:search(?: for)?|look up|google)\s+(.+)$", raw, re.I)
-    if search_match:
-        query = search_match.group(1).strip().rstrip("?.!")
-        try:
-            res = await services.web_search(query)
-            if not res["results"]:
-                return LocalCommandResult(
-                    reply=f"No instant results found for '{query}'. Add an LLM API key in Settings for deeper research.",
-                    tool_name="web_search",
-                    tool_args={"query": query},
-                    tool_output=res,
-                )
-            top = res["results"][0]
-            return LocalCommandResult(
-                reply=f"Top result for '{query}': {top['snippet']}",
-                tool_name="web_search",
-                tool_args={"query": query},
-                tool_output=res,
-            )
-        except Exception as exc:
-            return LocalCommandResult(
-                reply=f"Web search is currently unreachable ({exc}).",
-                tool_name="web_search",
-                tool_args={"query": query},
-                tool_output={"error": str(exc)},
-            )
-
     # Google Calendar / Gmail read-only checks (fulfilled client-side when Workspace is linked)
-    if re.search(r"\b(my calendar|my schedule|what'?s on my (?:schedule|calendar)|tell me my (?:schedule|calendar)|upcoming events|today'?s events|calendar events)\b", low):
+    if re.search(
+        r"\b(my calendar|my schedule|what'?s on my (?:schedule|calendar)|tell me my (?:schedule|calendar)|upcoming events|today'?s events|calendar events)\b",
+        low,
+    ):
         return LocalCommandResult(
             reply=f"Checking your Google Calendar, {user_name}.",
             tool_name="calendar_check",
             tool_args={},
             tool_output={"action": "calendar_check"},
         )
-    if re.search(r"\b((?:check|read|show|tell me|get|fetch|list|what are)\s+(?:my\s+)?(?:e-?mails?|mails?|gmail|inbox)|(?:latest|recent|new|unread|any(?:\s+new)?)\s+(?:e-?mails?|mails?|gmail|inbox)|my\s+(?:e-?mails?|mails?|gmail|inbox))\b", low):
+    if re.search(
+        r"\b((?:check|read|show|tell me|get|fetch|list|what are)\s+(?:my\s+)?(?:e-?mails?|mails?|gmail|inbox)|(?:latest|recent|new|unread|any(?:\s+new)?)\s+(?:e-?mails?|mails?|gmail|inbox)|my\s+(?:e-?mails?|mails?|gmail|inbox))\b",
+        low,
+    ):
         return LocalCommandResult(
             reply=f"Checking your latest Gmail messages, {user_name}.",
             tool_name="email_check",

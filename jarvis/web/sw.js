@@ -1,5 +1,5 @@
 /* J.A.R.V.I.S. HUD Service Worker — network-first pages + stale-while-revalidate static shell. */
-const STATIC_CACHE = "jarvis-static-v148";
+const STATIC_CACHE = "jarvis-static-v149";
 
 self.addEventListener("install", () => {
   self.skipWaiting();
@@ -18,7 +18,14 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/api/") || url.pathname === "/ws" || url.pathname.startsWith("/download/")) return;
+  if (
+    url.pathname.startsWith("/api/") ||
+    url.pathname === "/ws" ||
+    url.pathname.startsWith("/download/") ||
+    url.pathname.startsWith("/static/downloads/")
+  ) {
+    return;
+  }
 
   if (url.pathname.startsWith("/static/")) {
     event.respondWith(
@@ -26,11 +33,24 @@ self.addEventListener("fetch", (event) => {
         cache.match(req).then((cached) => {
           const net = fetch(req)
             .then((res) => {
-              if (res && res.ok) cache.put(req, res.clone());
+              if (res && res.status === 200) {
+                return cache.put(req, res.clone()).then(() => res, () => res);
+              }
               return res;
             })
-            .catch(() => cached);
-          return cached || net;
+            .catch(
+              () =>
+                cached ||
+                new Response("Offline", {
+                  status: 503,
+                  headers: { "Content-Type": "text/plain; charset=utf-8" },
+                })
+            );
+          if (cached) {
+            event.waitUntil(net);
+            return cached;
+          }
+          return net;
         })
       )
     );

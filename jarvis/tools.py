@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import html
 import ipaddress
 import json
@@ -13,8 +14,9 @@ import socket
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import quote, urlparse
+from urllib.parse import parse_qs, quote, urljoin, urlparse
 import xml.etree.ElementTree as ET
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from agentscope.permission import PermissionBehavior, PermissionDecision
@@ -75,8 +77,23 @@ _SAFE_CONSTS: dict[str, float] = {
 }
 
 
+def _strip_thousands_commas(raw: str) -> str:
+    """Strip thousands separators like 1,000 while keeping commas in 2-arg calls like round(1,100)."""
+    sentinel = "\x00"
+    protected = re.sub(
+        r"\b(round|log)\(\s*([^,()]+),(\d{3})\s*\)",
+        lambda m: f"{m.group(1)}({m.group(2)}{sentinel}{m.group(3)})",
+        raw,
+        flags=re.I,
+    )
+    cleaned = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", protected)
+    return cleaned.replace(sentinel, ",")
+
+
 def safe_calculate(expression: str) -> float | int:
     """Safely evaluate a mathematical expression via AST without using eval()."""
+    if "\x00" in expression:
+        raise ValueError("Invalid character in mathematical expression.")
     expr = (
         expression.strip()
         .rstrip("=?.! ")
@@ -87,9 +104,15 @@ def safe_calculate(expression: str) -> float | int:
         .replace("·", "*")
         .replace("√(", "sqrt(")
     )
-    # Strip thousands-separator commas inside numbers (e.g., 1,200.5 -> 1200.5)
-    expr = re.sub(r"(?<=\d),(?=\d{3}\b)", "", expr)
-    # Support "15% of 200" and standalone postfix "50%" without breaking modulo ("10 % 3")
+    # Strip thousands-separator commas inside numbers (e.g., 1,200.5 -> 1200.5) without breaking round(1,100)
+    expr = _strip_thousands_commas(expr)
+    # Support "15% of (100+200)", "15% of 200", and standalone postfix "50%" without breaking modulo ("10 % 3")
+    expr = re.sub(
+        r"(\d+(?:\.\d+)?)\s*%\s+of\s+(?=\()",
+        r"(\1/100)*",
+        expr,
+        flags=re.I,
+    )
     expr = re.sub(
         r"(\d+(?:\.\d+)?)\s*%\s+of\s+(\d+(?:\.\d+)?)",
         r"((\1/100)*\2)",
@@ -107,7 +130,7 @@ def safe_calculate(expression: str) -> float | int:
     def _eval(node: ast.AST) -> Any:
         if isinstance(node, ast.Expression):
             return _eval(node.body)
-        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
             return node.value
         if isinstance(node, ast.Name) and node.id.lower() in _SAFE_CONSTS:
             return _SAFE_CONSTS[node.id.lower()]
@@ -116,12 +139,29 @@ def safe_calculate(expression: str) -> float | int:
         if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_BINOPS:
             left = _eval(node.left)
             right = _eval(node.right)
-            if isinstance(node.op, ast.Pow) and (
-                abs(right) > 1000
-                or (isinstance(left, (int, float)) and abs(left) > 10 and right > 300)
-            ):
-                raise ValueError("Exponent is too large.")
-            return _SAFE_BINOPS[type(node.op)](left, right)
+            if isinstance(left, bool) or isinstance(right, bool):
+                raise ValueError("Boolean operands are not allowed.")
+            if isinstance(node.op, ast.Pow):
+                if abs(right) > 1000:
+                    raise ValueError("Exponent is too large.")
+                if right > 0:
+                    if isinstance(left, int):
+                        left_bits = max(1, abs(left).bit_length())
+                    else:
+                        abs_left = abs(float(left))
+                        if not math.isfinite(abs_left):
+                            raise ValueError("Base is too large.")
+                        left_bits = 1 if abs_left <= 1.0 else max(1, math.ceil(math.log2(abs_left)))
+                    if left_bits * right > 4096:
+                        raise ValueError("Exponentiation result is too large.")
+                    if isinstance(left, float) and abs_left > 1.0 and right * math.log10(abs_left) > 308:
+                        raise ValueError("Floating-point exponentiation overflow.")
+            val = _SAFE_BINOPS[type(node.op)](left, right)
+            if isinstance(val, int) and abs(val).bit_length() > 4096:
+                raise ValueError("Intermediate integer result is too large.")
+            if isinstance(val, float) and not math.isfinite(val):
+                raise ValueError("Mathematical result is not finite.")
+            return val
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             fn_name = node.func.id.lower()
             fn = _SAFE_FUNCS.get(fn_name)
@@ -132,10 +172,15 @@ def safe_calculate(expression: str) -> float | int:
                 isinstance(args[0], bool) or not isinstance(args[0], int) or args[0] < 0 or args[0] > 170
             ):
                 raise ValueError("Factorial input must be an integer between 0 and 170.")
-            return fn(*args)
+            val = fn(*args)
+            if isinstance(val, float) and not math.isfinite(val):
+                raise ValueError("Mathematical result is not finite.")
+            return val
         raise ValueError("Unsupported syntax in mathematical expression.")
 
     result = _eval(tree)
+    if isinstance(result, float) and not math.isfinite(result):
+        raise ValueError("Mathematical result is not finite.")
     if isinstance(result, float) and result.is_integer():
         return int(result)
     if isinstance(result, float):
@@ -143,31 +188,75 @@ def safe_calculate(expression: str) -> float | int:
     return result
 
 
-def validate_public_url(url: str) -> str:
-    """Ensure a URL uses http(s) and does not resolve to private/loopback addresses."""
-    parsed = urlparse(url.strip())
+def _is_public_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        if ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        elif ip_obj.sixtofour is not None and not ip_obj.sixtofour.is_global:
+            return False
+        elif ip_obj.teredo is not None:
+            server_ip, client_ip = ip_obj.teredo
+            if not server_ip.is_global or not client_ip.is_global:
+                return False
+    return bool(
+        ip_obj.is_global
+        and not ip_obj.is_private
+        and not ip_obj.is_loopback
+        and not ip_obj.is_link_local
+        and not ip_obj.is_multicast
+        and not ip_obj.is_reserved
+        and not ip_obj.is_unspecified
+    )
+
+
+def _resolve_and_validate_public_ips(url: str) -> tuple[str, str, int, list[str]]:
+    """Validate URL scheme/host and resolve to verified globally routable IP addresses."""
+    clean_url = (url or "").strip()
+    if not clean_url or any(ord(ch) < 32 or ord(ch) == 127 for ch in clean_url):
+        raise ValueError("Only valid http:// or https:// URLs are allowed.")
+    parsed = urlparse(clean_url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("Only valid http:// or https:// URLs are allowed.")
+    if parsed.username or parsed.password:
+        raise ValueError("URLs containing credentials are blocked.")
+    try:
+        port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+    except ValueError as exc:
+        raise ValueError(f"Invalid port in URL: {exc}") from exc
     host = parsed.hostname
-    if host.lower() in ("localhost", "metadata.google.internal"):
+    host_low = host.lower().rstrip(".")
+    if (
+        not host_low
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in host)
+        or host_low in ("localhost", "metadata.google.internal")
+        or host_low.endswith(".localhost")
+    ):
         raise ValueError("Fetching local or metadata hosts is blocked.")
     try:
-        infos = socket.getaddrinfo(host, None)
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
         raise ValueError(f"Could not resolve host '{host}': {exc}") from exc
+    if not infos:
+        raise ValueError(f"Could not resolve host '{host}'.")
+    validated_ips: list[str] = []
+    seen: set[str] = set()
     for info in infos:
         ip_str = info[4][0]
+        if "%" in ip_str:
+            raise ValueError(f"Refusing to fetch scoped IP address ({ip_str}).")
         ip_obj = ipaddress.ip_address(ip_str)
-        if (
-            ip_obj.is_private
-            or ip_obj.is_loopback
-            or ip_obj.is_link_local
-            or ip_obj.is_multicast
-            or ip_obj.is_reserved
-            or ip_obj.is_unspecified
-        ):
+        if not _is_public_ip(ip_obj):
             raise ValueError(f"Refusing to fetch non-public IP address ({ip_str}).")
-    return url.strip()
+        if ip_str not in seen:
+            seen.add(ip_str)
+            validated_ips.append(ip_str)
+    return clean_url, host, port, validated_ips
+
+
+def validate_public_url(url: str) -> str:
+    """Ensure a URL uses http(s) and does not resolve to private/CGNAT/loopback addresses."""
+    clean_url, _, _, _ = _resolve_and_validate_public_ips(url)
+    return clean_url
 
 
 def strip_html(raw_html: str) -> str:
@@ -257,13 +346,15 @@ def classify_music_query(query: str) -> tuple[str, str]:
     raw = (query or "").strip()
     low = re.sub(r"[\s?.!]+$", "", raw.lower())
     low = re.sub(r"\s+(?:on|from|in|via)\s+spotify\b", "", low).strip()
-    low = re.sub(r"\bshuffle(?:d)?\b", "", low).strip()
+    # Only strip standalone leading/trailing shuffle command modifiers so "my shuffle playlist" keeps its name.
+    low = re.sub(r"^shuffle(?:d)?\s+", "", low).strip()
+    low = re.sub(r"\s+shuffle(?:d)?$", "", low).strip()
     low = re.sub(r"^(?:songs?|music|tracks?)\s+(?:from|in)\s+", "", low).strip()
     low = re.sub(r"^(?:my|the)\s+", "", low).strip()
     cleaned_no_pl = re.sub(r"\s+playlist$", "", low).strip()
 
     if re.fullmatch(
-        r"(?:liked(?:\s+songs|\s+tracks|\s+music)?|saved(?:\s+songs|\s+tracks|\s+music)?|my\s+library|library|favou?rite(?:\s+songs|\s+tracks)?)",
+        r"(?:liked(?:\s+songs|\s+tracks|\s+music)?|saved(?:\s+songs|\s+tracks|\s+music)?|my\s+library|library|favou?rites?(?:\s+songs|\s+tracks)?)",
         cleaned_no_pl,
     ):
         return ("liked_songs", "Liked Songs")
@@ -530,33 +621,65 @@ def resolve_website_url(target: str, search: str = "") -> dict[str, str]:
         url = search_tpl.format(q=quote(clean_q)) if (clean_q and search_tpl) else base_url
         return {"action": "open_url", "label": label, "url": url, "search": clean_q}
 
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError(f"Unsupported URL or website '{target}'.")
     candidate = raw
+    if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:(?!\d+(?:[/?#]|$))", candidate) and not re.match(
+        r"^https?://", candidate, re.I
+    ):
+        raise ValueError(f"Unsupported URL scheme in '{target}'.")
     if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", candidate):
         candidate = f"https://{candidate}"
     parsed = urlparse(candidate)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError(f"Unsupported URL or website '{target}'.")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid port in URL '{target}': {exc}") from exc
     host = parsed.hostname.lower()
-    if host in ("localhost", "metadata.google.internal") or "." not in host:
+    host_stripped = host.rstrip(".")
+    if (
+        not host_stripped
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in host)
+        or host_stripped in ("localhost", "metadata.google.internal")
+        or host_stripped.endswith(".localhost")
+        or "." not in host_stripped
+        or any(label == "" for label in host_stripped.split("."))
+    ):
         raise ValueError(f"Please provide a valid public website domain (got '{target}').")
     try:
-        ipaddress.ip_address(host)
+        ipaddress.ip_address(host_stripped)
         raise ValueError("Opening raw IP addresses is not supported.")
     except ValueError as exc:
         if "not supported" in str(exc):
             raise
+    try:
+        socket.inet_aton(host_stripped)
+        raise ValueError("Opening raw IP addresses is not supported.")
+    except OSError:
+        pass
     if parsed.username or parsed.password:
         raise ValueError("URLs containing credentials are blocked.")
 
     safe_url = parsed._replace(scheme="https").geturl()
-    label = host.removeprefix("www.")
+    label = host_stripped.removeprefix("www.")
     return {"action": "open_url", "label": label, "url": safe_url, "search": clean_q}
 
 
 def lookup_app_entry(app_name: str) -> tuple[str, dict[str, Any]] | None:
     """Look up a known allowlisted application entry by friendly name."""
     low = re.sub(r"[\s?.!]+$", "", (app_name or "").strip().lower())
-    low = re.sub(r"\s+(?:app|application|on\s+(?:my\s+)?(?:pc|computer|laptop|phone|mobile|device))$", "", low).strip()
+    low = re.sub(r"^the\s+", "", low).strip()
+    suffix_re = re.compile(
+        r"\s+(?:app|application|on\s+(?:my\s+)?(?:pc|computer|laptop|phone|mobile|device))$",
+        re.I,
+    )
+    while True:
+        nxt = suffix_re.sub("", low).strip()
+        if nxt == low:
+            break
+        low = nxt
     key = _APP_ALIASES.get(low, low)
     entry = APP_REGISTRY.get(key)
     return (key, entry) if entry else None
@@ -573,67 +696,120 @@ def _wmo_description(code: int) -> str:
         51: "Light drizzle",
         53: "Moderate drizzle",
         55: "Dense drizzle",
+        56: "Light freezing drizzle",
+        57: "Dense freezing drizzle",
         61: "Slight rain",
         63: "Moderate rain",
         65: "Heavy rain",
+        66: "Light freezing rain",
+        67: "Heavy freezing rain",
         71: "Slight snow",
         73: "Moderate snow",
         75: "Heavy snow",
+        77: "Snow grains",
         80: "Slight rain showers",
         81: "Moderate rain showers",
         82: "Violent rain showers",
+        85: "Slight snow showers",
+        86: "Heavy snow showers",
         95: "Thunderstorm",
+        96: "Thunderstorm with slight hail",
+        99: "Thunderstorm with heavy hail",
     }
     return mapping.get(code, f"Weather code {code}")
 
 
-def parse_due_timestamp(raw_due: str | None) -> str | None:
-    """Parse ISO timestamps or relative hints like 'in 10 minutes' / '18:30'."""
+def parse_due_timestamp(
+    raw_due: str | None,
+    now: datetime | None = None,
+    tz_name: str | None = None,
+) -> str | None:
+    """Parse ISO timestamps, 'tomorrow at 9am', '18:30', or relative hints like '1h 30m'.
+
+    Returns a UTC ISO-8601 string, or None when empty or unparseable.
+    """
     if not raw_due or not raw_due.strip():
         return None
     text = raw_due.strip()
-    now_local = datetime.now().astimezone()
+    if tz_name:
+        try:
+            target_tz = ZoneInfo(tz_name)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"Unknown timezone '{tz_name}'.") from exc
+    elif now is not None and now.tzinfo is not None:
+        target_tz = now.tzinfo
+    else:
+        target_tz = datetime.now().astimezone().tzinfo
+    if now is None:
+        now_local = datetime.now(tz=target_tz)
+    elif now.tzinfo is None:
+        now_local = now.replace(tzinfo=target_tz)
+    else:
+        now_local = now.astimezone(target_tz)
 
-    rel = re.fullmatch(
-        r"(?:in\s+)?(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)",
+    rel_body = re.sub(r"^in\s+", "", text, flags=re.I).strip()
+    unit_pat = r"(?:s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)"
+    if re.fullmatch(
+        rf"(?:\d+\s*{unit_pat}(?:\s*,?\s*(?:and\s+)?|\s+))*\d+\s*{unit_pat}",
+        rel_body,
+        flags=re.I,
+    ):
+        delta = timedelta()
+        for pm in re.finditer(rf"(\d+)\s*({unit_pat})\b", rel_body, flags=re.I):
+            amount = int(pm.group(1))
+            unit = pm.group(2).lower()
+            try:
+                if unit.startswith("s"):
+                    delta += timedelta(seconds=amount)
+                elif unit.startswith("m"):
+                    delta += timedelta(minutes=amount)
+                elif unit.startswith("h"):
+                    delta += timedelta(hours=amount)
+                else:
+                    delta += timedelta(days=amount)
+            except OverflowError:
+                return None
+        if delta.total_seconds() <= 0:
+            return None
+        try:
+            return (now_local + delta).astimezone(timezone.utc).replace(microsecond=0).isoformat()
+        except OverflowError:
+            return None
+
+    day_hm = re.fullmatch(
+        r"(?:(today|tomorrow)\s+)?(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?",
         text,
         flags=re.I,
     )
-    if rel:
-        amount = int(rel.group(1))
-        unit = rel.group(2).lower()
-        if unit.startswith("s"):
-            target = now_local + timedelta(seconds=amount)
-        elif unit.startswith("m"):
-            target = now_local + timedelta(minutes=amount)
-        elif unit.startswith("h"):
-            target = now_local + timedelta(hours=amount)
+    if day_hm and (day_hm.group(3) is not None or day_hm.group(4) is not None):
+        day_kw = (day_hm.group(1) or "").lower()
+        hour = int(day_hm.group(2))
+        minute = int(day_hm.group(3) or 0)
+        mer = (day_hm.group(4) or "").lower()
+        if mer:
+            if not (1 <= hour <= 12 and 0 <= minute <= 59):
+                return None
+            if mer == "pm" and hour < 12:
+                hour += 12
+            elif mer == "am" and hour == 12:
+                hour = 0
         else:
-            target = now_local + timedelta(days=amount)
-        return target.astimezone(timezone.utc).replace(microsecond=0).isoformat()
-
-    hm = re.fullmatch(r"(\d{1,2}):(\d{2})(?:\s*(am|pm))?", text, flags=re.I)
-    if hm:
-        hour = int(hm.group(1))
-        minute = int(hm.group(2))
-        mer = (hm.group(3) or "").lower()
-        if mer == "pm" and hour < 12:
-            hour += 12
-        elif mer == "am" and hour == 12:
-            hour = 0
-        if 0 <= hour <= 23 and 0 <= minute <= 59:
-            candidate = now_local.replace(hour=hour, minute=minute, second=0, microsecond=0)
-            if candidate <= now_local:
-                candidate += timedelta(days=1)
-            return candidate.astimezone(timezone.utc).replace(microsecond=0).isoformat()
+            if not (0 <= hour <= 23 and 0 <= minute <= 59):
+                return None
+        candidate = now_local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if day_kw == "tomorrow":
+            candidate += timedelta(days=1)
+        elif not day_kw and candidate <= now_local:
+            candidate += timedelta(days=1)
+        return candidate.astimezone(timezone.utc).replace(microsecond=0).isoformat()
 
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=now_local.tzinfo)
+            parsed = parsed.replace(tzinfo=target_tz)
         return parsed.astimezone(timezone.utc).replace(microsecond=0).isoformat()
     except ValueError:
-        return text
+        return None
 
 
 class JarvisTool(FunctionTool):
@@ -683,6 +859,7 @@ class AssistantServices:
         self.youtube_api_key: Any = None
         self.tavily_api_key: Any = None
         self.default_city: str = "Bengaluru"
+        self.cloud_runtime: bool | None = None
         self._geo_cache: dict[str, tuple[float, float, str]] = {}
 
     def get_datetime(self) -> dict[str, Any]:
@@ -884,7 +1061,10 @@ class AssistantServices:
         async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
             res = await client.get(url, headers={"User-Agent": "Jarvis-Assistant/0.1"})
             res.raise_for_status()
-            headlines = parse_rss_headlines(res.text, limit=max(1, min(int(limit), 10)))
+            try:
+                headlines = parse_rss_headlines(res.text, limit=max(1, min(int(limit), 10)))
+            except ET.ParseError as exc:
+                return {"topic": label, "headlines": [], "error": f"Invalid RSS feed XML: {exc}"}
         return {"topic": label, "headlines": headlines}
 
     async def search_images(self, query: str, limit: int = 4) -> dict[str, Any]:
@@ -987,7 +1167,7 @@ class AssistantServices:
             pref = "auto"
 
         collection, label = classify_music_query(clean_q)
-        want_shuffle = bool(shuffle) or bool(re.search(r"\bshuffle(?:d)?\b", clean_q, re.I))
+        want_shuffle = bool(shuffle) or bool(re.search(r"(?:^shuffle(?:d)?\s+|\s+shuffle(?:d)?$)", clean_q, re.I))
         route_spotify_collection = (
             (collection == "liked_songs" and pref != "youtube")
             or (collection == "playlist" and pref == "spotify")
@@ -1025,20 +1205,41 @@ class AssistantServices:
 
     @staticmethod
     def extract_youtube_video_id(raw: str) -> str:
-        """Extract an 11-character YouTube video ID from a watch, share, shorts, or embed URL."""
+        """Extract an 11-character YouTube video ID from a watch, share, shorts, live, or embed URL."""
         text = (raw or "").strip()
-        if not text:
+        if not text or any(ch.isspace() for ch in text):
             return ""
-        patterns = (
-            r"(?:https?://)?(?:www\.|m\.)?youtube\.com/watch\?(?:[^#\s]*&)?v=([A-Za-z0-9_-]{11})",
-            r"(?:https?://)?youtu\.be/([A-Za-z0-9_-]{11})",
-            r"(?:https?://)?(?:www\.|m\.)?youtube\.com/shorts/([A-Za-z0-9_-]{11})",
-            r"(?:https?://)?(?:www\.|m\.)?youtube(?:-nocookie)?\.com/embed/([A-Za-z0-9_-]{11})",
+        candidate = text if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", text) else f"https://{text}"
+        try:
+            parsed = urlparse(candidate)
+        except ValueError:
+            return ""
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return ""
+        if parsed.username or parsed.password:
+            return ""
+        host = parsed.hostname.lower().rstrip(".")
+        id_re = re.compile(r"[A-Za-z0-9_-]{11}")
+        segs = [s for s in parsed.path.split("/") if s]
+        if host == "youtu.be":
+            if segs and id_re.fullmatch(segs[0]):
+                return segs[0]
+            return ""
+        is_yt_host = (
+            host == "youtube.com"
+            or host.endswith(".youtube.com")
+            or host == "youtube-nocookie.com"
+            or host.endswith(".youtube-nocookie.com")
         )
-        for pat in patterns:
-            m = re.search(pat, text)
-            if m:
-                return m.group(1)
+        if not is_yt_host:
+            return ""
+        if parsed.path.rstrip("/") == "/watch":
+            vals = parse_qs(parsed.query).get("v") or []
+            if vals and id_re.fullmatch(vals[0]):
+                return vals[0]
+            return ""
+        if len(segs) >= 2 and segs[0] in ("shorts", "embed", "live") and id_re.fullmatch(segs[1]):
+            return segs[1]
         return ""
 
     async def _search_youtube_videos(self, query: str, yt_key_val: str = "", limit: int = 6) -> list[dict[str, str]]:
@@ -1220,21 +1421,62 @@ class AssistantServices:
 
     async def fetch_url(self, url: str) -> dict[str, Any]:
         """Fetch a public http(s) web page and extract readable text (SSRF-protected)."""
-        safe_url = validate_public_url(url)
+        max_bytes = 512 * 1024
+        max_redirects = 5
+        current_url = url
         async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
-            res = await client.get(
-                safe_url,
-                headers={"User-Agent": "Jarvis-Assistant/0.1"},
-            )
-            res.raise_for_status()
-            content_type = res.headers.get("content-type", "")
-            raw = res.text[:100_000]
-            text = strip_html(raw) if "html" in content_type.lower() else raw
-            return {
-                "url": safe_url,
-                "status": res.status_code,
-                "content_preview": text[:4000],
-            }
+            for _ in range(max_redirects + 1):
+                safe_url, host, port, validated_ips = await asyncio.to_thread(
+                    _resolve_and_validate_public_ips,
+                    current_url,
+                )
+                parsed = urlparse(safe_url)
+                default_port = 443 if parsed.scheme == "https" else 80
+                bare_host = f"[{host}]" if ":" in host else host
+                host_header = bare_host if port == default_port else f"{bare_host}:{port}"
+                headers = {"Host": host_header, "User-Agent": "Jarvis-Assistant/0.1"}
+                extensions = {"sni_hostname": host} if parsed.scheme == "https" else {}
+
+                last_err: Exception | None = None
+                redirect_target: str | None = None
+                for pinned_ip in validated_ips[:3]:
+                    ip_host = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+                    pinned_netloc = ip_host if port == default_port else f"{ip_host}:{port}"
+                    pinned_url = parsed._replace(netloc=pinned_netloc).geturl()
+                    try:
+                        async with client.stream("GET", pinned_url, headers=headers, extensions=extensions) as res:
+                            if res.status_code in (301, 302, 303, 307, 308) and res.headers.get("location"):
+                                redirect_target = urljoin(safe_url, res.headers["location"])
+                                break
+                            res.raise_for_status()
+                            content_type = res.headers.get("content-type", "")
+                            encoding = res.encoding or "utf-8"
+                            buf = bytearray()
+                            async for chunk in res.aiter_bytes():
+                                remaining = max_bytes - len(buf)
+                                if remaining <= 0:
+                                    break
+                                buf.extend(chunk[:remaining])
+                                if len(buf) >= max_bytes:
+                                    break
+                            raw = bytes(buf).decode(encoding, errors="replace")[:100_000]
+                            text = strip_html(raw) if "html" in content_type.lower() else raw
+                            return {
+                                "url": safe_url,
+                                "status": res.status_code,
+                                "content_preview": text[:4000],
+                            }
+                    except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                        last_err = exc
+                        continue
+
+                if redirect_target is not None:
+                    current_url = redirect_target
+                    continue
+                if last_err is not None:
+                    raise last_err
+                raise ValueError(f"Could not connect to host '{host}'.")
+        raise ValueError("Too many redirects.")
 
     def remember_fact(self, fact: str, category: str = "general") -> dict[str, Any]:
         """Store a personal fact, preference, or detail in persistent long-term memory."""
@@ -1261,8 +1503,13 @@ class AssistantServices:
         return {"deleted": self.store.delete_note(note_id), "id": note_id}
 
     def add_reminder(self, text: str, due: str = "") -> dict[str, Any]:
-        """Create a reminder. `due` accepts ISO datetime, '18:30', or 'in 15 minutes'."""
-        parsed_due = parse_due_timestamp(due) if due else None
+        """Create a reminder. `due` accepts ISO datetime, '18:30', 'tomorrow at 9am', or 'in 15 minutes'."""
+        due_clean = (due or "").strip()
+        parsed_due = parse_due_timestamp(due_clean) if due_clean else None
+        if due_clean and parsed_due is None:
+            raise ValueError(
+                f"Could not understand reminder time '{due_clean}'. Use ISO datetime, '18:30', 'tomorrow at 9am', or 'in 15 minutes'."
+            )
         return self.store.add_reminder(text=text, due_at=parsed_due)
 
     def list_reminders(self) -> list[dict[str, Any]]:
@@ -1318,7 +1565,8 @@ class AssistantServices:
         scheme_url = str(entry.get("scheme_url") or "")
         web_url = str(entry.get("web_url") or "")
 
-        is_cloud = bool(os.getenv("K_SERVICE"))
+        is_multi_user = os.getenv("JARVIS_MULTI_USER", "").strip().lower() in ("1", "true", "yes")
+        is_cloud = bool(self.cloud_runtime) or bool(os.getenv("K_SERVICE")) or is_multi_user
         allow_local = os.getenv("JARVIS_ALLOW_LOCAL_APPS", "1").strip().lower() not in ("0", "false", "no")
         launched = False
 
@@ -1331,9 +1579,12 @@ class AssistantServices:
                     cmd = list(entry["win32"])
                     if cmd[0].endswith(":"):
                         os.startfile(cmd[0])  # type: ignore[attr-defined]
+                        launched = True
                     else:
-                        subprocess.Popen(cmd)
-                    launched = True
+                        exe = cmd[0]
+                        resolved = shutil.which(exe) or (shutil.which("code.cmd") if exe.lower() == "code" else None)
+                        subprocess.Popen([resolved or exe, *cmd[1:]])
+                        launched = True
                 elif sys.platform.startswith("linux") and (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
                     candidates = entry.get("linux") or []
                     for exe in candidates:
@@ -1421,8 +1672,11 @@ def build_toolkit(
     mcp_config_path: Path | None = None,
     *,
     include_workspace_tools: bool = True,
+    cloud_runtime: bool | None = None,
 ) -> Toolkit:
     """Build the AgentScope 2.0 Toolkit with Jarvis tools, and optionally coding/task builtins."""
+    if cloud_runtime is not None:
+        services.cloud_runtime = cloud_runtime
     tools = [
         JarvisTool(services.get_datetime, is_read_only=True, auto_allow=True),
         JarvisTool(services.get_system_stats, is_read_only=True, auto_allow=True),

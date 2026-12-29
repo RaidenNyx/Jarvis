@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from dataclasses import dataclass
 import hashlib
 import io
+import re
 from typing import Any
 import wave
 
@@ -14,6 +16,8 @@ from agentscope.credential import DashScopeCredential
 from agentscope.tts import DashScopeTTSModel
 
 from .config import CLOUD_VOICE_CATALOG, JarvisConfig, VOICE_LANGUAGE_MAP, VOICE_PRESETS
+
+_VOICE_LANGUAGE_CI_MAP: dict[str, str] = {k.lower(): k for k in VOICE_LANGUAGE_MAP}
 
 _GEMINI_TTS_CLIENTS: dict[str, Any] = {}
 _GEMINI_VOICE_IDS: dict[str, str] = {
@@ -38,6 +42,58 @@ def _pcm16_to_wav(pcm_bytes: bytes, sample_rate: int = 24000, channels: int = 1)
         wf.setframerate(sample_rate)
         wf.writeframes(pcm_bytes)
     return buf.getvalue()
+
+
+def _parse_pcm_params(mime_type: str) -> tuple[int, int]:
+    """Parse sample rate and channel count from a PCM/L16 MIME type string."""
+    sample_rate = 24000
+    channels = 1
+    m_rate = re.search(r"\brate\s*=\s*(\d+)", mime_type, re.I)
+    if m_rate:
+        parsed_rate = int(m_rate.group(1))
+        if 8000 <= parsed_rate <= 192000:
+            sample_rate = parsed_rate
+    m_ch = re.search(r"\bchannels\s*=\s*(\d+)", mime_type, re.I)
+    if m_ch:
+        parsed_ch = int(m_ch.group(1))
+        if 1 <= parsed_ch <= 8:
+            channels = parsed_ch
+    return sample_rate, channels
+
+
+def _call_dashscope_tts_sync(
+    api_key: str,
+    model: str,
+    voice: str,
+    text: str,
+    base_url: str | None = None,
+) -> Any:
+    """Run DashScope's synchronous MultiModalConversation TTS call off the event loop."""
+    import dashscope
+
+    cred_kwargs: dict[str, Any] = {}
+    if base_url:
+        cred_kwargs["base_url"] = base_url
+    cred = DashScopeCredential(
+        id="jarvis-dashscope-tts",
+        name="Jarvis DashScope TTS",
+        api_key=api_key,
+        **cred_kwargs,
+    )
+    tts = DashScopeTTSModel(
+        credential=cred,
+        model=model,
+        parameters=DashScopeTTSModel.Parameters(voice=voice),
+        stream=False,
+    )
+    response = dashscope.MultiModalConversation.call(
+        model=tts.model,
+        api_key=tts.credential.api_key.get_secret_value(),
+        text=text,
+        voice=tts.parameters.voice,
+        stream=True,
+    )
+    return tts._aggregate_sync(response)
 
 
 def _get_gemini_tts_client(api_key: str) -> Any:
@@ -66,7 +122,8 @@ def resolve_tts_profile(
     preset_id = str(preset_info["id"])
 
     raw_lang = (language or config.voice_language or "auto").strip()
-    lang_info = VOICE_LANGUAGE_MAP.get(raw_lang) or VOICE_LANGUAGE_MAP["auto"]
+    norm_lang = _VOICE_LANGUAGE_CI_MAP.get(raw_lang.lower(), "auto")
+    lang_info = VOICE_LANGUAGE_MAP.get(norm_lang) or VOICE_LANGUAGE_MAP["auto"]
     lang_code = lang_info["code"]
 
     explicit_voice = (voice_id if voice_id is not None else config.cloud_tts_voice or "").strip()
@@ -97,6 +154,16 @@ def resolve_tts_profile(
             else str(preset_info["openai_voice"])
         )
 
+    if (
+        explicit_voice
+        and explicit_lower not in _GEMINI_VOICE_IDS
+        and explicit_lower not in _OPENAI_VOICE_IDS
+    ):
+        dashscope_voice = explicit_voice
+    else:
+        preset_ds = str(preset_info.get("dashscope_voice") or "").strip()
+        dashscope_voice = preset_ds or (config.dashscope_tts_voice or "Cherry").strip() or "Cherry"
+
     style = str(preset_info["style"])
     if lang_code != "auto":
         style = f"{style}, speaking naturally in {lang_info['label']}"
@@ -111,6 +178,7 @@ def resolve_tts_profile(
         "whisper_language": lang_info["whisper"],
         "gemini_voice": gemini_voice,
         "openai_voice": openai_voice,
+        "dashscope_voice": dashscope_voice,
         "style": style,
     }
 
@@ -157,6 +225,87 @@ _EDGE_PRESET_PROSODY: dict[str, tuple[str, str]] = {
     "warm": ("+0%", "+0Hz"),
 }
 
+_EN_STOPWORDS = frozenset({
+    "the", "is", "are", "and", "you", "your", "have", "that", "this",
+    "with", "for", "from", "good", "hello", "sir", "here", "what",
+    "when", "will", "not", "can", "was", "were", "please", "thank",
+    "thanks", "how", "today", "there", "yes", "sure", "okay", "day",
+})
+
+_LATIN_STOPWORDS: dict[str, frozenset[str]] = {
+    "es-ES": frozenset({
+        "el", "la", "los", "las", "una", "que", "de", "en", "es", "por",
+        "para", "con", "hola", "gracias", "buenos", "buenas", "cómo",
+        "estás", "está", "qué", "sí", "muy", "también", "pero", "ahora",
+        "claro", "señor", "hoy", "tarde", "días", "noches", "hasta",
+    }),
+    "fr-FR": frozenset({
+        "le", "la", "les", "des", "une", "est", "et", "que", "qui",
+        "pour", "dans", "pas", "vous", "bonjour", "merci", "oui", "avec",
+        "sur", "plus", "très", "mais", "je", "tu", "nous", "suis",
+        "bien", "comment", "ça", "allez", "soir", "salut", "toujours",
+    }),
+    "de-DE": frozenset({
+        "der", "die", "das", "und", "ist", "ein", "eine", "ich", "nicht",
+        "sie", "wir", "zu", "auf", "mit", "für", "wie", "hallo", "danke",
+        "guten", "bitte", "aber", "auch", "noch", "sind", "kann", "werden",
+        "sehr", "schön", "morgen", "tag", "abend", "ja", "dir", "geht",
+    }),
+    "pt-BR": frozenset({
+        "os", "as", "não", "uma", "que", "você", "para", "com", "por",
+        "olá", "obrigado", "obrigada", "bom", "dia", "tudo", "bem",
+        "está", "estou", "como", "muito", "mais", "mas", "sim", "também",
+        "isso", "meu", "seu", "boa", "noite", "tarde", "oi", "fazer",
+    }),
+    "it-IT": frozenset({
+        "il", "lo", "gli", "le", "una", "che", "di", "non", "per", "con",
+        "ciao", "grazie", "buongiorno", "buonasera", "come", "stai", "sono",
+        "molto", "anche", "bene", "tutto", "questo", "questa", "prego",
+        "buona", "sì", "oggi", "molti", "va", "posso", "aiutarti",
+    }),
+    "id-ID": frozenset({
+        "yang", "dan", "tidak", "ada", "untuk", "dengan", "saya", "kamu",
+        "anda", "ini", "itu", "halo", "terima", "kasih", "selamat", "pagi",
+        "siang", "malam", "baik", "bisa", "akan", "sudah", "dari", "ke",
+        "juga", "apa", "kabar", "bagaimana", "tolong", "maaf", "sore",
+    }),
+}
+
+
+def _detect_latin_language(text: str) -> str:
+    low = text.lower()
+    words = re.findall(r"[^\W\d_]+", low, flags=re.UNICODE)
+    if not words:
+        return "en-GB"
+
+    scores: dict[str, float] = {code: 0.0 for code in _LATIN_STOPWORDS}
+
+    # Distinctive diacritics and punctuation
+    if any(ch in low for ch in ("ñ", "¿", "¡")):
+        scores["es-ES"] += 3.0
+    if "ß" in low:
+        scores["de-DE"] += 4.0
+    if any(ch in low for ch in ("ä", "ö", "ü")):
+        scores["de-DE"] += 2.0
+    if any(ch in low for ch in ("ã", "õ")):
+        scores["pt-BR"] += 3.0
+    if any(ch in low for ch in ("œ", "è", "ê", "ë", "î", "ï", "û")):
+        scores["fr-FR"] += 1.5
+    if "ç" in low:
+        scores["fr-FR"] += 1.0
+        scores["pt-BR"] += 1.0
+    if any(ch in low for ch in ("ì", "ò")):
+        scores["it-IT"] += 1.5
+
+    en_hits = sum(1 for w in words if w in _EN_STOPWORDS)
+    for code, stopwords in _LATIN_STOPWORDS.items():
+        scores[code] += sum(1.0 for w in words if w in stopwords)
+
+    best_code, best_score = max(scores.items(), key=lambda item: item[1])
+    if best_score >= 2.0 and best_score > en_hits:
+        return best_code
+    return "en-GB"
+
 
 def _resolve_edge_voice(text: str, lang_code: str, preferred_gender: str, preset_id: str) -> tuple[str, str, str]:
     code = lang_code
@@ -179,7 +328,7 @@ def _resolve_edge_voice(text: str, lang_code: str, preferred_gender: str, preset
         elif any("\u0400" <= ch <= "\u04ff" for ch in text):
             code = "ru-RU"
         else:
-            code = "en-GB"
+            code = _detect_latin_language(text)
     male_v, female_v = _EDGE_VOICE_BY_LANG_GENDER.get(code, _EDGE_VOICE_BY_LANG_GENDER["en-GB"])
     voice = male_v if preferred_gender == "male" else female_v
     rate, pitch = _EDGE_PRESET_PROSODY.get(preset_id, ("+0%", "+0Hz"))
@@ -271,7 +420,12 @@ async def synthesize_speech(
                     audio_bytes = base64.b64decode(raw_data) if isinstance(raw_data, str) else bytes(raw_data)
                     mime = str(getattr(inline, "mime_type", "") or "audio/wav").lower()
                     if "pcm" in mime or "l16" in mime:
-                        audio_bytes = _pcm16_to_wav(audio_bytes)
+                        sample_rate, channels = _parse_pcm_params(mime)
+                        audio_bytes = _pcm16_to_wav(
+                            audio_bytes,
+                            sample_rate=sample_rate,
+                            channels=channels,
+                        )
                         mime = "audio/wav"
                     elif mime.startswith("audio/x-wav"):
                         mime = "audio/wav"
@@ -306,21 +460,14 @@ async def synthesize_speech(
             )
 
     if active_backend == "dashscope" and config.dashscope_api_key:
-        cred_kwargs = {}
-        if config.dashscope_base_url:
-            cred_kwargs["base_url"] = config.dashscope_base_url
-        cred = DashScopeCredential(
-            id="jarvis-dashscope-tts",
-            name="Jarvis DashScope TTS",
-            api_key=config.dashscope_api_key,
-            **cred_kwargs,
+        resp = await asyncio.to_thread(
+            _call_dashscope_tts_sync,
+            config.dashscope_api_key.get_secret_value(),
+            config.dashscope_tts_model,
+            str(profile["dashscope_voice"]),
+            spoken,
+            config.dashscope_base_url,
         )
-        tts = DashScopeTTSModel(
-            credential=cred,
-            model=config.dashscope_tts_model,
-            stream=False,
-        )
-        resp = await tts.synthesize(spoken, voice=config.dashscope_tts_voice)
         if resp.content and getattr(resp.content, "source", None):
             source = resp.content.source
             data_b64 = getattr(source, "data", None)
@@ -350,7 +497,8 @@ async def transcribe_audio(
     if not audio_bytes:
         raise ValueError("Uploaded audio is empty.")
 
-    lang_key = (language or config.voice_language or "auto").strip()
+    raw_lang = (language or config.voice_language or "auto").strip()
+    lang_key = _VOICE_LANGUAGE_CI_MAP.get(raw_lang.lower(), "auto")
     whisper_lang = (VOICE_LANGUAGE_MAP.get(lang_key) or {}).get("whisper", "")
     data: dict[str, str] = {"model": "whisper-1"}
     if whisper_lang:

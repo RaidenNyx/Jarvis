@@ -35,12 +35,25 @@
   let elMinRestore;
   let elMinClose;
 
+  const YT_ORIGINS = new Set([
+    "https://www.youtube.com",
+    "https://www.youtube-nocookie.com",
+  ]);
+
   function isValidVideoId(id) {
     return typeof id === "string" && /^[A-Za-z0-9_-]{11}$/.test(id);
   }
 
   function currentVideo() {
     return playerState.queue[playerState.index] || null;
+  }
+
+  function pauseOtherMusic() {
+    try {
+      window.JarvisMusic?.control?.("pause");
+    } catch {
+      // ignore
+    }
   }
 
   function sendYouTubeCmd(func, args = []) {
@@ -55,11 +68,79 @@
     }
   }
 
+  function sendYouTubeHandshake() {
+    if (!elIframe?.contentWindow || !elIframe.src || elIframe.src === "about:blank") return;
+    try {
+      elIframe.contentWindow.postMessage(
+        JSON.stringify({ event: "listening", id: "jarvis-video" }),
+        "https://www.youtube.com",
+      );
+    } catch {
+      // ignore cross-origin postMessage restrictions
+    }
+  }
+
+  function syncYouTubePlayerState(st, { pauseMusicOnPlay = false } = {}) {
+    if (st === 1 || st === 3) {
+      if (pauseMusicOnPlay && st === 1) pauseOtherMusic();
+      if (playerState.isPaused) {
+        playerState.isPaused = false;
+        return true;
+      }
+    } else if (st === 2 || st === 0 || st === 5) {
+      if (!playerState.isPaused) {
+        playerState.isPaused = true;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function handleYouTubeMessage(event) {
+    if (!playerState.open || !elIframe?.contentWindow) return;
+    if (!YT_ORIGINS.has(event.origin)) return;
+    if (event.source !== elIframe.contentWindow) return;
+
+    let msg = event.data;
+    if (typeof msg === "string") {
+      try {
+        msg = JSON.parse(msg);
+      } catch {
+        return;
+      }
+    }
+    if (!msg || typeof msg !== "object") return;
+
+    let changed = false;
+    if (msg.event === "onStateChange" && typeof msg.info === "number") {
+      changed = syncYouTubePlayerState(msg.info, { pauseMusicOnPlay: true });
+    } else if (
+      (msg.event === "infoDelivery" || msg.event === "initialDelivery") &&
+      msg.info &&
+      typeof msg.info === "object"
+    ) {
+      if (typeof msg.info.playerState === "number") {
+        changed = syncYouTubePlayerState(msg.info.playerState, {
+          pauseMusicOnPlay: msg.event === "infoDelivery",
+        });
+      }
+      if (typeof msg.info.muted === "boolean" && playerState.isMuted !== msg.info.muted) {
+        playerState.isMuted = msg.info.muted;
+        changed = true;
+      }
+    }
+    if (changed) syncModeUI();
+  }
+
   function syncModeUI() {
     if (!elShell) return;
+    const hideShell = !playerState.open || playerState.mode === "minimized";
     elShell.dataset.mode = playerState.mode;
     elShell.hidden = !playerState.open;
-    elShell.setAttribute("aria-hidden", String(!playerState.open || playerState.mode === "minimized"));
+    elShell.setAttribute("aria-hidden", String(hideShell));
+    elShell.inert = hideShell;
+    if (hideShell) elShell.setAttribute("inert", "");
+    else elShell.removeAttribute("inert");
     if (elBackdrop) {
       elBackdrop.hidden = !(playerState.open && playerState.mode === "maximized");
     }
@@ -97,14 +178,10 @@
     if (!vid || !isValidVideoId(vid.id)) return;
 
     // Pause music playback so audio streams never overlap
-    try {
-      window.JarvisMusic?.control?.("pause");
-    } catch {
-      // ignore
-    }
+    pauseOtherMusic();
 
     playerState.open = true;
-    playerState.isPaused = false;
+    playerState.isPaused = !autoplay;
     if (elTitle) elTitle.textContent = vid.title || "YouTube Video";
     if (elSub) {
       const bits = [vid.channel, vid.duration].filter(Boolean);
@@ -147,6 +224,7 @@
   }
 
   function playNow(payload) {
+    playerState.pendingPlay = null;
     const list = Array.isArray(payload?.videos)
       ? payload.videos.filter((v) => isValidVideoId(v?.id))
       : [];
@@ -159,11 +237,13 @@
   }
 
   function closePlayer() {
+    playerState.pendingPlay = null;
     playerState.open = false;
     playerState.mode = "normal";
     playerState.queue = [];
     playerState.index = 0;
     playerState.isPaused = false;
+    playerState.isMuted = false;
     if (elIframe) elIframe.src = "about:blank";
     syncModeUI();
   }
@@ -202,6 +282,7 @@
       return;
     }
     if (cmd === "resume") {
+      pauseOtherMusic();
       sendYouTubeCmd("playVideo");
       playerState.isPaused = false;
       syncModeUI();
@@ -253,6 +334,7 @@
     elMinRestore = $("btn-video-min-restore");
     elMinClose = $("btn-video-min-close");
 
+    elIframe?.addEventListener("load", sendYouTubeHandshake);
     elBtnPlay?.addEventListener("click", () => control(playerState.isPaused ? "resume" : "pause"));
     elMinPlay?.addEventListener("click", () => control(playerState.isPaused ? "resume" : "pause"));
     elBtnMute?.addEventListener("click", () => control(playerState.isMuted ? "unmute" : "mute"));
@@ -265,11 +347,18 @@
     elMinClose?.addEventListener("click", closePlayer);
     elBackdrop?.addEventListener("click", () => setMode("normal"));
 
-    window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && playerState.open && playerState.mode === "maximized") {
-        setMode("normal");
-      }
-    });
+    window.addEventListener("message", handleYouTubeMessage);
+    window.addEventListener(
+      "keydown",
+      (e) => {
+        if (e.key === "Escape" && playerState.open && playerState.mode === "maximized") {
+          e.preventDefault();
+          e.stopPropagation();
+          setMode("normal");
+        }
+      },
+      true,
+    );
 
     syncModeUI();
   }
@@ -277,6 +366,9 @@
   window.JarvisVideo = {
     queuePlay: (payload) => {
       playerState.pendingPlay = payload;
+    },
+    clearPending: () => {
+      playerState.pendingPlay = null;
     },
     flushPending: () => {
       if (playerState.pendingPlay) {
@@ -290,6 +382,7 @@
     control,
     setMode,
     isOpen: () => playerState.open,
+    isMaximized: () => playerState.open && playerState.mode === "maximized",
   };
 
   if (document.readyState === "loading") {

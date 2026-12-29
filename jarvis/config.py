@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from dotenv import load_dotenv, set_key, unset_key
 from pydantic import BaseModel, Field, SecretStr
@@ -63,6 +64,7 @@ VOICE_LANGUAGE_OPTIONS: tuple[dict[str, str], ...] = (
     {"code": "id-ID", "label": "Indonesian (Bahasa Indonesia)", "whisper": "id"},
 )
 VOICE_LANGUAGE_MAP: dict[str, dict[str, str]] = {item["code"]: item for item in VOICE_LANGUAGE_OPTIONS}
+_VOICE_LANGUAGE_CI_MAP: dict[str, str] = {code.lower(): code for code in VOICE_LANGUAGE_MAP}
 
 VOICE_PRESETS: dict[str, dict[str, Any]] = {
     "jarvis": {
@@ -196,6 +198,9 @@ API_KEY_ENV_MAP: dict[str, str] = {
     "deepseek": "DEEPSEEK_API_KEY",
     "youtube": "YOUTUBE_API_KEY",
 }
+_LLM_API_KEY_PROVIDERS: frozenset[str] = frozenset(
+    {"openai", "anthropic", "gemini", "dashscope", "deepseek"},
+)
 
 
 def _clean_secret(val: str | None) -> SecretStr | None:
@@ -209,6 +214,30 @@ def _sanitize_env_value(val: str) -> str:
     if any(ch in val for ch in ("\r", "\n", "\x00")):
         raise ValueError("Configuration values must not contain newlines.")
     return val.strip()
+
+
+def _parse_port(raw: str | None, default: int = 8000) -> int:
+    if raw is None:
+        return default
+    cleaned = raw.strip()
+    if not cleaned:
+        return default
+    try:
+        val = int(cleaned)
+    except ValueError:
+        return default
+    return val if 1 <= val <= 65535 else default
+
+
+def _validate_timezone(raw: str | None) -> str:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return ""
+    try:
+        ZoneInfo(cleaned)
+    except (ZoneInfoNotFoundError, ValueError):
+        return ""
+    return cleaned
 
 
 class JarvisConfig(BaseModel):
@@ -247,6 +276,7 @@ class JarvisConfig(BaseModel):
     wake_word: str = "jarvis"
     user_name: str = "Sir"
     user_city: str = "Bengaluru"
+    user_timezone: str = ""
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1, le=65535)
     permission_mode: PermissionModeName = "default"
@@ -289,8 +319,7 @@ class JarvisConfig(BaseModel):
             raw_stt = "auto"
 
         raw_lang = (os.getenv("JARVIS_VOICE_LANGUAGE") or "auto").strip()
-        if raw_lang not in VOICE_LANGUAGE_MAP:
-            raw_lang = "auto"
+        raw_lang = _VOICE_LANGUAGE_CI_MAP.get(raw_lang.lower(), "auto")
 
         raw_preset = (os.getenv("JARVIS_VOICE_PRESET") or "jarvis").strip().lower()
         if raw_preset not in VOICE_PRESETS:
@@ -314,8 +343,7 @@ class JarvisConfig(BaseModel):
             else (resolved_workspace / "mcp.json")
         )
 
-        env_port = os.getenv("JARVIS_PORT")
-        resolved_port = port if port is not None else (int(env_port) if env_port else 8000)
+        resolved_port = port if port is not None else _parse_port(os.getenv("JARVIS_PORT"))
 
         return cls(
             provider=raw_provider,  # type: ignore[arg-type]
@@ -347,6 +375,7 @@ class JarvisConfig(BaseModel):
             wake_word=(os.getenv("JARVIS_WAKE_WORD") or "jarvis").strip().lower(),
             user_name=(os.getenv("JARVIS_USER_NAME") or "Sir").strip(),
             user_city=(os.getenv("JARVIS_USER_CITY") or "Bengaluru").strip() or "Bengaluru",
+            user_timezone=_validate_timezone(os.getenv("JARVIS_USER_TIMEZONE")),
             host=(host or os.getenv("JARVIS_HOST") or "127.0.0.1").strip(),
             port=resolved_port,
             permission_mode=raw_perm,  # type: ignore[arg-type]
@@ -433,21 +462,36 @@ class JarvisConfig(BaseModel):
         backup = {name: getattr(self, name) for name in type(self).model_fields}
         env_changes: dict[str, str] = {}
         env_unset: list[str] = []
+        env_existed = False
+        env_prev_bytes: bytes | None = None
+        env_touched = False
         try:
             self._apply_updates_inner(updates, env_changes, env_unset)
+            if persist and (env_changes or env_unset):
+                env_existed = self.env_file_path.exists()
+                if env_existed:
+                    env_prev_bytes = self.env_file_path.read_bytes()
+                env_touched = True
+                self.env_file_path.parent.mkdir(parents=True, exist_ok=True)
+                if not env_existed:
+                    self.env_file_path.touch(mode=0o600)
+                for k, v in env_changes.items():
+                    set_key(str(self.env_file_path), k, v)
+                for k in dict.fromkeys(env_unset):
+                    if k not in env_changes:
+                        unset_key(str(self.env_file_path), k)
         except Exception:
             for name, val in backup.items():
                 setattr(self, name, val)
+            if env_touched:
+                try:
+                    if env_existed and env_prev_bytes is not None:
+                        self.env_file_path.write_bytes(env_prev_bytes)
+                    elif not env_existed and self.env_file_path.exists():
+                        self.env_file_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
             raise
-
-        if persist and (env_changes or env_unset):
-            self.env_file_path.parent.mkdir(parents=True, exist_ok=True)
-            if not self.env_file_path.exists():
-                self.env_file_path.touch(mode=0o600)
-            for k, v in env_changes.items():
-                set_key(str(self.env_file_path), k, v)
-            for k in env_unset:
-                unset_key(str(self.env_file_path), k)
 
     def _apply_updates_inner(
         self,
@@ -529,9 +573,10 @@ class JarvisConfig(BaseModel):
             env_changes["JARVIS_STT_PROVIDER"] = stt
 
         if "voice_language" in updates and updates["voice_language"] is not None:
-            lang = str(updates["voice_language"]).strip() or "auto"
-            if lang not in VOICE_LANGUAGE_MAP:
-                raise ValueError(f"Unsupported voice language: {lang}")
+            raw_lang = str(updates["voice_language"]).strip() or "auto"
+            lang = _VOICE_LANGUAGE_CI_MAP.get(raw_lang.lower())
+            if lang is None:
+                raise ValueError(f"Unsupported voice language: {raw_lang}")
             self.voice_language = lang
             env_changes["JARVIS_VOICE_LANGUAGE"] = lang
 
@@ -559,6 +604,17 @@ class JarvisConfig(BaseModel):
             if val:
                 self.user_city = val[:80]
                 env_changes["JARVIS_USER_CITY"] = self.user_city
+
+        if "user_timezone" in updates and updates["user_timezone"] is not None:
+            raw_tz = _sanitize_env_value(str(updates["user_timezone"]))
+            if not raw_tz:
+                self.user_timezone = ""
+                unset.append("JARVIS_USER_TIMEZONE")
+            else:
+                validated_tz = _validate_timezone(raw_tz)
+                if validated_tz:
+                    self.user_timezone = validated_tz
+                    env_changes["JARVIS_USER_TIMEZONE"] = validated_tz
 
         if "openai_tts_voice" in updates and updates["openai_tts_voice"]:
             val = _sanitize_env_value(str(updates["openai_tts_voice"]))
@@ -649,10 +705,15 @@ class JarvisConfig(BaseModel):
             if self.provider == "auto" and requested_key_provider == "auto":
                 self.provider = key_provider  # type: ignore[assignment]
                 env_changes["JARVIS_PROVIDER"] = key_provider
-            # If user supplied a new key without specifying a model, clear any stale
-            # model from a previous provider.
-            if updates.get("model") is None or not str(updates.get("model")).strip():
+            # If user supplied a new LLM key without specifying a model, clear any stale
+            # model from a previous provider both in memory and in .env.
+            if (
+                key_provider in _LLM_API_KEY_PROVIDERS
+                and (updates.get("model") is None or not str(updates.get("model")).strip())
+            ):
                 self.model = None
+                if "JARVIS_MODEL" not in unset:
+                    unset.append("JARVIS_MODEL")
 
     def public_dict(self) -> dict[str, Any]:
         """Return a safe, secret-free dictionary suitable for the HUD API."""
@@ -696,6 +757,7 @@ class JarvisConfig(BaseModel):
             "wake_word": self.wake_word,
             "user_name": self.user_name,
             "user_city": self.user_city,
+            "user_timezone": self.user_timezone,
             "permission_mode": self.permission_mode,
             "workspace_dir": str(self.workspace_dir),
             "default_models": DEFAULT_MODELS,

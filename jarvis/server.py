@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import secrets
 import time
@@ -41,49 +42,108 @@ _SID_COOKIE = "jarvis_sid"
 _SID_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 _MAX_ISOLATED_SESSIONS = 32
 _SESSION_COOKIE_MAX_AGE = 60 * 60 * 24 * 30  # 30 days
+_MAX_STT_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 
 
-def _is_same_origin(headers: Any) -> bool:
-    """Allow requests with no Origin header or matching Host/X-Forwarded-Host."""
+class _SessionCapacityError(RuntimeError):
+    """Raised when all isolated session slots are occupied by active clients."""
+
+
+def _normalize_host_port(netloc: str, scheme: str) -> tuple[str, int] | None:
+    if not netloc or "@" in netloc or any(ch.isspace() for ch in netloc):
+        return None
+    try:
+        parsed = urlparse(f"{scheme}://{netloc}")
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+    except ValueError:
+        return None
+    if not host:
+        return None
+    default_port = 443 if scheme == "https" else 80
+    return (host, port if port is not None else default_port)
+
+
+def _is_same_origin(headers: Any, request_scheme: str | None = None) -> bool:
+    """Allow requests with no Origin header or matching scheme and Host/X-Forwarded-Host."""
     origin = (headers.get("origin") or "").strip()
     if not origin:
         return True
-    parsed = urlparse(origin)
-    origin_host = (parsed.netloc or "").lower()
-    if not origin_host:
+    try:
+        parsed = urlparse(origin)
+        origin_scheme = (parsed.scheme or "").lower()
+        _ = parsed.port
+    except ValueError:
         return False
-    allowed: set[str] = set()
+    if origin_scheme not in ("http", "https") or not parsed.netloc:
+        return False
+    if parsed.username or parsed.password:
+        return False
+    origin_hp = _normalize_host_port(parsed.netloc, origin_scheme)
+    if origin_hp is None:
+        return False
+
+    fwd_proto = (headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    if fwd_proto in ("http", "https"):
+        expected_scheme = fwd_proto
+    elif request_scheme:
+        req_s = request_scheme.lower()
+        expected_scheme = {"ws": "http", "wss": "https"}.get(req_s, req_s)
+        if expected_scheme not in ("http", "https"):
+            return False
+    else:
+        expected_scheme = ""
+
+    if expected_scheme and origin_scheme != expected_scheme:
+        return False
+
+    compare_scheme = expected_scheme or origin_scheme
+    allowed: set[tuple[str, int]] = set()
     for h in ("host", "x-forwarded-host"):
         raw = (headers.get(h) or "").split(",")[0].strip().lower()
         if raw:
-            allowed.add(raw)
-    return origin_host in allowed if allowed else False
+            hp = _normalize_host_port(raw, compare_scheme)
+            if hp is not None:
+                allowed.add(hp)
+    return origin_hp in allowed if allowed else False
+
+
+def _is_https_conn(conn: Any) -> bool:
+    scheme = (getattr(getattr(conn, "url", None), "scheme", "") or "").lower()
+    if scheme in ("https", "wss"):
+        return True
+    proto = (conn.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    return proto == "https"
 
 
 def _is_https_request(request: Request) -> bool:
-    if request.url.scheme == "https":
-        return True
-    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
-    return proto == "https"
+    return _is_https_conn(request)
 
 
 def _parse_retry_after_seconds(raw_err: str) -> int:
     """Extract RetryInfo/retry-in duration from cloud TTS quota errors (clamped 60s..24h)."""
-    m = re.search(r"retryDelay['\"]?\s*[:=]\s*['\"]?(\d+)(?:\.\d+)?s", raw_err)
+    m = re.search(r"retryDelay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)\s*(ms|s)\b", raw_err, re.I)
     if m:
-        return max(60, min(86400, int(m.group(1))))
+        val = float(m.group(1))
+        secs = val / 1000.0 if m.group(2).lower() == "ms" else val
+        return max(60, min(86400, int(secs)))
     m2 = re.search(
-        r"retry in\s+(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+(?:\.\d+)?)\s*s)?",
+        r"retry in\s+"
+        r"(?:(\d+)\s*h(?:ours?|rs?)?(?![a-zA-Z]))?\s*"
+        r"(?:(\d+)\s*m(?:in(?:ute)?s?)?(?!s|[a-zA-Z]))?\s*"
+        r"(?:(\d+(?:\.\d+)?)\s*(ms|s(?:ec(?:ond)?s?)?)(?![a-zA-Z]))?",
         raw_err,
         re.I,
     )
     if m2 and any(m2.groups()):
         hours = int(m2.group(1) or 0)
         mins = int(m2.group(2) or 0)
-        secs = int(float(m2.group(3) or 0))
-        total = hours * 3600 + mins * 60 + secs
+        raw_secs = float(m2.group(3) or 0)
+        if (m2.group(4) or "").lower() == "ms":
+            raw_secs /= 1000.0
+        total = hours * 3600 + mins * 60 + raw_secs
         if total > 0:
-            return max(60, min(86400, total))
+            return max(60, min(86400, int(total)))
     low = raw_err.lower()
     if "per day" in low or "perday" in low:
         return 3600
@@ -101,6 +161,13 @@ def _format_wait_duration(seconds: int) -> str:
 
 class _RevalidatingStaticFiles(StaticFiles):
     """StaticFiles mount that instructs browsers to revalidate via ETag."""
+
+    async def get_response(self, path: str, scope: Any) -> Response:
+        norm = posixpath.normpath("/" + path.replace("\\", "/")).lstrip("/")
+        norm_low = norm.lower()
+        if norm_low in ("downloads", ".well-known") or norm_low.startswith(("downloads/", ".well-known/")):
+            return JSONResponse({"error": "File not found."}, status_code=404)
+        return await super().get_response(path, scope)
 
     def file_response(self, *args: Any, **kwargs: Any) -> Response:
         resp = super().file_response(*args, **kwargs)
@@ -120,35 +187,49 @@ class JarvisHub:
         self._bg_task: asyncio.Task[None] | None = None
         self._cached_sys: dict[str, Any] | None = None
         self._cached_sys_at: float = 0.0
+        self._turn_lock = asyncio.Lock()
+        self._turn_gen = 0
+        self._pending_clients = 0
+        self._closed = False
 
     async def start(self) -> None:
-        if self._bg_task is None:
+        if self._bg_task is None and not self._closed:
             self._bg_task = asyncio.create_task(self._watcher_loop())
 
-    async def stop(self) -> None:
-        if self.active_task and not self.active_task.done():
-            self.agent.request_interrupt()
-            self.active_task.cancel()
+    async def _cancel_active_turn_locked(self) -> None:
+        self.agent.request_interrupt()
+        task = self.active_task
+        self.active_task = None
+        if task and not task.done():
+            task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self.active_task
+                await task
+
+    async def stop(self) -> None:
+        self._closed = True
+        async with self._turn_lock:
+            await self._cancel_active_turn_locked()
         if self._bg_task:
             self._bg_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._bg_task
             self._bg_task = None
 
-    async def broadcast(self, payload: dict[str, Any]) -> None:
+    async def broadcast(self, payload: dict[str, Any]) -> int:
         if not self.clients:
-            return
+            return 0
         text = json.dumps(payload, ensure_ascii=False, default=str)
         dead: list[WebSocket] = []
+        sent = 0
         for ws in list(self.clients):
             try:
                 await ws.send_text(text)
+                sent += 1
             except Exception:
                 dead.append(ws)
         for ws in dead:
             self.clients.discard(ws)
+        return sent
 
     def build_telemetry_payload(self) -> dict[str, Any]:
         now = time.time()
@@ -185,10 +266,17 @@ class JarvisHub:
                 await asyncio.sleep(1.0)
                 tick += 1
 
+                if not self.clients:
+                    continue
+
                 for timer in self.agent.timers.pop_completed():
+                    if not self.clients:
+                        break
                     await self.broadcast({"type": "timer_done", "timer": timer})
 
                 for reminder in self.agent.store.pop_due_reminders():
+                    if not self.clients:
+                        break
                     await self.broadcast({"type": "reminder_due", "reminder": reminder})
                     await self.broadcast(
                         {
@@ -205,71 +293,89 @@ class JarvisHub:
                 continue
 
     async def cancel_active_turn(self) -> None:
-        self.agent.request_interrupt()
-        if self.active_task and not self.active_task.done():
-            self.active_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self.active_task
-        self.active_task = None
+        async with self._turn_lock:
+            await self._cancel_active_turn_locked()
 
     async def launch_message_turn(self, text: str, source: str = "text") -> None:
-        await self.cancel_active_turn()
+        async with self._turn_lock:
+            await self._cancel_active_turn_locked()
+            self._turn_gen += 1
+            gen = self._turn_gen
 
-        async def _run() -> None:
-            await self.broadcast({"type": "user_message", "text": text, "source": source})
-            try:
-                async for evt in self.agent.stream_message(text, source=source):
-                    await self.broadcast({"type": "agent_event", "event": evt})
-                await self.broadcast(self.build_telemetry_payload())
-                await self.broadcast(
-                    {
-                        "type": "data_sync",
-                        "memories": self.agent.store.list_memories(limit=30),
-                        "notes": self.agent.store.list_notes(limit=30),
-                        "reminders": self.agent.store.list_reminders(include_completed=True)[:30],
-                        "tasks": self.agent.get_tasks(),
-                    },
-                )
-            except asyncio.CancelledError:
-                await self.broadcast({"type": "agent_event", "event": {"type": "INTERRUPTED"}})
-            except Exception as exc:
-                await self.broadcast(
-                    {
-                        "type": "agent_event",
-                        "event": {"type": "ERROR", "message": f"{type(exc).__name__}: {exc}"},
-                    },
-                )
+            async def _run() -> None:
+                interrupted_emitted = False
+                try:
+                    await self.broadcast({"type": "user_message", "text": text, "source": source})
+                    async for evt in self.agent.stream_message(text, source=source):
+                        if evt.get("type") == "INTERRUPTED":
+                            interrupted_emitted = True
+                        await self.broadcast({"type": "agent_event", "event": evt})
+                    await self.broadcast(self.build_telemetry_payload())
+                    await self.broadcast(
+                        {
+                            "type": "data_sync",
+                            "memories": self.agent.store.list_memories(limit=30),
+                            "notes": self.agent.store.list_notes(limit=30),
+                            "reminders": self.agent.store.list_reminders(include_completed=True)[:30],
+                            "tasks": self.agent.get_tasks(),
+                        },
+                    )
+                except asyncio.CancelledError:
+                    if not interrupted_emitted:
+                        interrupted_emitted = True
+                        await self.broadcast({"type": "agent_event", "event": {"type": "INTERRUPTED"}})
+                except Exception as exc:
+                    await self.broadcast(
+                        {
+                            "type": "agent_event",
+                            "event": {"type": "ERROR", "message": f"{type(exc).__name__}: {exc}"},
+                        },
+                    )
+                finally:
+                    if self._turn_gen == gen:
+                        self.active_task = None
 
-        self.active_task = asyncio.create_task(_run())
+            self.active_task = asyncio.create_task(_run())
 
     async def launch_confirm_turn(self, reply_id: str, decisions: list[dict[str, Any]]) -> None:
-        await self.cancel_active_turn()
+        async with self._turn_lock:
+            await self._cancel_active_turn_locked()
+            self._turn_gen += 1
+            gen = self._turn_gen
 
-        async def _run() -> None:
-            try:
-                async for evt in self.agent.stream_confirmation(reply_id, decisions):
-                    await self.broadcast({"type": "agent_event", "event": evt})
-                await self.broadcast(self.build_telemetry_payload())
-                await self.broadcast(
-                    {
-                        "type": "data_sync",
-                        "memories": self.agent.store.list_memories(limit=30),
-                        "notes": self.agent.store.list_notes(limit=30),
-                        "reminders": self.agent.store.list_reminders(include_completed=True)[:30],
-                        "tasks": self.agent.get_tasks(),
-                    },
-                )
-            except asyncio.CancelledError:
-                await self.broadcast({"type": "agent_event", "event": {"type": "INTERRUPTED"}})
-            except Exception as exc:
-                await self.broadcast(
-                    {
-                        "type": "agent_event",
-                        "event": {"type": "ERROR", "message": f"{type(exc).__name__}: {exc}"},
-                    },
-                )
+            async def _run() -> None:
+                interrupted_emitted = False
+                try:
+                    async for evt in self.agent.stream_confirmation(reply_id, decisions):
+                        if evt.get("type") == "INTERRUPTED":
+                            interrupted_emitted = True
+                        await self.broadcast({"type": "agent_event", "event": evt})
+                    await self.broadcast(self.build_telemetry_payload())
+                    await self.broadcast(
+                        {
+                            "type": "data_sync",
+                            "memories": self.agent.store.list_memories(limit=30),
+                            "notes": self.agent.store.list_notes(limit=30),
+                            "reminders": self.agent.store.list_reminders(include_completed=True)[:30],
+                            "tasks": self.agent.get_tasks(),
+                        },
+                    )
+                except asyncio.CancelledError:
+                    if not interrupted_emitted:
+                        interrupted_emitted = True
+                        await self.broadcast({"type": "agent_event", "event": {"type": "INTERRUPTED"}})
+                except Exception as exc:
+                    await self.broadcast(
+                        {
+                            "type": "agent_event",
+                            "event": {"type": "ERROR", "message": f"{type(exc).__name__}: {exc}"},
+                        },
+                    )
+                finally:
+                    if self._turn_gen == gen:
+                        self.active_task = None
 
-        self.active_task = asyncio.create_task(_run())
+            self.active_task = asyncio.create_task(_run())
 
 
 @dataclass
@@ -302,6 +408,7 @@ def create_app(
     resolved_store = store or JarvisStore(base_cfg.data_dir)
     resolved_timers = timers or TimerManager()
     default_agent = JarvisAgent(base_cfg, store=resolved_store, timers=resolved_timers)
+    default_agent.services.cloud_runtime = multi_user_enabled
     default_hub = JarvisHub(default_agent, cloud_runtime=multi_user_enabled)
     default_session = _ClientSession(
         session_id="default",
@@ -313,34 +420,58 @@ def create_app(
         last_used=time.time(),
     )
     isolated_sessions: dict[str, _ClientSession] = {}
+    sessions_lock = asyncio.Lock()
 
-    async def _get_session_by_id(sid: str) -> _ClientSession:
-        existing = isolated_sessions.get(sid)
-        if existing is not None:
-            existing.last_used = time.time()
-            return existing
-        while len(isolated_sessions) >= _MAX_ISOLATED_SESSIONS:
-            idle_sids = [k for k, s in isolated_sessions.items() if not s.hub.clients]
-            pool = idle_sids if idle_sids else list(isolated_sessions.keys())
-            oldest_sid = min(pool, key=lambda k: isolated_sessions[k].last_used)
-            old = isolated_sessions.pop(oldest_sid)
-            await old.hub.stop()
-        digest = hashlib.sha256(sid.encode("utf-8")).hexdigest()[:16]
-        s_cfg = base_cfg.model_copy(deep=True)
-        s_store = JarvisStore(base_cfg.data_dir / "sessions" / digest)
-        s_timers = TimerManager()
-        s_agent = JarvisAgent(s_cfg, store=s_store, timers=s_timers)
-        s_hub = JarvisHub(s_agent, cloud_runtime=multi_user_enabled)
-        sess = _ClientSession(
-            session_id=sid,
-            config=s_cfg,
-            store=s_store,
-            timers=s_timers,
-            agent=s_agent,
-            hub=s_hub,
-            last_used=time.time(),
-        )
-        isolated_sessions[sid] = sess
+    async def _close_and_stop_hub(hub: JarvisHub) -> None:
+        clients = list(hub.clients)
+        hub.clients.clear()
+        for ws in clients:
+            with contextlib.suppress(Exception):
+                await ws.close(code=1013, reason="Session closed")
+        await hub.stop()
+
+    async def _get_session_by_id(sid: str, *, reserve_ws: bool = False) -> _ClientSession:
+        evicted: list[_ClientSession] = []
+        async with sessions_lock:
+            existing = isolated_sessions.get(sid)
+            if existing is not None:
+                existing.last_used = time.time()
+                if reserve_ws:
+                    existing.hub._pending_clients += 1
+                return existing
+            while len(isolated_sessions) >= _MAX_ISOLATED_SESSIONS:
+                idle_sids = [
+                    k
+                    for k, s in isolated_sessions.items()
+                    if not s.hub.clients and s.hub._pending_clients == 0
+                ]
+                if not idle_sids:
+                    raise _SessionCapacityError(
+                        "Server is at maximum active session capacity. Please retry shortly."
+                    )
+                oldest_sid = min(idle_sids, key=lambda k: isolated_sessions[k].last_used)
+                evicted.append(isolated_sessions.pop(oldest_sid))
+            digest = hashlib.sha256(sid.encode("utf-8")).hexdigest()[:16]
+            s_cfg = base_cfg.model_copy(deep=True)
+            s_store = JarvisStore(base_cfg.data_dir / "sessions" / digest)
+            s_timers = TimerManager()
+            s_agent = JarvisAgent(s_cfg, store=s_store, timers=s_timers)
+            s_agent.services.cloud_runtime = multi_user_enabled
+            s_hub = JarvisHub(s_agent, cloud_runtime=multi_user_enabled)
+            if reserve_ws:
+                s_hub._pending_clients += 1
+            sess = _ClientSession(
+                session_id=sid,
+                config=s_cfg,
+                store=s_store,
+                timers=s_timers,
+                agent=s_agent,
+                hub=s_hub,
+                last_used=time.time(),
+            )
+            isolated_sessions[sid] = sess
+        for old in evicted:
+            await _close_and_stop_hub(old.hub)
         return sess
 
     async def _resolve_http_session(request: Request) -> tuple[_ClientSession, str | None]:
@@ -366,9 +497,12 @@ def create_app(
         return resp
 
     def _reject_cross_origin(request: Request) -> JSONResponse | None:
-        if not _is_same_origin(request.headers):
+        if not _is_same_origin(request.headers, request.url.scheme):
             return JSONResponse({"error": "Cross-origin request blocked."}, status_code=403)
         return None
+
+    async def _handle_capacity_error(_request: Request, exc: Exception) -> JSONResponse:
+        return JSONResponse({"error": str(exc)}, status_code=503)
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette):
@@ -377,10 +511,12 @@ def create_app(
         try:
             yield
         finally:
-            await default_hub.stop()
-            for sess in list(isolated_sessions.values()):
-                await sess.hub.stop()
-            isolated_sessions.clear()
+            await _close_and_stop_hub(default_hub)
+            async with sessions_lock:
+                to_stop = list(isolated_sessions.values())
+                isolated_sessions.clear()
+            for sess in to_stop:
+                await _close_and_stop_hub(sess.hub)
 
     async def index(request: Request) -> Response:
         index_file = WEB_DIR / "index.html"
@@ -498,7 +634,16 @@ def create_app(
         return JSONResponse({"ok": True, "mode": sess.agent.mode, "session_id": sess.agent.session_id, "multi_user": multi_user_enabled})
 
     async def get_status(request: Request) -> JSONResponse:
-        sess, new_sid = await _resolve_http_session(request)
+        if multi_user_enabled:
+            raw_sid = (request.cookies.get(_SID_COOKIE) or "").strip()
+            sess = isolated_sessions.get(raw_sid) if _SID_RE.match(raw_sid) else None
+            if sess is not None:
+                sess.last_used = time.time()
+            else:
+                sess = default_session
+            new_sid = None
+        else:
+            sess, new_sid = default_session, None
         return _with_sid_cookie(
             JSONResponse(
                 {
@@ -529,6 +674,8 @@ def create_app(
             body = await request.json()
         except Exception:
             return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "JSON body must be an object."}, status_code=400)
         persist = bool(body.pop("persist", False)) and not multi_user_enabled
         try:
             sess.config.apply_updates(body, persist=persist)
@@ -614,7 +761,10 @@ def create_app(
         try:
             body = await request.json()
             due_raw = body.get("due_at") or body.get("due")
-            parsed_due = parse_due_timestamp(str(due_raw)) if due_raw else None
+            due_str = str(due_raw).strip() if due_raw else ""
+            parsed_due = parse_due_timestamp(due_str) if due_str else None
+            if due_str and parsed_due is None:
+                raise ValueError(f"Could not understand reminder time '{due_str}'.")
             item = sess.store.add_reminder(text=str(body.get("text", "")), due_at=parsed_due)
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
@@ -770,13 +920,33 @@ def create_app(
         if blocked is not None:
             return blocked
         sess, new_sid = await _resolve_http_session(request)
+        cl_header = request.headers.get("content-length")
+        if cl_header:
+            with contextlib.suppress(ValueError):
+                if int(cl_header) > _MAX_STT_UPLOAD_BYTES + 1024 * 1024:
+                    return JSONResponse(
+                        {"error": "Audio upload exceeds maximum allowed size (10 MB)."},
+                        status_code=413,
+                    )
+        form = None
         try:
             form = await request.form()
             upload = form.get("file")
             language = str(form.get("language", "")).strip() or None
             if upload is None or not hasattr(upload, "read"):
                 return JSONResponse({"error": "Missing audio file upload."}, status_code=400)
-            audio_bytes = await upload.read()
+            buf = bytearray()
+            while True:
+                chunk = await upload.read(min(1024 * 1024, (_MAX_STT_UPLOAD_BYTES + 1) - len(buf)))
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if len(buf) > _MAX_STT_UPLOAD_BYTES:
+                    return JSONResponse(
+                        {"error": "Audio upload exceeds maximum allowed size (10 MB)."},
+                        status_code=413,
+                    )
+            audio_bytes = bytes(buf)
             result = await transcribe_audio(
                 audio_bytes=audio_bytes,
                 filename=getattr(upload, "filename", "speech.webm") or "speech.webm",
@@ -788,32 +958,71 @@ def create_app(
             return JSONResponse({"error": str(exc)}, status_code=400)
         except Exception as exc:
             return JSONResponse({"error": f"Transcription failed: {exc}"}, status_code=502)
+        finally:
+            if form is not None:
+                with contextlib.suppress(Exception):
+                    await form.close()
         if result is None:
             return _with_sid_cookie(JSONResponse({"mode": "browser", "text": ""}), request, new_sid)
         return _with_sid_cookie(JSONResponse(result), request, new_sid)
 
     # --- WebSocket ---
     async def ws_endpoint(websocket: WebSocket) -> None:
-        if not _is_same_origin(websocket.headers):
+        if not _is_same_origin(websocket.headers, websocket.url.scheme):
             await websocket.close(code=1008)
             return
+        accept_headers: list[tuple[bytes, bytes]] | None = None
         if multi_user_enabled:
             raw_sid = (websocket.cookies.get(_SID_COOKIE) or "").strip()
-            sid = raw_sid if _SID_RE.match(raw_sid) else secrets.token_urlsafe(24)
-            sess = await _get_session_by_id(sid)
+            if _SID_RE.match(raw_sid):
+                sid = raw_sid
+            else:
+                sid = secrets.token_urlsafe(24)
+                cookie_parts = [
+                    f"{_SID_COOKIE}={sid}",
+                    f"Max-Age={_SESSION_COOKIE_MAX_AGE}",
+                    "Path=/",
+                    "HttpOnly",
+                    "SameSite=Lax",
+                ]
+                if _is_https_conn(websocket):
+                    cookie_parts.append("Secure")
+                accept_headers = [(b"set-cookie", "; ".join(cookie_parts).encode("latin-1"))]
+            try:
+                sess = await _get_session_by_id(sid, reserve_ws=True)
+            except _SessionCapacityError:
+                await websocket.close(code=1013, reason="Server busy")
+                return
         else:
             sess = default_session
-        await sess.hub.start()
-        await websocket.accept()
-        sess.hub.clients.add(websocket)
-        await websocket.send_text(json.dumps(sess.hub.build_state_snapshot(), ensure_ascii=False, default=str))
+        reserved = multi_user_enabled
         try:
+            if sess.hub._closed:
+                await websocket.close(code=1013, reason="Server closing")
+                return
+            await sess.hub.start()
+            await websocket.accept(headers=accept_headers)
+            sess.hub.clients.add(websocket)
+            if reserved:
+                sess.hub._pending_clients = max(0, sess.hub._pending_clients - 1)
+                reserved = False
+            await websocket.send_text(json.dumps(sess.hub.build_state_snapshot(), ensure_ascii=False, default=str))
             while True:
                 raw_msg = await websocket.receive_text()
                 sess.last_used = time.time()
                 try:
                     msg = json.loads(raw_msg)
                 except json.JSONDecodeError:
+                    continue
+                if not isinstance(msg, dict):
+                    await websocket.send_text(
+                        json.dumps(
+                            {
+                                "type": "agent_event",
+                                "event": {"type": "ERROR", "message": "Invalid message payload: expected JSON object."},
+                            }
+                        )
+                    )
                     continue
                 msg_type = msg.get("type")
                 if msg_type == "ping":
@@ -860,7 +1069,10 @@ def create_app(
                 elif msg_type == "create_reminder":
                     try:
                         due_raw = msg.get("due_at") or msg.get("due")
-                        parsed_due = parse_due_timestamp(str(due_raw)) if due_raw else None
+                        due_str = str(due_raw).strip() if due_raw else ""
+                        parsed_due = parse_due_timestamp(due_str) if due_str else None
+                        if due_str and parsed_due is None:
+                            raise ValueError(f"Could not understand reminder time '{due_str}'.")
                         sess.store.add_reminder(text=str(msg.get("text", "")), due_at=parsed_due)
                         await sess.hub.broadcast(
                             {"type": "data_sync", "reminders": sess.store.list_reminders(include_completed=True)[:30]},
@@ -905,10 +1117,15 @@ def create_app(
                     if isinstance(raw_memories, list):
                         sess.agent.set_cloud_memories(raw_memories)
                 elif msg_type == "update_config":
-                    updates = dict(msg.get("payload") or msg.get("updates") or {})
                     req_id = msg.get("req_id")
-                    persist = bool(updates.pop("persist", False)) and not multi_user_enabled
                     try:
+                        raw_payload = msg.get("payload") if msg.get("payload") is not None else msg.get("updates")
+                        if raw_payload is None:
+                            raw_payload = {}
+                        if not isinstance(raw_payload, dict):
+                            raise ValueError("Configuration payload must be a JSON object.")
+                        updates = dict(raw_payload)
+                        persist = bool(updates.pop("persist", False)) and not multi_user_enabled
                         sess.config.apply_updates(updates, persist=persist)
                         sess.agent.rebuild_agent()
                         pub = sess.config.public_dict()
@@ -925,6 +1142,8 @@ def create_app(
         except WebSocketDisconnect:
             pass
         finally:
+            if reserved:
+                sess.hub._pending_clients = max(0, sess.hub._pending_clients - 1)
             sess.hub.clients.discard(websocket)
 
     routes = [
@@ -961,7 +1180,12 @@ def create_app(
         Mount("/static", app=_RevalidatingStaticFiles(directory=str(WEB_DIR)), name="static"),
     ]
 
-    app = Starlette(debug=False, routes=routes, lifespan=lifespan)
+    app = Starlette(
+        debug=False,
+        routes=routes,
+        lifespan=lifespan,
+        exception_handlers={_SessionCapacityError: _handle_capacity_error},
+    )
     app.state.jarvis_hub = default_hub
     app.state.jarvis_agent = default_agent
     return app

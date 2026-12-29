@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import threading
 import webbrowser
 from typing import Sequence
 
 import uvicorn
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.text import Text
 
@@ -55,12 +57,29 @@ def _print_banner(config: JarvisConfig, mode: str, url: str | None = None) -> No
     console.print(Panel(body, border_style="cyan", padding=(0, 2)))
 
 
+def _render_cli_event(evt: dict) -> dict | None:
+    """Render a streaming event to the terminal and return any confirmation prompt event."""
+    etype = evt.get("type")
+    if etype == "TEXT_BLOCK_DELTA":
+        console.print(evt.get("delta", ""), end="", markup=False)
+    elif etype == "TOOL_CALL_START":
+        tool_name = escape(str(evt.get("tool_call_name", "")))
+        console.print(f"\n  [dim cyan]\\[tool: {tool_name}][/dim cyan]", end="")
+    elif etype == "REQUIRE_USER_CONFIRM":
+        return evt
+    elif etype == "ERROR":
+        err_msg = escape(str(evt.get("message", "")))
+        console.print(f"\n  [red]{err_msg}[/red]", end="")
+    return None
+
+
 async def _run_cli(config: JarvisConfig) -> None:
     agent = JarvisAgent(config)
     _print_banner(config, mode="Interactive Terminal")
     console.print("[dim]Type a command (or 'exit' / 'quit' to close).[/dim]\n")
 
-    while True:
+    shutting_down = False
+    while not shutting_down:
         try:
             user_input = await asyncio.to_thread(console.input, "[bold green]You › [/bold green]")
         except (EOFError, KeyboardInterrupt):
@@ -76,33 +95,31 @@ async def _run_cli(config: JarvisConfig) -> None:
         pending_confirm = None
         console.print("[bold cyan]Jarvis › [/bold cyan]", end="")
         async for evt in agent.stream_message(text, source="text"):
-            etype = evt.get("type")
-            if etype == "TEXT_BLOCK_DELTA":
-                console.print(evt.get("delta", ""), end="", markup=False)
-            elif etype == "TOOL_CALL_START":
-                console.print(f"\n  [dim cyan][tool: {evt.get('tool_call_name')}][/dim cyan]", end="")
-            elif etype == "REQUIRE_USER_CONFIRM":
-                pending_confirm = evt
-            elif etype == "ERROR":
-                console.print(f"\n  [red]{evt.get('message')}[/red]", end="")
+            confirm_evt = _render_cli_event(evt)
+            if confirm_evt is not None:
+                pending_confirm = confirm_evt
         console.print()
 
         while pending_confirm:
             tcs = pending_confirm.get("tool_calls", [])
-            names = ", ".join(t.get("name", "?") for t in tcs)
-            ans = await asyncio.to_thread(
-                console.input,
-                f"[bold yellow]Approve {names}? [y/N]: [/bold yellow]",
-            )
+            names = ", ".join(str(t.get("name", "?")) for t in tcs)
+            try:
+                ans = await asyncio.to_thread(
+                    console.input,
+                    f"[bold yellow]Approve {escape(names)}? \\[y/N]: [/bold yellow]",
+                )
+            except (EOFError, KeyboardInterrupt):
+                console.print("\n[dim]Shutting down Jarvis.[/dim]")
+                shutting_down = True
+                break
             confirmed = ans.strip().lower() in ("y", "yes", "approve")
             decisions = [{"tool_call_id": t["id"], "confirmed": confirmed} for t in tcs]
             next_pending = None
             console.print("[bold cyan]Jarvis › [/bold cyan]", end="")
             async for evt in agent.stream_confirmation(pending_confirm["reply_id"], decisions):
-                if evt.get("type") == "TEXT_BLOCK_DELTA":
-                    console.print(evt.get("delta", ""), end="", markup=False)
-                elif evt.get("type") == "REQUIRE_USER_CONFIRM":
-                    next_pending = evt
+                confirm_evt = _render_cli_event(evt)
+                if confirm_evt is not None:
+                    next_pending = confirm_evt
             console.print()
             pending_confirm = next_pending
 
@@ -122,13 +139,24 @@ def main(argv: Sequence[str] | None = None) -> None:
         return
 
     app = create_app(config)
-    url = f"http://{config.host}:{config.port}"
+    url_host = f"[{config.host}]" if ":" in config.host and not config.host.startswith("[") else config.host
+    url = f"http://{url_host}:{config.port}"
     _print_banner(config, mode="HUD Server", url=url)
 
-    if not args.no_browser and config.host in ("127.0.0.1", "localhost"):
-        try:
-            webbrowser.open(url)
-        except Exception:
-            pass
+    browser_timer: threading.Timer | None = None
+    if not args.no_browser and config.host in ("127.0.0.1", "localhost", "::1"):
+        def _open_browser() -> None:
+            try:
+                webbrowser.open(url)
+            except Exception:
+                pass
 
-    uvicorn.run(app, host=config.host, port=config.port, log_level="warning", ws="websockets-sansio")
+        browser_timer = threading.Timer(0.8, _open_browser)
+        browser_timer.daemon = True
+        browser_timer.start()
+
+    try:
+        uvicorn.run(app, host=config.host, port=config.port, log_level="warning", ws="websockets-sansio")
+    finally:
+        if browser_timer is not None:
+            browser_timer.cancel()

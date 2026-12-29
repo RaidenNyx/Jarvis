@@ -6,6 +6,18 @@
   const initialUiMode = localStorage.getItem("jarvis_ui_mode") === "anime" ? "anime" : "jarvis";
   document.documentElement.dataset.theme = initialUiMode;
 
+  function loadClampedFloat(key, fallback, min, max) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw === null || raw.trim() === "") return fallback;
+      const num = Number(raw);
+      if (!Number.isFinite(num)) return fallback;
+      return Math.max(min, Math.min(max, num));
+    } catch {
+      return fallback;
+    }
+  }
+
   const state = {
     ws: null,
     wsConnected: false,
@@ -28,8 +40,8 @@
     wakeWordEnabled: false,
     autoListenAfterSpeak: false,
     micActive: false,
-    speechRate: Number(localStorage.getItem("jarvis_speech_rate") || (initialUiMode === "anime" ? 1.08 : 0.96)),
-    speechPitch: Number(localStorage.getItem("jarvis_speech_pitch") || (initialUiMode === "anime" ? 1.28 : 0.86)),
+    speechRate: loadClampedFloat("jarvis_speech_rate", initialUiMode === "anime" ? 1.08 : 0.96, 0.75, 1.35),
+    speechPitch: loadClampedFloat("jarvis_speech_pitch", initialUiMode === "anime" ? 1.28 : 0.86, 0.65, 1.45),
     selectedVoiceName: localStorage.getItem("jarvis_voice_name") || "",
     voiceLanguage: localStorage.getItem("jarvis_voice_language") || "auto",
     voicePreset: localStorage.getItem("jarvis_voice_preset") || (initialUiMode === "anime" ? "anime_bright" : "jarvis"),
@@ -59,10 +71,12 @@
     analyser: null,
     fftData: null,
     currentAudio: null,
+    currentAudioUrl: null,
     isSpeaking: false,
     activeSpokenText: "",
     speakingToken: 0,
     speechTimer: null,
+    alertSpeechQueue: [],
     waveRaf: null,
     deferredInstallPrompt: null,
 
@@ -77,6 +91,7 @@
     activeTools: new Map(), // tool_call_id -> { details, summary, body, name, input, output }
     turnInitiatedHere: false,
     syncedToolIds: new Set(),
+    pendingClearCloudMemories: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -152,6 +167,26 @@
     el.textContent = message;
     elToastStack.appendChild(el);
     setTimeout(() => el.remove(), 4800);
+  }
+
+  function restFallback(url, options, actionLabel) {
+    fetch(url, options)
+      .then(async (res) => {
+        if (res.ok) return;
+        let msg = `HTTP ${res.status}`;
+        try {
+          const data = await res.json();
+          if (data?.error) msg = data.error;
+        } catch {
+          // ignore
+        }
+        toast(`Failed to ${actionLabel}: ${msg}`, "warn");
+        addActivity(`REST fallback failed (${actionLabel}): ${msg}`, "evt-warn");
+      })
+      .catch((err) => {
+        toast(`Failed to ${actionLabel}: ${err?.message || "server unreachable"}`, "warn");
+        addActivity(`REST fallback failed (${actionLabel}): ${err?.message || err}`, "evt-warn");
+      });
   }
 
   function setHudState(nextState, note = "") {
@@ -1030,6 +1065,38 @@
     rec.maxAlternatives = 1;
     rec.lang = preferredRecLang();
 
+    let recNetworkErrors = 0;
+    let recOtherErrors = 0;
+    let recRestartTimer = null;
+    const MAX_REC_NETWORK_ERRORS = 3;
+    const MAX_REC_OTHER_ERRORS = 5;
+
+    function clearRecRestartTimer() {
+      if (recRestartTimer) {
+        clearTimeout(recRestartTimer);
+        recRestartTimer = null;
+      }
+    }
+
+    function scheduleRecRestart() {
+      if (!(state.micActive || state.wakeWordEnabled)) return;
+      if (recNetworkErrors >= MAX_REC_NETWORK_ERRORS || recOtherErrors >= MAX_REC_OTHER_ERRORS) return;
+      clearRecRestartTimer();
+      const baseDelay = isMobile ? 400 : 250;
+      const errCount = Math.max(recNetworkErrors, recOtherErrors);
+      const delay = errCount > 0 ? Math.min(8000, baseDelay * Math.pow(2, errCount + 1)) : baseDelay;
+      recRestartTimer = setTimeout(() => {
+        recRestartTimer = null;
+        if (!(state.micActive || state.wakeWordEnabled)) return;
+        if (recNetworkErrors >= MAX_REC_NETWORK_ERRORS || recOtherErrors >= MAX_REC_OTHER_ERRORS) return;
+        try {
+          rec.start();
+        } catch {
+          // already started
+        }
+      }, delay);
+    }
+
     rec.onstart = () => {
       state.gotFinalInTurn = false;
       state.lastInterim = "";
@@ -1037,6 +1104,8 @@
     };
 
     rec.onresult = (event) => {
+      recNetworkErrors = 0;
+      recOtherErrors = 0;
       let interim = "";
       let finalChunk = "";
       for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -1075,6 +1144,7 @@
         return;
       }
       if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        clearRecRestartTimer();
         toast("Microphone permission blocked. Allow mic access for this site in browser settings.", "warn");
         state.micActive = false;
         state.wakeWordEnabled = false;
@@ -1083,6 +1153,7 @@
         return;
       }
       if (event.error === "audio-capture") {
+        clearRecRestartTimer();
         toast("No microphone detected or another app is using it.", "warn");
         state.micActive = false;
         state.wakeWordEnabled = false;
@@ -1091,14 +1162,32 @@
         return;
       }
       if (event.error === "network") {
-        toast("Voice recognition network error. Check connection or type your command.", "warn");
+        recNetworkErrors += 1;
         state.micActive = false;
+        if (recNetworkErrors >= MAX_REC_NETWORK_ERRORS) {
+          clearRecRestartTimer();
+          state.wakeWordEnabled = false;
+          toast("Voice recognition disabled after repeated network errors. Check connection and re-enable when ready.", "warn");
+          setHudState("error", "Speech service unreachable — wake word paused");
+        } else if (recNetworkErrors === 1 || !state.wakeWordEnabled) {
+          toast("Voice recognition network error. Check connection or type your command.", "warn");
+          setHudState("error", "Speech service unreachable");
+        }
         syncVoiceButtons();
-        setHudState("error", "Speech service unreachable");
         return;
       }
+      recOtherErrors += 1;
       addActivity(`Voice recognition error: ${event.error}`, "evt-warn");
-      toast(`Voice error: ${event.error}`, "warn");
+      if (recOtherErrors >= MAX_REC_OTHER_ERRORS) {
+        clearRecRestartTimer();
+        state.micActive = false;
+        state.wakeWordEnabled = false;
+        syncVoiceButtons();
+        toast(`Voice recognition paused after repeated errors (${event.error}).`, "warn");
+        setHudState("error", "Voice recognition paused");
+      } else if (recOtherErrors === 1 || !state.wakeWordEnabled) {
+        toast(`Voice error: ${event.error}`, "warn");
+      }
     };
 
     rec.onend = () => {
@@ -1108,6 +1197,9 @@
         state.lastInterim = "";
         state.gotFinalInTurn = true;
         handleRecognizedPhrase(captured);
+        if (state.wakeWordEnabled || state.micActive) {
+          scheduleRecRestart();
+        }
         return;
       }
       if (state.micActive && isMobile && !state.wakeWordEnabled) {
@@ -1120,16 +1212,15 @@
         return;
       }
       if (state.micActive || state.wakeWordEnabled) {
-        setTimeout(() => {
-          try {
-            rec.start();
-          } catch {
-            // already started
-          }
-        }, isMobile ? 400 : 250);
+        scheduleRecRestart();
       }
     };
 
+    state.resetRecErrors = () => {
+      recNetworkErrors = 0;
+      recOtherErrors = 0;
+    };
+    state.clearRecRestartTimer = clearRecRestartTimer;
     state.recognition = rec;
     return rec;
   }
@@ -1186,16 +1277,46 @@
     const low = phrase.toLowerCase().trim();
     elInterim.textContent = "";
 
-    // Hands-free voice confirmation when an approval dialog is open (English + Japanese)
+    // Hands-free voice confirmation when an approval dialog is open (English + Japanese).
+    // Require active mic, armed wake state, or explicit wake phrase so ambient speech cannot approve/deny.
     if (state.pendingConfirm) {
-      if (/\b(approve|confirm|yes|allow|go ahead|proceed)\b/.test(low) || /(はい|承認|許可|オッケー|進めて|お願いします)/.test(phrase)) {
-        const allowAlways = /\balways\b/.test(low) || /(常に|毎回)/.test(phrase);
-        submitConfirmation(true, allowAlways);
-        return;
+      let confirmText = phrase;
+      let confirmLow = low;
+      let canConfirmByVoice = Boolean(state.micActive || state.wakeArmed);
+      if (!canConfirmByVoice && state.wakeWordEnabled) {
+        const wm = matchWakePhrase(phrase, state.wakeWord);
+        if (wm) {
+          canConfirmByVoice = true;
+          confirmText = wm.remainder || "";
+          confirmLow = confirmText.toLowerCase().trim();
+        }
       }
-      if (/\b(deny|cancel|no|reject|stop|don'?t)\b/.test(low) || /(いいえ|キャンセル|中止|拒否|やめて|だめ|ダメ)/.test(phrase)) {
-        submitConfirmation(false, false);
-        return;
+      if (canConfirmByVoice && confirmText) {
+        // Check negation/deny BEFORE approve so phrases like "don't approve" or "承認しないで" never approve.
+        const isDeny =
+          /\b(deny|disallow|disapprove|cancel|no|nope|reject|stop|never|don'?t|do\s+not|won'?t|can'?t|cannot)\b|\bnot\s+(?:now|approve|allow|confirm|proceed|ok|okay)\b/.test(confirmLow) ||
+          /(いいえ|キャンセル|中止|拒否|やめて|止めて|取り消し|取消|だめ|ダメ|駄目|しないで|しない|進めない|いらない)/.test(confirmText);
+        const isApprove =
+          /\b(approve|confirm|yes|allow|go ahead|proceed)\b/.test(confirmLow) ||
+          /(はい|承認|許可|オッケー|進めて|お願いします)/.test(confirmText);
+        if (isDeny || isApprove) {
+          if (state.micActive) {
+            state.micActive = false;
+            if (!state.wakeWordEnabled) stopRecognition();
+            syncVoiceButtons();
+          }
+          if (state.wakeArmed) {
+            state.wakeArmed = false;
+            clearTimeout(state.wakeArmTimer);
+          }
+          if (isDeny) {
+            submitConfirmation(false, false);
+          } else {
+            const allowAlways = /\balways\b/.test(confirmLow) || /(常に|毎回)/.test(confirmText);
+            submitConfirmation(true, allowAlways);
+          }
+          return;
+        }
       }
     }
 
@@ -1242,6 +1363,7 @@
   function startRecognition() {
     const rec = ensureRecognition();
     if (!rec) return false;
+    state.resetRecErrors?.();
     rec.continuous = !isMobile;
     rec.lang = preferredRecLang();
     if (!isMobile) initMicAnalyser();
@@ -1262,6 +1384,7 @@
   }
 
   function stopRecognition() {
+    state.clearRecRestartTimer?.();
     if (state.recognition) {
       try {
         state.recognition.stop();
@@ -1379,6 +1502,17 @@
   function stripLatexMath(text) {
     let out = String(text || "");
     if (!out) return "";
+    // Protect fenced code blocks (including in-progress unclosed fences while streaming) and inline code spans
+    const codeBlocks = [];
+    let marker = "\uE000JCODE";
+    while (out.includes(marker)) marker += "X";
+    const stash = (m) => {
+      const idx = codeBlocks.length;
+      codeBlocks.push(m);
+      return `${marker}${idx}\uE001`;
+    };
+    out = out.replace(/(`{3,})[\s\S]*?(?:\1|$)/g, stash);
+    out = out.replace(/(`+)([^`\n]+?)\1/g, stash);
     // Block math: $$...$$ and \[...\]
     out = out.replace(/\$\$([\s\S]+?)\$\$/g, (_, inner) => convertLatexBody(inner));
     out = out.replace(/\\\[([\s\S]+?)\\\]/g, (_, inner) => convertLatexBody(inner));
@@ -1402,6 +1536,11 @@
     }
     // Unescape explicit dollar prices like \$100 -> $100
     out = out.replace(/\\\$(?=\d)/g, "$");
+    // Restore protected code verbatim (function replacer prevents $&/$$/$1 interpretation)
+    if (codeBlocks.length) {
+      const restoreRe = new RegExp(`${marker}(\\d+)\uE001`, "g");
+      out = out.replace(restoreRe, (_, idx) => codeBlocks[Number(idx)]);
+    }
     return out;
   }
 
@@ -1471,6 +1610,10 @@
       old.onerror = null;
       old.pause();
       state.currentAudio = null;
+    }
+    if (state.currentAudioUrl) {
+      URL.revokeObjectURL(state.currentAudioUrl);
+      state.currentAudioUrl = null;
     }
     state.speechQueue = [];
     state.speechQueueActive = false;
@@ -1578,15 +1721,19 @@
     pumpSpeechQueue(needReset ? 80 : 0);
   }
 
+  const ABBREV_END_RE = /(?:^|[\s(])(?:dr|mr|mrs|ms|prof|sr|jr|st|vs|etc|e\.g|i\.e)\.$|(?:^|[\s(])(?:[a-z]\.){2,}$|(?:^|[\s(])[a-z]\.$/i;
+
   function findSentenceEnd(rest) {
     // Supports Japanese punctuation (。！？) with no trailing space and English ([.!?]+ )
-    const match = rest.match(/([。！？]+|[.!?]+\s+)/);
-    if (!match || match.index === undefined) return -1;
-    const end = match.index + match[0].length;
-    const candidate = rest.slice(0, end).trim();
-    const isJp = /[。！？]$/.test(candidate);
-    const minLen = isJp ? 4 : 16;
-    if (candidate.length >= minLen && !/(?:^|\s)(?:dr|mr|mrs|ms|st|vs)\.$|j\.a\.r\.v\.i\.s\.$/i.test(candidate)) {
+    const re = /([。！？]+|[.!?]+\s+)/g;
+    let match;
+    while ((match = re.exec(rest)) !== null) {
+      const end = match.index + match[0].length;
+      const candidate = rest.slice(0, end).trim();
+      const isJp = /[。！？]$/.test(candidate);
+      const minLen = isJp ? 4 : 16;
+      if (candidate.length < minLen) continue;
+      if (!isJp && ABBREV_END_RE.test(candidate)) continue;
       return end;
     }
     return -1;
@@ -1718,7 +1865,7 @@
     reqPromise
       .then(async (res) => {
         if (myToken !== state.speakingToken) return;
-        if (res.ok && res.blob && state.replyForcedBrowserTts !== myToken) {
+        if (res && res.ok && res.blob && state.replyForcedBrowserTts !== myToken) {
           const url = URL.createObjectURL(res.blob);
           const audio = state.sharedAudio || new Audio();
           state.sharedAudio = audio;
@@ -1727,6 +1874,7 @@
           audio.src = url;
           audio.volume = 1;
           state.currentAudio = audio;
+          state.currentAudioUrl = url;
           audio.onplaying = () => {
             if (myToken !== state.speakingToken) return;
             state.isSpeaking = true;
@@ -1735,11 +1883,12 @@
             // Prefetch next chunk only after this chunk succeeded and started playing
             const next = state.cloudAudioQueue[0];
             if (next && !next.promise && state.replyForcedBrowserTts !== myToken && !isTtsOnCooldown(next.backend)) {
-              next.promise = fetchCloudAudio(next.text, next.backend, next.voiceId || "");
+              next.promise = fetchCloudAudio(next.text, next.backend, next.voiceId || "").catch(() => null);
             }
           };
           audio.onended = () => {
             URL.revokeObjectURL(url);
+            if (state.currentAudioUrl === url) state.currentAudioUrl = null;
             if (myToken !== state.speakingToken) return;
             state.currentAudio = null;
             state.cloudAudioPlaying = false;
@@ -1748,18 +1897,25 @@
           };
           audio.onerror = () => {
             URL.revokeObjectURL(url);
+            if (state.currentAudioUrl === url) state.currentAudioUrl = null;
             if (myToken !== state.speakingToken) return;
             state.currentAudio = null;
             state.cloudAudioPlaying = false;
             state.activeSpokenText = "";
             state.replyForcedBrowserTts = myToken;
-            enqueueBrowserSpeech(res.text, { preserveToken: true });
+            enqueueBrowserSpeech(res.text || item.text, { preserveToken: true });
             if (state.cloudAudioQueue.length) pumpCloudSpeechQueue(myToken);
           };
-          await audio.play();
+          try {
+            await audio.play();
+          } catch (playErr) {
+            URL.revokeObjectURL(url);
+            if (state.currentAudioUrl === url) state.currentAudioUrl = null;
+            throw playErr;
+          }
           return;
         }
-        if (res.warnMsg || res.code) {
+        if (res && (res.warnMsg || res.code)) {
           handleCloudTtsFailure(res.actualBackend || effectiveItemBackend, res.warnMsg, res.code, res.retryAfterSeconds);
         }
         state.cloudAudioPlaying = false;
@@ -1770,11 +1926,15 @@
           return;
         }
         state.replyForcedBrowserTts = myToken;
-        enqueueBrowserSpeech(res.text, { preserveToken: true });
+        enqueueBrowserSpeech((res && res.text) || item.text, { preserveToken: true });
         if (state.cloudAudioQueue.length) pumpCloudSpeechQueue(myToken);
       })
       .catch((err) => {
         if (myToken !== state.speakingToken) return;
+        if (state.currentAudioUrl) {
+          URL.revokeObjectURL(state.currentAudioUrl);
+          state.currentAudioUrl = null;
+        }
         state.cloudAudioPlaying = false;
         state.currentAudio = null;
         if (err?.name === "NotAllowedError") {
@@ -1878,13 +2038,53 @@
     return queuedAny;
   }
 
-  function speakWithBrowser(text) {
-    if (!("speechSynthesis" in window)) return;
+  function isReplyOrSpeechBusy() {
+    return Boolean(
+      state.activeReplyId !== null ||
+      state.isSpeaking ||
+      state.cloudAudioPlaying ||
+      state.cloudAudioQueue.length ||
+      state.speechQueueActive ||
+      state.speechQueue.length
+    );
+  }
+
+  function queueAlertSpeech(text) {
+    const clean = String(text || "").trim();
+    if (!clean || !state.ttsEnabled) return;
+    if (isReplyOrSpeechBusy() || state.pendingConfirm) {
+      state.alertSpeechQueue.push(clean);
+      return;
+    }
+    speakText(clean, { suppressFinishSideEffects: true });
+  }
+
+  function speakWithBrowser(text, { suppressFinish = false, onComplete = null } = {}) {
+    if (!("speechSynthesis" in window)) {
+      if (typeof onComplete === "function") onComplete();
+      else if (!suppressFinish) onFinishSpeaking();
+      return;
+    }
     stopSpeaking();
     if (state.speechTimer) {
       clearTimeout(state.speechTimer);
       state.speechTimer = null;
     }
+    const finish = () => {
+      if (typeof onComplete === "function") {
+        onComplete();
+        return;
+      }
+      if (suppressFinish) {
+        if (state.pendingConfirm) {
+          setHudState("confirm", "Awaiting approval — say “approve” or “deny”");
+        } else if (state.activeReplyId === null && state.hudState === "speaking") {
+          setHudState("idle", state.wakeWordEnabled ? idleWakeHint() : "Click orb or press Space to speak");
+        }
+        return;
+      }
+      onFinishSpeaking();
+    };
     const myToken = ++state.speakingToken;
     const utter = makeBrowserUtterance(text);
     utter.onstart = () => {
@@ -1897,13 +2097,13 @@
       if (myToken !== state.speakingToken) return;
       state.isSpeaking = false;
       state.activeSpokenText = "";
-      onFinishSpeaking();
+      finish();
     };
     utter.onerror = () => {
       if (myToken !== state.speakingToken) return;
       state.isSpeaking = false;
       state.activeSpokenText = "";
-      onFinishSpeaking();
+      finish();
     };
     state.speechTimer = setTimeout(() => {
       state.speechTimer = null;
@@ -1914,7 +2114,7 @@
       } catch {
         state.isSpeaking = false;
         state.activeSpokenText = "";
-        onFinishSpeaking();
+        finish();
       }
     }, 80);
   }
@@ -1924,28 +2124,67 @@
       setHudState("confirm", "Awaiting approval — say “approve” or “deny”");
       return;
     }
+    if (!state.ttsEnabled && state.alertSpeechQueue.length) {
+      state.alertSpeechQueue = [];
+    }
+    if (state.alertSpeechQueue.length && state.activeReplyId === null) {
+      const alerts = state.alertSpeechQueue.splice(0);
+      speakText(alerts.join(" "), {
+        suppressFinishSideEffects: true,
+        onComplete: () => {
+          if (!state.pendingConfirm && state.activeReplyId === null) {
+            onFinishSpeaking();
+          }
+        },
+      });
+      return;
+    }
     const startedVideo = Boolean(window.JarvisVideo?.flushPending?.());
+    if (startedVideo) {
+      window.JarvisMusic?.clearPending?.();
+    }
     const startedMusic = !startedVideo && Boolean(window.JarvisMusic?.flushPending?.());
     if (!startedVideo && !startedMusic && state.autoListenAfterSpeak && SpeechRec) {
-      state.micActive = true;
-      startRecognition();
+      if (startRecognition()) {
+        state.micActive = true;
+        syncVoiceButtons();
+        setHudState("listening", "Listening for follow-up…");
+        return;
+      }
+      state.micActive = false;
       syncVoiceButtons();
-      setHudState("listening", "Listening for follow-up…");
       return;
     }
     setHudState("idle", state.wakeWordEnabled ? idleWakeHint() : "Click orb or press Space to speak");
   }
 
-  async function speakText(text) {
+  async function speakText(text, { suppressFinishSideEffects = false, onComplete = null } = {}) {
     const previewOpts = state.pendingVoicePreview || {};
     state.pendingVoicePreview = null;
-    if (!state.ttsEnabled && !previewOpts.bypassTtsMute) {
+    const isManualPreview = Boolean(previewOpts.backend || previewOpts.bypassTtsMute);
+    const suppressFinish = Boolean(suppressFinishSideEffects || isManualPreview);
+    const finishSpeech = () => {
+      if (typeof onComplete === "function") {
+        onComplete();
+        return;
+      }
+      if (suppressFinish) {
+        if (state.pendingConfirm) {
+          setHudState("confirm", "Awaiting approval — say “approve” or “deny”");
+        } else if (state.activeReplyId === null && state.hudState === "speaking") {
+          setHudState("idle", state.wakeWordEnabled ? idleWakeHint() : "Click orb or press Space to speak");
+        }
+        return;
+      }
       onFinishSpeaking();
+    };
+    if (!state.ttsEnabled && !previewOpts.bypassTtsMute) {
+      finishSpeech();
       return;
     }
     const clean = cleanForSpeech(text);
     if (!clean) {
-      onFinishSpeaking();
+      finishSpeech();
       return;
     }
 
@@ -1953,7 +2192,6 @@
     const myToken = ++state.speakingToken;
 
     const reqBackend = (previewOpts.backend || state.ttsBackendOverride || "").toLowerCase();
-    const isManualPreview = Boolean(previewOpts.backend || previewOpts.bypassTtsMute);
     const chosenBackend = reqBackend === "browser"
       ? "browser"
       : (reqBackend && reqBackend !== "auto")
@@ -1964,7 +2202,7 @@
       backend = backend !== "edge" && !isTtsOnCooldown("edge") ? "edge" : "browser";
     }
     if (backend === "browser") {
-      speakWithBrowser(clean);
+      speakWithBrowser(clean, { suppressFinish, onComplete });
       return;
     }
 
@@ -1999,6 +2237,7 @@
         audio.src = url;
         audio.volume = 1;
         state.currentAudio = audio;
+        state.currentAudioUrl = url;
         audio.onplaying = () => {
           if (myToken !== state.speakingToken) return;
           state.isSpeaking = true;
@@ -2007,22 +2246,30 @@
         };
         audio.onended = () => {
           URL.revokeObjectURL(url);
+          if (state.currentAudioUrl === url) state.currentAudioUrl = null;
           if (myToken !== state.speakingToken) return;
           state.currentAudio = null;
           state.isSpeaking = false;
           state.activeSpokenText = "";
-          onFinishSpeaking();
+          finishSpeech();
         };
         audio.onerror = () => {
           URL.revokeObjectURL(url);
+          if (state.currentAudioUrl === url) state.currentAudioUrl = null;
           if (myToken !== state.speakingToken) return;
           state.currentAudio = null;
           state.isSpeaking = false;
           state.activeSpokenText = "";
           toast(`Audio decode failed (${actualBackend}) — using browser voice fallback.`, "warn");
-          speakWithBrowser(clean);
+          speakWithBrowser(clean, { suppressFinish, onComplete });
         };
-        await audio.play();
+        try {
+          await audio.play();
+        } catch (playErr) {
+          URL.revokeObjectURL(url);
+          if (state.currentAudioUrl === url) state.currentAudioUrl = null;
+          throw playErr;
+        }
         return "played";
       }
       let warnMsg = "";
@@ -2050,9 +2297,13 @@
         const edgeOutcome = await tryPlayCloud("edge", "");
         if (edgeOutcome === "played" || edgeOutcome === "cancelled") return;
       }
-      speakWithBrowser(clean);
+      speakWithBrowser(clean, { suppressFinish, onComplete });
     } catch (err) {
       if (myToken !== state.speakingToken) return;
+      if (state.currentAudioUrl) {
+        URL.revokeObjectURL(state.currentAudioUrl);
+        state.currentAudioUrl = null;
+      }
       state.currentAudio = null;
       const errMsg = (err?.message || String(err)).split("{", 1)[0].trim();
       addActivity(`Cloud TTS unavailable (${backend}): ${errMsg}`, "evt-warn");
@@ -2072,7 +2323,7 @@
           toast(`${formatTtsBackendName(backend)} TTS failed: ${errMsg.slice(0, 120)}`, "warn");
         }
       }
-      speakWithBrowser(clean);
+      speakWithBrowser(clean, { suppressFinish, onComplete });
     }
   }
 
@@ -2107,6 +2358,11 @@
     ws.onclose = () => {
       state.wsConnected = false;
       state.silentKeySyncInFlight = false;
+      state.lastKeySyncAt = 0;
+      if (offlineFlushTimer) {
+        clearTimeout(offlineFlushTimer);
+        offlineFlushTimer = null;
+      }
       state.pendingConfigReqs.clear();
       elConnDot.className = "status-led offline";
       elModeLabel.textContent = "RECONNECTING";
@@ -2177,21 +2433,24 @@
         playChime("alert");
         toast(`Timer complete: ${msg.timer?.label || "Timer"}`, "warn");
         addActivity(`Timer completed: ${msg.timer?.label || "Timer"}`, "evt-warn");
-        speakText(`Timer complete: ${msg.timer?.label || "Timer"}.`);
+        queueAlertSpeech(`Timer complete: ${msg.timer?.label || "Timer"}.`);
         break;
 
       case "reminder_due":
         playChime("alert");
         toast(`Reminder due: ${msg.reminder?.text || ""}`, "warn");
         addActivity(`Reminder due: ${msg.reminder?.text || ""}`, "evt-warn");
-        speakText(`Reminder: ${msg.reminder?.text || ""}.`);
+        queueAlertSpeech(`Reminder: ${msg.reminder?.text || ""}.`);
         if (!window.JarvisCloud?.isSignedIn?.()) {
-          fetch("/api/reminders").then((r) => r.json()).then((d) => {
-            if (!window.JarvisCloud?.isSignedIn?.()) {
-              state.reminders = d.items || [];
-              renderReminders();
-            }
-          }).catch(() => {});
+          fetch("/api/reminders")
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => {
+              if (d && !window.JarvisCloud?.isSignedIn?.()) {
+                state.reminders = d.items || [];
+                renderReminders();
+              }
+            })
+            .catch(() => {});
         }
         break;
 
@@ -2226,7 +2485,16 @@
         }
 
         if (kind === "prefs") {
-          if (msg.ok) applyConfigUI(msg.config);
+          if (msg.ok) {
+            if (Array.isArray(meta?.clearDirty)) {
+              for (const id of meta.clearDirty) dirtyConfigFields.delete(id);
+            }
+            applyConfigUI(msg.config);
+            if (meta?.successToast) toast(meta.successToast);
+          } else {
+            toast(`Failed to apply setting: ${msg.error || "invalid configuration."}`, "warn");
+            addActivity(`Preference update rejected: ${msg.error || "invalid config"}`, "evt-warn");
+          }
           break;
         }
 
@@ -2241,6 +2509,7 @@
               state.failedSilentSyncTavily = "";
             }
           }
+          dirtyConfigFields.clear();
           applyConfigUI(msg.config);
           $("cfg-api-key").value = "";
           if ($("cfg-tavily-key")) $("cfg-tavily-key").value = "";
@@ -2455,6 +2724,10 @@
           old.pause();
           state.currentAudio = null;
         }
+        if (state.currentAudioUrl) {
+          URL.revokeObjectURL(state.currentAudioUrl);
+          state.currentAudioUrl = null;
+        }
         if ("speechSynthesis" in window) {
           try {
             window.speechSynthesis.cancel();
@@ -2660,6 +2933,7 @@
         addActivity("Tool confirmation required", "evt-warn");
         speakText(
           `Permission required to execute ${(evt.tool_calls || []).map((t) => t.name).join(", ")}. Say approve or deny.`,
+          { suppressFinishSideEffects: true },
         );
         break;
 
@@ -2695,6 +2969,7 @@
 
       case "INTERRUPTED":
         state.turnInitiatedHere = false;
+        clearPendingMedia();
         stopSpeaking();
         hideConfirmation();
         playChime("stop");
@@ -2702,14 +2977,19 @@
         setHudState("idle", "Interrupted — ready");
         break;
 
-      case "ERROR":
+      case "ERROR": {
         state.turnInitiatedHere = false;
-        window.JarvisVideo?.flushPending?.();
-        window.JarvisMusic?.flushPending?.();
+        const startedVideo = Boolean(window.JarvisVideo?.flushPending?.());
+        if (startedVideo) {
+          window.JarvisMusic?.clearPending?.();
+        } else {
+          window.JarvisMusic?.flushPending?.();
+        }
         addActivity(`Error: ${evt.message || "Unknown error"}`, "evt-err");
         appendSystemNote(`Error: ${evt.message || "Unknown error"}`);
         setHudState("error", "An error occurred — check telemetry log");
         break;
+      }
     }
   }
 
@@ -2802,20 +3082,39 @@
     scrollTranscript();
   }
 
+  function clearPendingMedia() {
+    window.JarvisMusic?.clearPending?.();
+    window.JarvisVideo?.clearPending?.();
+  }
+
+  function resetSessionLocalState(noteText) {
+    state.syncedToolIds.clear();
+    state.activeReplyId = null;
+    state.activeAssistantNode = null;
+    state.activeTextEl = null;
+    state.activeTextBuffer = "";
+    state.spokenLen = 0;
+    state.cloudFirstChunkSent = false;
+    state.turnInitiatedHere = false;
+    state.activeTools.clear();
+    hideConfirmation();
+    clearPendingMedia();
+    stopSpeaking();
+    wsSend({ type: "new_session" });
+    elTranscript.innerHTML = "";
+    clearChatHistory();
+    clearLiveMedia();
+    if (elWelcome) elWelcome.hidden = false;
+    appendSystemNote(noteText, { preserveWelcome: true });
+  }
+
   function sendUserMessage(rawText, source = "text") {
     const text = (rawText || "").trim();
     if (!text) return;
 
     // Handy slash commands
     if (text === "/clear") {
-      state.syncedToolIds.clear();
-      hideConfirmation();
-      wsSend({ type: "new_session" });
-      elTranscript.innerHTML = "";
-      clearChatHistory();
-      clearLiveMedia();
-      if (elWelcome) elWelcome.hidden = false;
-      appendSystemNote("Started a fresh session.", { preserveWelcome: true });
+      resetSessionLocalState("Started a fresh session.");
       return;
     }
     if (text === "/help") {
@@ -2907,40 +3206,77 @@
     }
   }
 
+  let lastTimerIdsKey = "";
+  let lastTimerBadgeCount = 0;
+  const timerRowRefs = new Map();
+
   function renderTimers() {
-    if (!state.timers.length) {
-      elTimersList.innerHTML = '<p class="empty-hint">No active timers</p>';
-      elFloatingTimer.hidden = true;
-      updateDrawerBadges();
+    const timers = state.timers;
+    if (!timers.length) {
+      if (lastTimerIdsKey !== "") {
+        lastTimerIdsKey = "";
+        timerRowRefs.clear();
+        elTimersList.innerHTML = '<p class="empty-hint">No active timers</p>';
+        elFloatingTimer.hidden = true;
+      }
+      if (lastTimerBadgeCount !== 0) {
+        lastTimerBadgeCount = 0;
+        updateDrawerBadges();
+      }
       return;
     }
     const nowMs = Date.now();
-    const soonest = state.timers[0];
+    const soonest = timers[0];
     if (soonest) {
-      elFloatingTimer.hidden = false;
-      elFloatingTimer.textContent = `⏱ ${soonest.label} · ${formatDuration(Math.max(0, (soonest.ends_at_ms - nowMs) / 1000))}`;
+      const floatText = `⏱ ${soonest.label} · ${formatDuration(Math.max(0, (soonest.ends_at_ms - nowMs) / 1000))}`;
+      if (elFloatingTimer.hidden) elFloatingTimer.hidden = false;
+      if (elFloatingTimer.textContent !== floatText) elFloatingTimer.textContent = floatText;
     }
-    updateDrawerBadges();
-    elTimersList.innerHTML = "";
-    for (const t of state.timers) {
+    if (timers.length !== lastTimerBadgeCount) {
+      lastTimerBadgeCount = timers.length;
+      updateDrawerBadges();
+    }
+    const idsKey = timers.map((t) => `${t.id}:${t.label}:${t.duration_seconds}:${t.ends_at_ms}`).join("|");
+    if (idsKey !== lastTimerIdsKey) {
+      lastTimerIdsKey = idsKey;
+      timerRowRefs.clear();
+      elTimersList.innerHTML = "";
+      for (const t of timers) {
+        const rem = Math.max(0, (t.ends_at_ms - nowMs) / 1000);
+        const pct = t.duration_seconds > 0 ? Math.max(0, Math.min(100, (rem / t.duration_seconds) * 100)) : 0;
+        const row = document.createElement("div");
+        row.className = "data-row";
+        row.innerHTML = `
+          <div class="data-row-top">
+            <span class="data-row-text">${escapeHtml(t.label)}</span>
+            <span class="timer-remaining">${formatDuration(rem)}</span>
+            <button class="row-btn danger" type="button" title="Cancel timer">×</button>
+          </div>
+          <div class="timer-bar"><div class="timer-bar-fill" style="width:${pct.toFixed(1)}%"></div></div>
+        `;
+        row.querySelector("button").addEventListener("click", () => {
+          if (!wsSend({ type: "delete_timer", id: t.id })) {
+            restFallback(`/api/timers/${encodeURIComponent(t.id)}`, { method: "DELETE" }, "cancel timer");
+          }
+        });
+        timerRowRefs.set(t.id, {
+          remEl: row.querySelector(".timer-remaining"),
+          fillEl: row.querySelector(".timer-bar-fill"),
+        });
+        elTimersList.appendChild(row);
+      }
+      return;
+    }
+    for (const t of timers) {
+      const refs = timerRowRefs.get(t.id);
+      if (!refs) continue;
       const rem = Math.max(0, (t.ends_at_ms - nowMs) / 1000);
-      const pct = t.duration_seconds > 0 ? Math.max(0, Math.min(100, (rem / t.duration_seconds) * 100)) : 0;
-      const row = document.createElement("div");
-      row.className = "data-row";
-      row.innerHTML = `
-        <div class="data-row-top">
-          <span class="data-row-text">${escapeHtml(t.label)}</span>
-          <span class="timer-remaining">${formatDuration(rem)}</span>
-          <button class="row-btn danger" type="button" title="Cancel timer">×</button>
-        </div>
-        <div class="timer-bar"><div class="timer-bar-fill" style="width:${pct.toFixed(1)}%"></div></div>
-      `;
-      row.querySelector("button").addEventListener("click", () => {
-        if (!wsSend({ type: "delete_timer", id: t.id })) {
-          fetch(`/api/timers/${encodeURIComponent(t.id)}`, { method: "DELETE" }).catch(() => {});
-        }
-      });
-      elTimersList.appendChild(row);
+      const nextText = formatDuration(rem);
+      if (refs.remEl && refs.remEl.textContent !== nextText) refs.remEl.textContent = nextText;
+      if (refs.fillEl) {
+        const pct = t.duration_seconds > 0 ? Math.max(0, Math.min(100, (rem / t.duration_seconds) * 100)) : 0;
+        refs.fillEl.style.width = `${pct.toFixed(1)}%`;
+      }
     }
   }
 
@@ -2979,7 +3315,7 @@
             return;
           }
           if (!wsSend({ type: "complete_reminder", id: r.id })) {
-            fetch(`/api/reminders/${encodeURIComponent(r.id)}/complete`, { method: "POST" }).catch(() => {});
+            restFallback(`/api/reminders/${encodeURIComponent(r.id)}/complete`, { method: "POST" }, "complete reminder");
           }
         });
       }
@@ -2989,7 +3325,7 @@
           return;
         }
         if (!wsSend({ type: "delete_reminder", id: r.id })) {
-          fetch(`/api/reminders/${encodeURIComponent(r.id)}`, { method: "DELETE" }).catch(() => {});
+          restFallback(`/api/reminders/${encodeURIComponent(r.id)}`, { method: "DELETE" }, "delete reminder");
         }
       });
       elRemindersList.appendChild(row);
@@ -3040,7 +3376,7 @@
           return;
         }
         if (!wsSend({ type: "delete_memory", id: m.id })) {
-          fetch(`/api/memory/${encodeURIComponent(m.id)}`, { method: "DELETE" }).catch(() => {});
+          restFallback(`/api/memory/${encodeURIComponent(m.id)}`, { method: "DELETE" }, "delete memory");
         }
       });
       elMemoryList.appendChild(row);
@@ -3070,7 +3406,7 @@
           return;
         }
         if (!wsSend({ type: "delete_note", id: n.id })) {
-          fetch(`/api/notes/${encodeURIComponent(n.id)}`, { method: "DELETE" }).catch(() => {});
+          restFallback(`/api/notes/${encodeURIComponent(n.id)}`, { method: "DELETE" }, "delete note");
         }
       });
       elNotesList.appendChild(row);
@@ -3086,6 +3422,30 @@
     updateDrawerBadges();
   }
 
+  const GUARDED_CONFIG_FIELDS = new Set([
+    "cfg-provider",
+    "cfg-model",
+    "cfg-openai-base",
+    "cfg-ollama-host",
+    "cfg-wake-word",
+    "cfg-user-name",
+    "cfg-user-city",
+  ]);
+  const dirtyConfigFields = new Set();
+  for (const id of GUARDED_CONFIG_FIELDS) {
+    const el = $(id);
+    if (!el) continue;
+    const markDirty = () => dirtyConfigFields.add(id);
+    el.addEventListener("input", markDirty);
+    el.addEventListener("change", markDirty);
+  }
+  function setConfigFieldIfClean(id, value) {
+    const el = $(id);
+    if (!el) return;
+    if (document.activeElement === el || dirtyConfigFields.has(id)) return;
+    el.value = value;
+  }
+
   function applyConfigUI(cfg) {
     if (!cfg) return;
     state.config = cfg;
@@ -3099,12 +3459,12 @@
     $("spec-voice").textContent = (cfg.active_tts_backend || "browser").toUpperCase();
     syncVoiceButtons();
 
-    // Sync settings fields
-    $("cfg-provider").value = cfg.provider || "auto";
-    $("cfg-model").value = cfg.model || "";
-    $("cfg-openai-base").value = cfg.openai_base_url || "";
+    // Sync settings fields without clobbering focused or unsaved edits
+    setConfigFieldIfClean("cfg-provider", cfg.provider || "auto");
+    setConfigFieldIfClean("cfg-model", cfg.model || "");
+    setConfigFieldIfClean("cfg-openai-base", cfg.openai_base_url || "");
     const ollamaHost = cfg.ollama_host || "";
-    $("cfg-ollama-host").value = ollamaHost.replace(/\/$/, "") === "http://127.0.0.1:11434" ? "" : ollamaHost;
+    setConfigFieldIfClean("cfg-ollama-host", ollamaHost.replace(/\/$/, "") === "http://127.0.0.1:11434" ? "" : ollamaHost);
     state.ttsBackendOverride = "";
     $("cfg-tts").value = cfg.tts_provider === "elevenlabs" ? "auto" : (cfg.tts_provider || "auto");
     if ($("cfg-remember-keys")) {
@@ -3146,10 +3506,10 @@
     if (elVoicePreset) elVoicePreset.value = state.voicePreset || "jarvis";
     if (state.recognition) state.recognition.lang = preferredRecLang();
     loadVoices();
-    $("cfg-wake-word").value = cfg.wake_word || "jarvis";
-    $("cfg-user-name").value = cfg.user_name || "Sir";
+    setConfigFieldIfClean("cfg-wake-word", cfg.wake_word || "jarvis");
+    setConfigFieldIfClean("cfg-user-name", cfg.user_name || "Sir");
     const activeCity = cfg.user_city || "Bengaluru";
-    if ($("cfg-user-city")) $("cfg-user-city").value = activeCity;
+    setConfigFieldIfClean("cfg-user-city", activeCity);
     document.querySelectorAll(".prompt-chip").forEach((chip) => {
       if (/^Weather\b/i.test(chip.dataset.prompt || "")) {
         chip.dataset.prompt = `Weather in ${activeCity}`;
@@ -3237,6 +3597,7 @@
   });
 
   elBtnInterrupt.addEventListener("click", () => {
+    clearPendingMedia();
     stopSpeaking();
     wsSend({ type: "interrupt" });
   });
@@ -3246,15 +3607,7 @@
   });
 
   $("btn-new-session").addEventListener("click", () => {
-    state.syncedToolIds.clear();
-    hideConfirmation();
-    stopSpeaking();
-    wsSend({ type: "new_session" });
-    elTranscript.innerHTML = "";
-    clearChatHistory();
-    clearLiveMedia();
-    if (elWelcome) elWelcome.hidden = false;
-    appendSystemNote("New session initialized.", { preserveWelcome: true });
+    resetSessionLocalState("New session initialized.");
   });
 
   $("btn-settings").addEventListener("click", openSettings);
@@ -3285,21 +3638,21 @@
   $("btn-timer-1m").addEventListener("click", () => {
     playChime("wake");
     if (!wsSend({ type: "create_timer", seconds: 60, label: "1m Timer" })) {
-      fetch("/api/timers", {
+      restFallback("/api/timers", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ seconds: 60, label: "1m Timer" }),
-      }).catch(() => {});
+      }, "start timer");
     }
   });
   $("btn-timer-5m").addEventListener("click", () => {
     playChime("wake");
     if (!wsSend({ type: "create_timer", seconds: 300, label: "5m Timer" })) {
-      fetch("/api/timers", {
+      restFallback("/api/timers", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ seconds: 300, label: "5m Timer" }),
-      }).catch(() => {});
+      }, "start timer");
     }
   });
 
@@ -3320,11 +3673,11 @@
       return;
     }
     if (!wsSend({ type: "create_reminder", text, due })) {
-      fetch("/api/reminders", {
+      restFallback("/api/reminders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text, due }),
-      }).catch(() => {});
+      }, "add reminder");
     }
   });
 
@@ -3342,11 +3695,11 @@
       return;
     }
     if (!wsSend({ type: "create_memory", fact, category: "fact" })) {
-      fetch("/api/memory", {
+      restFallback("/api/memory", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ fact, category: "fact" }),
-      }).catch(() => {});
+      }, "save memory");
     }
   });
 
@@ -3365,11 +3718,11 @@
       return;
     }
     if (!wsSend({ type: "create_note", title, content })) {
-      fetch("/api/notes", {
+      restFallback("/api/notes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ title, content }),
-      }).catch(() => {});
+      }, "save note");
     }
   });
 
@@ -3430,11 +3783,11 @@
   });
   function syncVoicePrefToServer(updates) {
     if (!sendConfigUpdate(updates, { kind: "prefs" }, { silentOffline: true })) {
-      fetch("/api/config", {
+      restFallback("/api/config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(updates),
-      }).catch(() => {});
+      }, "save voice setting");
     }
   }
   $("cfg-voice-language")?.addEventListener("change", (e) => {
@@ -3511,10 +3864,11 @@
       voiceId: selectedVoice,
       bypassTtsMute: true,
     };
-    speakText(phrase);
+    speakText(phrase, { suppressFinishSideEffects: true });
   });
   $("cfg-provider").addEventListener("change", () => {
     $("cfg-model").value = "";
+    dirtyConfigFields.add("cfg-model");
     syncModelPlaceholder();
   });
   $("cfg-auto-listen").addEventListener("change", (e) => {
@@ -3552,14 +3906,18 @@
       elBtnYtLink.disabled = true;
       try {
         const res = await window.JarvisCloud.linkYouTube();
-        if (res?.ok) {
+        if (res?.ok && res.hasToken) {
           if (elYtStatus) {
-            elYtStatus.textContent = res.hasToken
-              ? `YouTube linked: ${res.user} (playlist read scope granted).`
-              : `Linked Google account: ${res.user}.`;
+            elYtStatus.textContent = `YouTube linked: ${res.user} (playlist read scope granted).`;
           }
           elBtnYtLink.textContent = "LINKED";
           toast("YouTube account linked.");
+        } else if (res?.ok) {
+          if (elYtStatus) {
+            elYtStatus.textContent = `Signed in as ${res.user}, but YouTube access token was not granted — please try again.`;
+          }
+          elBtnYtLink.textContent = "LINK YOUTUBE";
+          toast("YouTube access token was not granted — please re-link.", "warn");
         } else {
           if (elYtStatus) elYtStatus.textContent = res?.error || "Could not link YouTube account.";
           toast(res?.error || "Could not link YouTube account.", "warn");
@@ -3581,14 +3939,18 @@
       elBtnWorkspaceLink.disabled = true;
       try {
         const res = await window.JarvisCloud.linkCalendarGmail();
-        if (res?.ok) {
+        if (res?.ok && res.hasToken) {
           if (elWorkspaceStatus) {
-            elWorkspaceStatus.textContent = res.hasToken
-              ? `Workspace linked: ${res.user} (Calendar & Gmail read-only active for this session).`
-              : `Linked Google account: ${res.user}. Re-link if Calendar/Gmail token was not granted.`;
+            elWorkspaceStatus.textContent = `Workspace linked: ${res.user} (Calendar & Gmail read-only active for this session).`;
           }
           elBtnWorkspaceLink.textContent = "LINKED";
           toast("Google Calendar & Gmail linked.");
+        } else if (res?.ok) {
+          if (elWorkspaceStatus) {
+            elWorkspaceStatus.textContent = `Signed in as ${res.user}, but Calendar/Gmail access token was not granted — please try again.`;
+          }
+          elBtnWorkspaceLink.textContent = "LINK WORKSPACE";
+          toast("Calendar/Gmail access token was not granted — please re-link.", "warn");
         } else {
           if (elWorkspaceStatus) elWorkspaceStatus.textContent = res?.error || "Could not link Calendar & Gmail.";
           toast(res?.error || "Could not link Calendar & Gmail.", "warn");
@@ -3660,6 +4022,7 @@
       if (pendingKeys.tavily_api_key) {
         state.failedSilentSyncTavily = "";
       }
+      dirtyConfigFields.clear();
       applyConfigUI(data);
       $("cfg-api-key").value = "";
       if ($("cfg-tavily-key")) $("cfg-tavily-key").value = "";
@@ -3675,10 +4038,18 @@
     const tag = (e.target && e.target.tagName) || "";
     const inInteractive = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON" || tag === "A" || Boolean(e.target?.isContentEditable);
     if (e.key === "Escape") {
+      if (e.defaultPrevented || window.JarvisVideo?.isMaximized?.()) {
+        return;
+      }
+      if (elAccountPop && !elAccountPop.hidden) {
+        closeAccountMenu();
+        return;
+      }
       if (!elDrawerBackdrop.hidden) {
         closeAllDrawers();
         return;
       }
+      clearPendingMedia();
       stopSpeaking();
       wsSend({ type: "interrupt" });
     } else if (e.key === " " && !inInteractive && elDrawerBackdrop.hidden) {
@@ -3719,14 +4090,21 @@
     }
   }
 
+  let cloudBound = false;
+  let wasCloudSignedIn = false;
   function bindCloud() {
-    if (!window.JarvisCloud) return;
+    if (cloudBound || !window.JarvisCloud) return;
+    cloudBound = true;
+    window.removeEventListener("jarvis-cloud-ready", bindCloud);
+    window.removeEventListener("load", bindCloud);
     window.JarvisCloud.on("auth", ({ enabled, user }) => {
       if (elAuthWrap) elAuthWrap.hidden = !enabled;
       if (!enabled) return;
       closeAccountMenu();
       syncLinkedButtons();
       if (user) {
+        wasCloudSignedIn = true;
+        state.pendingClearCloudMemories = false;
         const displayFull = (user.displayName || user.email || "Account").trim();
         const first = displayFull.split(/\s+|@/)[0] || "Account";
         const initial = (first[0] || "A").toUpperCase();
@@ -3753,13 +4131,22 @@
       } else {
         if (elBtnAuth) elBtnAuth.hidden = false;
         if (elBtnAccount) elBtnAccount.hidden = true;
+        if (wasCloudSignedIn) {
+          wasCloudSignedIn = false;
+          syncCloudMemoriesToServer({ forceEmpty: true });
+          refreshLocalServerLists();
+        }
       }
     });
     window.JarvisCloud.on("memories", (items) => {
       state.memories = items || [];
       renderMemories();
       updateDrawerBadges();
-      syncCloudMemoriesToServer();
+      if (window.JarvisCloud?.isSignedIn?.()) {
+        syncCloudMemoriesToServer();
+      } else {
+        syncCloudMemoriesToServer({ forceEmpty: true });
+      }
     });
     window.JarvisCloud.on("notes", (items) => {
       state.notes = items || [];
@@ -3823,6 +4210,7 @@
   if (window.JarvisCloud) {
     bindCloud();
   } else {
+    window.addEventListener("jarvis-cloud-ready", bindCloud, { once: true });
     window.addEventListener("load", bindCloud, { once: true });
   }
 
@@ -4019,11 +4407,11 @@
         cloud_tts_voice: "",
       };
       if (!sendConfigUpdate(updates, { kind: "prefs" }, { silentOffline: true })) {
-        fetch("/api/config", {
+        restFallback("/api/config", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(updates),
-        }).catch(() => {});
+        }, "save UI mode");
       }
     }
 
@@ -4040,7 +4428,7 @@
         nextMode === "anime"
           ? "こんにちは！アニメモードを起動しました。日本語でお話しできますよ。"
           : `Welcome back, ${state.config.user_name || "Sir"}. Classic J.A.R.V.I.S. HUD and English voice restored.`;
-      speakText(phrase);
+      speakText(phrase, { suppressFinishSideEffects: true });
     }
   }
 
@@ -4387,9 +4775,23 @@
     setUiMode(e.target.value, { speakSample: false, persistToServer: true, announce: false });
   });
 
-  function syncCloudMemoriesToServer() {
-    if (!window.JarvisCloud?.isSignedIn?.()) return;
-    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+  function syncCloudMemoriesToServer({ forceEmpty = false } = {}) {
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      if (forceEmpty) state.pendingClearCloudMemories = true;
+      return;
+    }
+    if (!window.JarvisCloud?.isSignedIn?.()) {
+      if (forceEmpty || state.pendingClearCloudMemories) {
+        try {
+          state.ws.send(JSON.stringify({ type: "sync_cloud_memories", memories: [] }));
+          state.pendingClearCloudMemories = false;
+        } catch {
+          state.pendingClearCloudMemories = true;
+        }
+      }
+      return;
+    }
+    state.pendingClearCloudMemories = false;
     const compact = (state.memories || []).slice(0, 25).map((m) => ({
       category: String(m.category || "general"),
       fact: String(m.fact || "").slice(0, 300),
@@ -4399,6 +4801,36 @@
     } catch {
       // ignore
     }
+  }
+
+  function refreshLocalServerLists() {
+    if (window.JarvisCloud?.isSignedIn?.()) return;
+    const loadList = (url, apply) => {
+      fetch(url)
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+        .then((d) => {
+          if (window.JarvisCloud?.isSignedIn?.()) return;
+          apply(Array.isArray(d?.items) ? d.items : []);
+        })
+        .catch((err) => {
+          addActivity(`Could not refresh ${url}: ${err?.message || err}`, "evt-warn");
+        });
+    };
+    loadList("/api/memory", (items) => {
+      state.memories = items;
+      renderMemories();
+      updateDrawerBadges();
+    });
+    loadList("/api/notes", (items) => {
+      state.notes = items;
+      renderNotes();
+      updateDrawerBadges();
+    });
+    loadList("/api/reminders", (items) => {
+      state.reminders = items;
+      renderReminders();
+      updateDrawerBadges();
+    });
   }
 
   const NOTIFIED_CLOUD_REMINDERS_KEY = "jarvis_notified_cloud_reminders";
@@ -4412,7 +4844,7 @@
   }
   function saveNotifiedReminderIds(set) {
     try {
-      localStorage.setItem(NOTIFIED_CLOUD_REMINDERS_KEY, JSON.stringify([...set].slice(-100)));
+      localStorage.setItem(NOTIFIED_CLOUD_REMINDERS_KEY, JSON.stringify([...set].slice(-500)));
     } catch {
       // ignore
     }
@@ -4421,6 +4853,7 @@
     if (!window.JarvisCloud?.isSignedIn?.()) return;
     const now = Date.now();
     const notified = loadNotifiedReminderIds();
+    const dueReminders = [];
     let changed = false;
     for (const r of state.reminders || []) {
       if (!r || !r.id || r.completed || r.notified || !r.due_at || notified.has(r.id)) continue;
@@ -4428,10 +4861,11 @@
       if (Number.isNaN(dueMs) || dueMs > now) continue;
       notified.add(r.id);
       changed = true;
-      playChime("alert");
-      toast(`Reminder due: ${r.text}`, "warn");
+      dueReminders.push(r);
       addActivity(`Cloud reminder due: ${r.text}`, "evt-warn");
-      speakText(`Reminder: ${r.text}.`);
+      if (dueReminders.length <= 4) {
+        toast(`Reminder due: ${r.text}`, "warn");
+      }
       if ("Notification" in window && Notification.permission === "granted") {
         try {
           new Notification("J.A.R.V.I.S. Reminder", { body: r.text, icon: "/static/icons/icon-192.png" });
@@ -4440,7 +4874,25 @@
         }
       }
     }
+    if (!dueReminders.length) return;
     if (changed) saveNotifiedReminderIds(notified);
+    if (dueReminders.length > 4) {
+      toast(`${dueReminders.length - 4} more overdue reminder(s) — check Systems drawer.`, "warn");
+    }
+    playChime("alert");
+    const texts = dueReminders.map((r) => String(r.text || "").trim()).filter(Boolean);
+    if (texts.length === 1) {
+      queueAlertSpeech(`Reminder: ${texts[0]}.`);
+    } else if (texts.length === 2) {
+      queueAlertSpeech(`You have 2 reminders due: ${texts[0]}, and ${texts[1]}.`);
+    } else if (texts.length > 2) {
+      const spokenList = texts.slice(0, 5);
+      const moreCount = texts.length - spokenList.length;
+      const lead = spokenList.slice(0, -1).join(", ");
+      const last = spokenList[spokenList.length - 1];
+      const tail = moreCount > 0 ? `, plus ${moreCount} more.` : ".";
+      queueAlertSpeech(`You have ${texts.length} reminders due: ${lead}, and ${last}${tail}`);
+    }
   }
   setInterval(checkCloudDueReminders, 15000);
 
@@ -4548,19 +5000,37 @@
     saveOfflineQueue(q);
   }
 
+  let offlineFlushTimer = null;
   function flushOfflineQueue() {
+    if (offlineFlushTimer) {
+      clearTimeout(offlineFlushTimer);
+      offlineFlushTimer = null;
+    }
     const q = loadOfflineQueue();
     if (!q.length || !state.wsConnected || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
-    saveOfflineQueue([]);
     toast(`Reconnected — sending ${q.length} queued message(s).`);
-    q.forEach((item, idx) => {
-      setTimeout(() => {
-        if (!item?.text) return;
-        if (!wsSend({ type: "message", text: item.text, source: item.source || "text" })) {
-          enqueueOfflinePrompt(item.text, item.source || "text");
+    const sendNext = () => {
+      offlineFlushTimer = null;
+      if (!state.wsConnected || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+      const current = loadOfflineQueue();
+      if (!current.length) return;
+      const item = current.shift();
+      saveOfflineQueue(current);
+      if (item?.text) {
+        if (wsSend({ type: "message", text: item.text, source: item.source || "text" })) {
+          state.turnInitiatedHere = true;
+        } else {
+          const retry = loadOfflineQueue();
+          retry.unshift(item);
+          saveOfflineQueue(retry);
+          return;
         }
-      }, idx * 650);
-    });
+      }
+      if (loadOfflineQueue().length) {
+        offlineFlushTimer = setTimeout(sendNext, 650);
+      }
+    };
+    sendNext();
   }
 
   // ------------------------------------------------------------------
@@ -4568,8 +5038,12 @@
   // ------------------------------------------------------------------
   async function speakAfterReply(text) {
     const start = Date.now();
-    while ((state.activeReplyId !== null || state.isSpeaking) && (Date.now() - start) < 4000) {
+    while (isReplyOrSpeechBusy() && (Date.now() - start) < 4000) {
       await new Promise((resolve) => setTimeout(resolve, 180));
+    }
+    if (isReplyOrSpeechBusy()) {
+      queueAlertSpeech(text);
+      return;
     }
     speakText(text);
   }
@@ -4603,6 +5077,8 @@
       if (!res.ok) {
         const detail = await extractGoogleApiError(res, `Calendar API returned HTTP ${res.status}.`);
         if (res.status === 401) {
+          window.JarvisCloud?.clearWorkspaceToken?.();
+          syncLinkedButtons();
           throw new Error("Calendar token expired — click LINK WORKSPACE in Settings again.");
         }
         if (res.status === 403) {
@@ -4659,6 +5135,8 @@
       if (!listRes.ok) {
         const detail = await extractGoogleApiError(listRes, `Gmail API returned HTTP ${listRes.status}.`);
         if (listRes.status === 401) {
+          window.JarvisCloud?.clearWorkspaceToken?.();
+          syncLinkedButtons();
           throw new Error("Gmail token expired — click LINK WORKSPACE in Settings again.");
         }
         if (listRes.status === 403) {
@@ -4680,6 +5158,11 @@
             `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(m.id)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From`,
             { headers: { Authorization: `Bearer ${token}` } }
           );
+          if (r.status === 401) {
+            window.JarvisCloud?.clearWorkspaceToken?.();
+            syncLinkedButtons();
+            return null;
+          }
           if (!r.ok) return null;
           const d = await r.json();
           const hdrs = d.payload?.headers || [];
@@ -4808,6 +5291,10 @@
   }
 
   $("btn-export-enc-keys")?.addEventListener("click", async () => {
+    if (!window.crypto?.subtle) {
+      toast("Encrypted backups require HTTPS (or localhost).", "warn");
+      return;
+    }
     const saved = loadSavedDeviceKeys();
     const hasAny = Object.values(saved.provider_keys || {}).some(Boolean) || Boolean(saved.tavily_api_key);
     if (!hasAny) {
@@ -4841,7 +5328,7 @@
       document.body.appendChild(a);
       a.click();
       a.remove();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast("Exported encrypted backup to jarvis-keys-backup.enc.json.");
     } catch (err) {
       toast(`Could not encrypt key backup: ${err?.message || err}`, "warn");
@@ -4849,6 +5336,10 @@
   });
 
   $("btn-import-enc-keys")?.addEventListener("click", () => {
+    if (!window.crypto?.subtle) {
+      toast("Encrypted backups require HTTPS (or localhost).", "warn");
+      return;
+    }
     $("input-import-enc-keys")?.click();
   });
 
@@ -4856,6 +5347,10 @@
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
+    if (!window.crypto?.subtle) {
+      toast("Encrypted backups require HTTPS (or localhost).", "warn");
+      return;
+    }
     const passphrase = window.prompt("Enter the passphrase used to encrypt this key backup:");
     if (!passphrase) return;
     try {
@@ -4887,6 +5382,21 @@
     }
   });
 
+  const VALID_PROVIDERS = new Set(["auto", "openai", "anthropic", "gemini", "dashscope", "deepseek", "ollama"]);
+  const VALID_TTS_PROVIDERS = new Set(["auto", "edge", "gemini", "openai", "dashscope", "browser"]);
+  const VALID_VOICE_PRESETS = new Set(Object.keys(VOICE_PRESET_DEFAULTS));
+  const VALID_VOICE_LANGUAGES = new Set([
+    "auto", "en-GB", "en-US", "en-IN", "ja-JP", "hi-IN", "es-ES", "fr-FR", "de-DE",
+    "ko-KR", "zh-CN", "pt-BR", "it-IT", "ar-SA", "ru-RU", "ta-IN", "bn-IN", "id-ID",
+  ]);
+  function isAllowedSelectValue(id, fallbackSet, val) {
+    const el = $(id);
+    if (el && el.options && el.options.length) {
+      return [...el.options].some((o) => o.value === val);
+    }
+    return fallbackSet.has(val);
+  }
+
   $("btn-export-settings")?.addEventListener("click", () => {
     const data = {
       version: 1,
@@ -4896,6 +5406,7 @@
       speech_rate: state.speechRate,
       speech_pitch: state.speechPitch,
       tts_provider: $("cfg-tts")?.value || state.config?.tts_provider || "auto",
+      cloud_tts_voice: ($("cfg-cloud-voice")?.value || state.cloudTtsVoice || "").trim(),
       provider: $("cfg-provider")?.value || state.config?.provider || "auto",
       model: $("cfg-model")?.value.trim() || "",
       wake_word: $("cfg-wake-word")?.value.trim() || "jarvis",
@@ -4912,7 +5423,7 @@
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast("Exported non-secret settings to jarvis-settings.json.");
   });
 
@@ -4928,63 +5439,100 @@
       const parsed = JSON.parse(await file.text());
       if (!parsed || typeof parsed !== "object") throw new Error("Invalid JSON file.");
       const updates = {};
+      const importedDirtyIds = [];
+      const skipped = [];
       if (parsed.ui_mode === "anime" || parsed.ui_mode === "jarvis") {
         updates.ui_mode = parsed.ui_mode;
         setUiMode(parsed.ui_mode, { speakSample: false, persistToServer: false, announce: false });
       }
       if (typeof parsed.voice_language === "string" && parsed.voice_language.trim()) {
-        updates.voice_language = parsed.voice_language.trim();
-        state.voiceLanguage = updates.voice_language;
-        localStorage.setItem("jarvis_voice_language", updates.voice_language);
-        if ($("cfg-voice-language")) $("cfg-voice-language").value = updates.voice_language;
+        const cleanLang = parsed.voice_language.trim();
+        if (isAllowedSelectValue("cfg-voice-language", VALID_VOICE_LANGUAGES, cleanLang)) {
+          updates.voice_language = cleanLang;
+          state.voiceLanguage = cleanLang;
+          localStorage.setItem("jarvis_voice_language", cleanLang);
+          if ($("cfg-voice-language")) $("cfg-voice-language").value = cleanLang;
+        } else {
+          skipped.push("voice_language");
+        }
       }
       if (typeof parsed.voice_preset === "string" && parsed.voice_preset.trim()) {
-        updates.voice_preset = parsed.voice_preset.trim();
-        state.voicePreset = updates.voice_preset;
-        localStorage.setItem("jarvis_voice_preset", updates.voice_preset);
-        if ($("cfg-voice-preset")) $("cfg-voice-preset").value = updates.voice_preset;
+        const cleanPreset = parsed.voice_preset.trim().toLowerCase();
+        if (isAllowedSelectValue("cfg-voice-preset", VALID_VOICE_PRESETS, cleanPreset)) {
+          updates.voice_preset = cleanPreset;
+          state.voicePreset = cleanPreset;
+          localStorage.setItem("jarvis_voice_preset", cleanPreset);
+          if ($("cfg-voice-preset")) $("cfg-voice-preset").value = cleanPreset;
+        } else {
+          skipped.push("voice_preset");
+        }
       }
       if (typeof parsed.tts_provider === "string" && parsed.tts_provider.trim()) {
-        const cleanTts = parsed.tts_provider.trim().toLowerCase() === "elevenlabs" ? "auto" : parsed.tts_provider.trim().toLowerCase();
-        updates.tts_provider = cleanTts;
-        if ($("cfg-tts")) $("cfg-tts").value = cleanTts;
+        const rawTts = parsed.tts_provider.trim().toLowerCase();
+        const cleanTts = rawTts === "elevenlabs" ? "auto" : rawTts;
+        if (isAllowedSelectValue("cfg-tts", VALID_TTS_PROVIDERS, cleanTts)) {
+          updates.tts_provider = cleanTts;
+          state.ttsBackendOverride = cleanTts;
+          if ($("cfg-tts")) $("cfg-tts").value = cleanTts;
+        } else {
+          skipped.push("tts_provider");
+        }
+      }
+      // Restore cloud_tts_voice AFTER setUiMode() so mode switching does not clear it.
+      if (typeof parsed.cloud_tts_voice === "string") {
+        const cleanCloudVoice = parsed.cloud_tts_voice.trim();
+        updates.cloud_tts_voice = cleanCloudVoice;
+        state.cloudTtsVoice = cleanCloudVoice;
+        localStorage.setItem("jarvis_cloud_tts_voice", cleanCloudVoice);
       }
       if (typeof parsed.provider === "string" && parsed.provider.trim()) {
-        updates.provider = parsed.provider.trim();
-        if ($("cfg-provider")) $("cfg-provider").value = updates.provider;
+        const cleanProv = parsed.provider.trim().toLowerCase();
+        if (isAllowedSelectValue("cfg-provider", VALID_PROVIDERS, cleanProv)) {
+          updates.provider = cleanProv;
+          importedDirtyIds.push("cfg-provider");
+          if ($("cfg-provider")) $("cfg-provider").value = cleanProv;
+        } else {
+          skipped.push("provider");
+        }
       }
       if (typeof parsed.model === "string") {
-        updates.model = parsed.model;
-        if ($("cfg-model")) $("cfg-model").value = parsed.model;
+        updates.model = parsed.model.trim();
+        importedDirtyIds.push("cfg-model");
+        if ($("cfg-model")) $("cfg-model").value = updates.model;
       }
       if (typeof parsed.wake_word === "string" && parsed.wake_word.trim()) {
         updates.wake_word = parsed.wake_word.trim();
+        importedDirtyIds.push("cfg-wake-word");
         if ($("cfg-wake-word")) $("cfg-wake-word").value = updates.wake_word;
       }
       if (typeof parsed.user_name === "string" && parsed.user_name.trim()) {
         updates.user_name = parsed.user_name.trim();
+        importedDirtyIds.push("cfg-user-name");
         if ($("cfg-user-name")) $("cfg-user-name").value = updates.user_name;
       }
       if (typeof parsed.user_city === "string" && parsed.user_city.trim()) {
         updates.user_city = parsed.user_city.trim();
+        importedDirtyIds.push("cfg-user-city");
         if ($("cfg-user-city")) $("cfg-user-city").value = updates.user_city;
       }
       if (typeof parsed.speech_rate === "number" && Number.isFinite(parsed.speech_rate)) {
-        state.speechRate = parsed.speech_rate;
-        localStorage.setItem("jarvis_speech_rate", String(parsed.speech_rate));
+        const clampedRate = Math.max(0.75, Math.min(1.35, parsed.speech_rate));
+        state.speechRate = clampedRate;
+        localStorage.setItem("jarvis_speech_rate", String(clampedRate));
         if ($("cfg-speech-rate")) {
-          $("cfg-speech-rate").value = String(parsed.speech_rate);
+          $("cfg-speech-rate").value = String(clampedRate);
           syncRangePct($("cfg-speech-rate"));
-          $("val-speech-rate").textContent = `${parsed.speech_rate.toFixed(2)}x`;
+          $("val-speech-rate").textContent = `${clampedRate.toFixed(2)}x`;
         }
       }
       if (typeof parsed.speech_pitch === "number" && Number.isFinite(parsed.speech_pitch)) {
-        state.speechPitch = parsed.speech_pitch;
-        localStorage.setItem("jarvis_speech_pitch", String(parsed.speech_pitch));
+        const clampedPitch = Math.max(0.65, Math.min(1.45, parsed.speech_pitch));
+        state.speechPitch = clampedPitch;
+        localStorage.setItem("jarvis_speech_pitch", String(clampedPitch));
         if ($("cfg-speech-pitch")) {
-          $("cfg-speech-pitch").value = String(parsed.speech_pitch);
+          $("cfg-speech-pitch").value = String(clampedPitch);
           syncRangePct($("cfg-speech-pitch"));
-          $("val-speech-pitch").textContent = parsed.speech_pitch.toFixed(2);
+          $("val-speech-pitch").textContent = clampedPitch.toFixed(2);
         }
       }
       if (typeof parsed.auto_listen === "boolean") {
@@ -4995,19 +5543,33 @@
         state.rememberKeys = parsed.remember_keys;
         localStorage.setItem("jarvis_remember_keys", parsed.remember_keys ? "true" : "false");
         if ($("cfg-remember-keys")) $("cfg-remember-keys").checked = parsed.remember_keys;
-      }
-      if (Object.keys(updates).length) {
-        if (!sendConfigUpdate(updates, { kind: "prefs" }, { silentOffline: true })) {
-          await fetch("/api/config", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(updates),
-          });
+        if (!parsed.remember_keys) {
+          clearSavedDeviceKeys();
+          updateKeyStatusHints(state.config);
         }
       }
+      const skipNote = skipped.length ? ` (skipped invalid: ${skipped.join(", ")})` : "";
+      const doneMsg = `Imported settings (API keys are never exported/overwritten)${skipNote}.`;
       populateCloudVoices();
       loadVoices();
-      toast("Imported settings (API keys are never exported/overwritten).");
+      if (Object.keys(updates).length) {
+        if (sendConfigUpdate(updates, { kind: "prefs", clearDirty: importedDirtyIds, successToast: doneMsg }, { silentOffline: true })) {
+          return;
+        }
+        const res = await fetch("/api/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(updates),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          toast(`Could not apply imported settings: ${data.error || `HTTP ${res.status}`}`, "warn");
+          return;
+        }
+        for (const id of importedDirtyIds) dirtyConfigFields.delete(id);
+        applyConfigUI(data);
+      }
+      toast(doneMsg);
     } catch (err) {
       toast(`Could not import settings: ${err?.message || err}`, "warn");
     }

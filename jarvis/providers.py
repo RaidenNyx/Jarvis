@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
+import re
 from typing import Any, Tuple
 
 from agentscope.credential import (
@@ -27,6 +29,28 @@ from .config import JarvisConfig
 
 _GEMINI_UNSUPPORTED_SCHEMA_KEYS = frozenset({"additionalProperties", "additional_properties"})
 _SKIP_THOUGHT_SIG_SENTINEL = b"skip_thought_signature_validator"
+_HEX_ID_RE = re.compile(r"^[0-9a-fA-F]+$")
+_KNOWN_THOUGHT_SIGS: OrderedDict[str, bytes] = OrderedDict()
+_MAX_KNOWN_THOUGHT_SIGS = 512
+
+
+def _record_thought_signature(sig_bytes: bytes) -> None:
+    if not sig_bytes:
+        return
+    b64_key = base64.b64encode(sig_bytes).decode("utf-8")
+    _KNOWN_THOUGHT_SIGS[b64_key] = sig_bytes
+    _KNOWN_THOUGHT_SIGS.move_to_end(b64_key)
+    while len(_KNOWN_THOUGHT_SIGS) > _MAX_KNOWN_THOUGHT_SIGS:
+        _KNOWN_THOUGHT_SIGS.popitem(last=False)
+
+
+def _record_response_signatures(response: Any) -> None:
+    for cand in getattr(response, "candidates", None) or []:
+        content = getattr(cand, "content", None)
+        for part in getattr(content, "parts", None) or []:
+            sig = getattr(part, "thought_signature", None)
+            if isinstance(sig, (bytes, bytearray)):
+                _record_thought_signature(bytes(sig))
 
 
 def sanitize_gemini_schema(obj: Any) -> Any:
@@ -44,13 +68,31 @@ def sanitize_gemini_schema(obj: Any) -> Any:
 
 def _decode_thought_signature(call_id: Any) -> bytes | None:
     """Recover raw thought_signature bytes stored by AgentScope 2.0.2 in ToolCallBlock.id."""
-    if not isinstance(call_id, str) or len(call_id) < 24:
+    if not isinstance(call_id, str):
+        return None
+    cached = _KNOWN_THOUGHT_SIGS.get(call_id)
+    if cached is not None:
+        return cached
+    if len(call_id) < 24 or len(call_id) % 4 != 0:
+        return None
+    # Reject pure hex identifiers (e.g. 32-char UUIDs or hashes) that happen to be valid base64.
+    if _HEX_ID_RE.fullmatch(call_id):
+        return None
+    has_b64_sym = any(ch in "+/=" for ch in call_id)
+    has_mixed_alnum = (
+        any(ch.isupper() for ch in call_id)
+        and any(ch.islower() for ch in call_id)
+        and any(ch.isdigit() for ch in call_id)
+    )
+    if not has_b64_sym and not (has_mixed_alnum and len(call_id) >= 32):
         return None
     try:
         decoded = base64.b64decode(call_id, validate=True)
     except Exception:
         return None
-    return decoded if len(decoded) >= 16 else None
+    if len(decoded) < 16 or base64.b64encode(decoded).decode("ascii") != call_id:
+        return None
+    return decoded
 
 
 def restore_gemini_thought_signatures(
@@ -99,11 +141,20 @@ class JarvisGeminiChatModel(GeminiChatModel):
         return fmt_tools, fmt_choice
 
     def _build_thinking_config(self, model_name: str) -> dict[str, Any]:
-        is_modern = model_name.startswith(("gemini-3", "gemini-4"))
+        low = model_name.lower()
+        is_modern = low.startswith(("gemini-3", "gemini-4"))
         if is_modern:
             if self.parameters.thinking_enable:
                 return {"include_thoughts": True, "thinking_level": "MEDIUM"}
             return {"include_thoughts": False, "thinking_level": "MINIMAL"}
+        # gemini-2.5-pro requires thinking mode to remain enabled (minimum budget 128).
+        if low.startswith("gemini-2.5-pro"):
+            if self.parameters.thinking_enable:
+                return {
+                    "include_thoughts": True,
+                    "thinking_budget": max(128, self.parameters.thinking_budget or 1024),
+                }
+            return {"include_thoughts": False, "thinking_budget": 128}
         if self.parameters.thinking_enable:
             return {
                 "include_thoughts": True,
@@ -163,8 +214,15 @@ class JarvisGeminiChatModel(GeminiChatModel):
         start_datetime = datetime.now()
         if self.stream:
             response = await client.aio.models.generate_content_stream(**kwargs)
-            return self._parse_stream_response(start_datetime, response, client)
+
+            async def _tap_stream(stream_iter: Any) -> Any:
+                async for chunk in stream_iter:
+                    _record_response_signatures(chunk)
+                    yield chunk
+
+            return self._parse_stream_response(start_datetime, _tap_stream(response), client)
         response = await client.aio.models.generate_content(**kwargs)
+        _record_response_signatures(response)
         return self._parse_completion_response(start_datetime, response)
 
 

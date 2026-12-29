@@ -22,11 +22,14 @@ android {
         applicationId = "com.raidennyx.jarvis"
         minSdk = 24
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.4.8"
+        versionCode = 9
+        versionName = "1.4.9"
 
         manifestPlaceholders["hostName"] = "jarvis-hud.cloud.run"
         manifestPlaceholders["defaultUrl"] = "https://jarvis-hud.cloud.run/"
+        resValue("string", "shortcut_target_package", "com.raidennyx.jarvis")
+        resValue("string", "shortcut_listen_url", "https://jarvis-hud.cloud.run/?listen=1")
+        resValue("string", "shortcut_briefing_url", "https://jarvis-hud.cloud.run/?cmd=morning%20briefing")
     }
 
     signingConfigs {
@@ -50,6 +53,7 @@ android {
         }
         debug {
             applicationIdSuffix = ".debug"
+            resValue("string", "shortcut_target_package", "com.raidennyx.jarvis.debug")
         }
     }
 

@@ -605,10 +605,10 @@
       </div>
 
       <div class="field-group">
-        <label class="field-label" for="cfg-browser-voice">
-          <span>Browser Voice / Voice Preview</span>
+        <div class="field-label">
+          <label for="cfg-browser-voice">Browser Voice / Voice Preview</label>
           <button id="btn-test-voice" class="mini-chip" type="button">TEST VOICE</button>
-        </label>
+        </div>
         <select id="cfg-browser-voice" class="hud-select full-width">
           <option value="">Auto · Match language &amp; style</option>
         </select>
@@ -653,10 +653,10 @@
       </div>
 
       <div class="field-group">
-        <label class="field-label" for="cfg-spotify-client-id">
-          <span>Spotify Account (OAuth PKCE)</span>
+        <div class="field-label">
+          <label for="cfg-spotify-client-id">Spotify Account (OAuth PKCE)</label>
           <button id="btn-spotify-connect" class="mini-chip" type="button">CONNECT</button>
-        </label>
+        </div>
         <input id="cfg-spotify-client-id" class="hud-input full-width" type="text" placeholder="Spotify App Client ID (public)" />
         <small id="cfg-spotify-status" class="field-hint">Not connected. Add Redirect URI below in Spotify Developer Dashboard.</small>
         <div class="copy-uri-row">
@@ -666,18 +666,18 @@
       </div>
 
       <div class="field-group">
-        <label class="field-label">
+        <div class="field-label">
           <span>YouTube Account Access</span>
           <button id="btn-youtube-link" class="mini-chip" type="button">LINK YOUTUBE</button>
-        </label>
+        </div>
         <small id="cfg-youtube-status" class="field-hint">Embedded YouTube player works immediately; link Google/YouTube to grant playlist scope.</small>
       </div>
 
       <div class="field-group">
-        <label class="field-label">
+        <div class="field-label">
           <span>Google Calendar &amp; Gmail (read-only)</span>
           <button id="btn-workspace-link" class="mini-chip" type="button">LINK WORKSPACE</button>
-        </label>
+        </div>
         <small id="cfg-workspace-status" class="field-hint">Optional: ask "what's on my schedule?" or "check my email" after linking.</small>
       </div>
 
@@ -798,10 +798,10 @@
 
   <div id="toast-stack" class="toast-stack" aria-live="assertive"></div>
 
-  <script type="module" src="/static/firebase-client.js?v=22"></script>
-  <script src="/static/music-player.js?v=17"></script>
-  <script src="/static/video-player.js?v=23"></script>
-  <script src="/static/app.js?v=35"></script>
+  <script type="module" src="/static/firebase-client.js?v=23"></script>
+  <script src="/static/music-player.js?v=18"></script>
+  <script src="/static/video-player.js?v=24"></script>
+  <script src="/static/app.js?v=36"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {

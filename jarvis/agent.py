@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import uuid
 from typing import Any, AsyncGenerator
 
@@ -26,7 +27,15 @@ from agentscope.event import (
     ToolResultTextDeltaEvent,
     UserConfirmResultEvent,
 )
-from agentscope.message import TextBlock, ToolCallBlock, ToolResultState, UserMsg
+from agentscope.message import (
+    TextBlock,
+    ToolCallBlock,
+    ToolCallState,
+    ToolResultBlock,
+    ToolResultState,
+    UserMsg,
+)
+from agentscope.middleware import MiddlewareBase
 from agentscope.permission import (
     AdditionalWorkingDirectory,
     PermissionContext,
@@ -72,6 +81,23 @@ def _permission_mode_enum(name: str) -> PermissionMode:
     return mapping.get(name.lower(), PermissionMode.DEFAULT)
 
 
+class _DynamicSystemPromptMiddleware(MiddlewareBase):
+    """Refresh system prompt dynamically on each reasoning step without resetting context."""
+
+    def __init__(self, owner: "JarvisAgent") -> None:
+        self._owner = owner
+
+    async def on_system_prompt(self, agent: Agent, current_prompt: str) -> str:
+        fresh = self._owner._build_system_prompt()
+        self._owner._last_system_prompt = fresh
+        if self._owner._switched_from_language:
+            self._owner._switch_prompt_delivered = True
+        base = self._owner._agent_base_prompt
+        if base and current_prompt.startswith(base):
+            return fresh + current_prompt[len(base):]
+        return fresh
+
+
 class JarvisAgent:
     """High-level session controller combining AgentScope 2.0 with local voice/HUD tools."""
 
@@ -89,6 +115,7 @@ class JarvisAgent:
         self.services.youtube_api_key = self.config.youtube_api_key
         self.services.tavily_api_key = self.config.tavily_api_key
         self.services.default_city = self.config.user_city
+        self.services.user_timezone = getattr(self.config, "user_timezone", "") or None
         self.session_id = session_id or f"session-{uuid.uuid4().hex[:8]}"
 
         self.active_provider: str | None = None
@@ -108,8 +135,13 @@ class JarvisAgent:
         self._local_history: list[dict[str, str]] = []
         self._cloud_memories: list[dict[str, str]] = []
         self._last_system_prompt: str = ""
+        self._agent_base_prompt: str = ""
         self._last_voice_language: str = self.config.voice_language
         self._switched_from_language: str | None = None
+        self._switch_prompt_delivered: bool = False
+        self._save_lock = threading.Lock()
+        self._save_seq: int = 0
+        self._last_saved_seq_by_session: dict[str, int] = {}
 
         self.rebuild_agent()
 
@@ -191,6 +223,7 @@ class JarvisAgent:
         if self.config.voice_language != self._last_voice_language:
             self._switched_from_language = self._last_voice_language
             self._last_voice_language = self.config.voice_language
+            self._switch_prompt_delivered = False
         model, provider_name, model_name = build_chat_model(self.config)
         self.active_provider = provider_name
         self.active_model_name = model_name
@@ -198,19 +231,23 @@ class JarvisAgent:
         self.services.youtube_api_key = self.config.youtube_api_key
         self.services.tavily_api_key = self.config.tavily_api_key
         self.services.default_city = self.config.user_city
+        self.services.user_timezone = getattr(self.config, "user_timezone", "") or None
 
         if model is None:
             self.agent = None
             self._last_system_prompt = ""
+            self._agent_base_prompt = ""
             return
 
         sys_prompt = self._build_system_prompt()
         self._last_system_prompt = sys_prompt
+        self._agent_base_prompt = sys_prompt
         self.agent = Agent(
             name="Jarvis",
             system_prompt=sys_prompt,
             model=model,
             toolkit=self.toolkit,
+            middlewares=[_DynamicSystemPromptMiddleware(self)],
             state=self._state,
             model_config=ModelConfig(max_retries=1),
             context_config=ContextConfig(),
@@ -235,6 +272,9 @@ class JarvisAgent:
         self._pending_confirm_reply_id = None
         self._pending_tool_calls.clear()
         self._local_history.clear()
+        self._switched_from_language = None
+        self._switch_prompt_delivered = False
+        self._last_voice_language = self.config.voice_language
         self.rebuild_agent()
         return self.session_id
 
@@ -253,20 +293,98 @@ class JarvisAgent:
             "tool_calls": [tc.model_dump(mode="json") for tc in self._pending_tool_calls.values()],
         }
 
-    def save_session(self) -> None:
+    def _get_asking_tool_calls(self) -> list[ToolCallBlock]:
+        """Return ToolCallBlock entries currently awaiting confirmation on the last message."""
+        if self.agent is None or not self.agent.state.context:
+            return []
+        last_msg = self.agent.state.context[-1]
+        if getattr(last_msg, "role", None) != "assistant":
+            return []
+        result_ids = {b.id for b in last_msg.get_content_blocks("tool_result")}
+        return [
+            tc
+            for tc in last_msg.get_content_blocks("tool_call")
+            if tc.state == ToolCallState.ASKING and tc.id not in result_ids
+        ]
+
+    def _patch_dangling_tool_calls(
+        self,
+        *,
+        reason: str = "cancelled",
+        asking_state: ToolResultState = ToolResultState.INTERRUPTED,
+        other_state: ToolResultState = ToolResultState.INTERRUPTED,
+    ) -> list[ToolCallBlock]:
+        """Append synthetic ToolResultBlocks for any unmatched ToolCallBlocks so strict APIs stay valid."""
+        if self.agent is None:
+            return []
+        patched: list[ToolCallBlock] = []
+        for msg in self.agent.state.context:
+            if getattr(msg, "role", None) != "assistant" or not isinstance(msg.content, list):
+                continue
+            tool_calls = [b for b in msg.content if isinstance(b, ToolCallBlock)]
+            if not tool_calls:
+                continue
+            result_ids = {b.id for b in msg.content if isinstance(b, ToolResultBlock)}
+            for tc in tool_calls:
+                if tc.id not in result_ids:
+                    res_state = asking_state if tc.state == ToolCallState.ASKING else other_state
+                    msg.content.append(
+                        ToolResultBlock(
+                            id=tc.id,
+                            name=tc.name,
+                            output=(
+                                f'<system-reminder>The execution of tool "{tc.name}" '
+                                f"was {reason}.</system-reminder>"
+                            ),
+                            state=res_state,
+                        ),
+                    )
+                    result_ids.add(tc.id)
+                    patched.append(tc)
+                if tc.state != ToolCallState.FINISHED:
+                    tc.state = ToolCallState.FINISHED
+        return patched
+
+    def _snapshot_session_payload(self) -> tuple[str, dict[str, Any], int]:
         state = self.agent.state if self.agent is not None else self._state
+        self._save_seq += 1
+        seq = self._save_seq
         payload = {
             "session_id": self.session_id,
             "mode": self.mode,
             "provider": self.active_provider,
             "model": self.active_model_name,
             "state": state.model_dump(mode="json"),
-            "local_history": self._local_history[-50:],
+            "local_history": [dict(item) for item in self._local_history[-50:]],
         }
+        return self.session_id, payload, seq
+
+    def _write_session_snapshot(self, session_id: str, payload: dict[str, Any], seq: int) -> None:
+        with self._save_lock:
+            last_seq = self._last_saved_seq_by_session.get(session_id, 0)
+            if seq <= last_seq:
+                return
+            try:
+                self.store.save_session(session_id, payload)
+                self._last_saved_seq_by_session[session_id] = seq
+                if len(self._last_saved_seq_by_session) > 64:
+                    oldest_key = next(iter(self._last_saved_seq_by_session))
+                    self._last_saved_seq_by_session.pop(oldest_key, None)
+            except Exception:
+                pass
+
+    def save_session(self) -> None:
+        session_id, payload, seq = self._snapshot_session_payload()
+        self._write_session_snapshot(session_id, payload, seq)
+
+    def _schedule_save_session(self) -> None:
+        session_id, payload, seq = self._snapshot_session_payload()
         try:
-            self.store.save_session(self.session_id, payload)
-        except Exception:
-            pass
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._write_session_snapshot(session_id, payload, seq)
+            return
+        loop.run_in_executor(None, self._write_session_snapshot, session_id, payload, seq)
 
     def status_snapshot(self) -> dict[str, Any]:
         return {
@@ -297,6 +415,13 @@ class JarvisAgent:
 
         async with self._active_lock:
             self._cancel_requested = False
+
+            if self.agent is not None:
+                self._patch_dangling_tool_calls(
+                    reason="denied because the user sent a new message",
+                    asking_state=ToolResultState.DENIED,
+                    other_state=ToolResultState.INTERRUPTED,
+                )
             self._pending_confirm_reply_id = None
             self._pending_tool_calls.clear()
 
@@ -305,8 +430,10 @@ class JarvisAgent:
                     yield evt
                 return
 
-            # Refresh dynamic memory context via public rebuild instead of mutating private attributes
-            if self._build_system_prompt() != self._last_system_prompt:
+            if (
+                self.active_provider != self.config.active_provider()
+                or self.active_model_name != self.config.active_model_name()
+            ):
                 self.rebuild_agent()
             assert self.agent is not None
             user_msg = UserMsg(
@@ -323,38 +450,66 @@ class JarvisAgent:
         decisions: list[dict[str, Any]],
     ) -> AsyncGenerator[dict[str, Any], None]:
         """Resume an AgentScope reply after the user approves or denies tool calls."""
-        if self.agent is None or not self._pending_confirm_reply_id:
-            return
-        if reply_id != self._pending_confirm_reply_id:
-            raise ValueError("Confirmation reply_id does not match the active pending request.")
-
-        confirm_results: list[ConfirmResult] = []
-        for decision in decisions:
-            tc_id = str(decision.get("tool_call_id", ""))
-            tc_block = self._pending_tool_calls.get(tc_id)
-            if tc_block is None:
-                continue
-            confirmed = bool(decision.get("confirmed", False))
-            rules = None
-            if confirmed and decision.get("allow_always") and tc_block.suggested_rules:
-                rules = tc_block.suggested_rules
-            confirm_results.append(
-                ConfirmResult(confirmed=confirmed, tool_call=tc_block, rules=rules),
-            )
-
-        if not confirm_results:
-            return
-
         async with self._active_lock:
+            if self.agent is None or not self._pending_confirm_reply_id:
+                return
+            if reply_id != self._pending_confirm_reply_id:
+                raise ValueError("Confirmation reply_id does not match the active pending request.")
+
+            confirm_results: list[ConfirmResult] = []
+            decided_ids: set[str] = set()
+            for decision in decisions:
+                tc_id = str(decision.get("tool_call_id", ""))
+                if not tc_id or tc_id in decided_ids:
+                    continue
+                tc_block = self._pending_tool_calls.get(tc_id)
+                if tc_block is None:
+                    continue
+                decided_ids.add(tc_id)
+                confirmed = bool(decision.get("confirmed", False))
+                rules = None
+                if confirmed and decision.get("allow_always") and tc_block.suggested_rules:
+                    rules = tc_block.suggested_rules
+                confirm_results.append(
+                    ConfirmResult(confirmed=confirmed, tool_call=tc_block, rules=rules),
+                )
+
+            if not confirm_results:
+                return
+
+            remaining = {
+                tid: tc
+                for tid, tc in self._pending_tool_calls.items()
+                if tid not in decided_ids
+            }
             self._cancel_requested = False
             self._pending_confirm_reply_id = None
-            self._pending_tool_calls.clear()
+            self._pending_tool_calls = remaining
             confirm_evt = UserConfirmResultEvent(
                 reply_id=reply_id,
                 confirm_results=confirm_results,
             )
+            had_error = False
             async for evt in self._consume_agent_stream(confirm_evt):
+                if evt.get("type") == "ERROR":
+                    had_error = True
                 yield evt
+
+            # AgentScope does not re-emit RequireUserConfirmEvent for unconfirmed tool calls
+            # after a partial confirmation; restore pending state and re-emit cleanly.
+            if not self._cancel_requested and not self._pending_confirm_reply_id:
+                still_asking = self._get_asking_tool_calls()
+                if still_asking:
+                    next_reply_id = self.agent.state.reply_id or reply_id
+                    self._pending_confirm_reply_id = next_reply_id
+                    self._pending_tool_calls = {tc.id: tc for tc in still_asking}
+                    if not had_error:
+                        yield self._serialize_event(
+                            RequireUserConfirmEvent(
+                                reply_id=next_reply_id,
+                                tool_calls=still_asking,
+                            ),
+                        )
 
     async def _consume_agent_stream(
         self,
@@ -365,6 +520,9 @@ class JarvisAgent:
         try:
             async for evt in self.agent.reply_stream(inputs):
                 if self._cancel_requested:
+                    self._patch_dangling_tool_calls(reason="cancelled")
+                    self._pending_confirm_reply_id = None
+                    self._pending_tool_calls.clear()
                     yield {"type": "INTERRUPTED", "reply_id": self.agent.state.reply_id}
                     break
                 if isinstance(evt, RequireUserConfirmEvent):
@@ -391,13 +549,19 @@ class JarvisAgent:
                                 if self.config.voice_language != self._last_voice_language:
                                     self._switched_from_language = self._last_voice_language
                                     self._last_voice_language = self.config.voice_language
+                                    self._switch_prompt_delivered = False
+                                self._last_system_prompt = self._build_system_prompt()
                         except Exception:
                             pass
                 yield self._serialize_event(evt)
         except asyncio.CancelledError:
-            yield {"type": "INTERRUPTED", "reply_id": self.agent.state.reply_id}
+            self._patch_dangling_tool_calls(reason="cancelled")
+            self._pending_confirm_reply_id = None
+            self._pending_tool_calls.clear()
             raise
         except Exception as exc:
+            if not self._get_asking_tool_calls():
+                self._patch_dangling_tool_calls(reason="interrupted by an error")
             err_msg = f"{type(exc).__name__}: {exc}"
             low = err_msg.lower()
             if self.active_provider == "ollama" and (
@@ -429,10 +593,10 @@ class JarvisAgent:
                 "message": err_msg,
             }
         finally:
-            try:
-                asyncio.get_running_loop().run_in_executor(None, self.save_session)
-            except RuntimeError:
-                self.save_session()
+            if self._switch_prompt_delivered and not self._pending_confirm_reply_id:
+                self._switched_from_language = None
+                self._switch_prompt_delivered = False
+            self._schedule_save_session()
 
     async def _stream_local_fallback(
         self,
@@ -471,6 +635,7 @@ class JarvisAgent:
                     if self.config.voice_language != self._last_voice_language:
                         self._switched_from_language = self._last_voice_language
                         self._last_voice_language = self.config.voice_language
+                        self._switch_prompt_delivered = False
                 except ValueError:
                     pass
             tc_id = uuid.uuid4().hex[:12]
@@ -511,10 +676,7 @@ class JarvisAgent:
         yield ReplyEndEvent(session_id=self.session_id, reply_id=reply_id).model_dump(mode="json")
 
         self._local_history.append({"role": "assistant", "text": result.reply, "source": "local"})
-        try:
-            asyncio.get_running_loop().run_in_executor(None, self.save_session)
-        except RuntimeError:
-            self.save_session()
+        self._schedule_save_session()
 
     @staticmethod
     def _serialize_event(evt: AgentEvent) -> dict[str, Any]:
