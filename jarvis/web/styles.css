@@ -3217,6 +3217,67 @@ html[data-theme="anime"] .gen-track-lyrics summary {
   color: #c0265c;
 }
 
+/* Main-stage Flow Music launcher card */
+.live-studio-card {
+  width: min(500px, 100%);
+  margin-top: 8px;
+  text-align: left;
+  z-index: 4;
+}
+.live-studio-card[hidden] { display: none; }
+.live-studio-card .flow-launcher-card {
+  margin-top: 0;
+  padding: 10px 12px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+  backdrop-filter: blur(12px);
+}
+.live-studio-card .flow-launcher-prompt {
+  max-height: 84px;
+  overflow-y: auto;
+  user-select: all;
+}
+.flow-card-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.flow-card-close {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--hairline);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+}
+.flow-card-close:hover {
+  background: rgba(244, 63, 94, 0.22);
+  border-color: rgba(244, 63, 94, 0.45);
+  color: #fff;
+}
+html[data-theme="anime"] .live-studio-card .flow-launcher-card {
+  box-shadow: 0 12px 28px rgba(26, 38, 72, 0.14);
+}
+html[data-theme="anime"] .flow-card-close {
+  background: rgba(26, 38, 72, 0.06);
+  color: #364366;
+}
+@media (max-width: 960px) {
+  .live-studio-card {
+    width: 100%;
+  }
+  .live-studio-card .flow-launcher-prompt {
+    max-height: 68px;
+    font-size: 10px;
+  }
+}
+
 
 
 

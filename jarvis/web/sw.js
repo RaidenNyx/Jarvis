@@ -1,5 +1,5 @@
 /* J.A.R.V.I.S. HUD Service Worker — network-first pages + stale-while-revalidate static shell. */
-const STATIC_CACHE = "jarvis-static-v151";
+const STATIC_CACHE = "jarvis-static-v152";
 
 self.addEventListener("install", () => {
   self.skipWaiting();

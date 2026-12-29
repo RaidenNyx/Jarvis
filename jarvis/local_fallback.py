@@ -858,17 +858,41 @@ async def handle_local_command(
 
     # AI Music Generation (Google Flow Music launcher / Lyria 4 studio)
     flow_open_m = re.match(
-        r"^(?:open|launch|go to)\s+(?:google\s+)?(?:flow\s*music|producer\s*ai)(?:\s+(?:with|and\s+(?:make|create|generate|prompt))\s+(.+))?$",
+        r"^(?:open|launch|go to)\s+(?:google\s+)?(?:flow\s*music|producer\s*ai)(?:\s+(?:with|and\s+(?:make|create|generate|prompt)|for|:\s*)(.+))?$",
         clean_raw,
         re.I,
     )
-    if flow_open_m:
-        prompt_text = (flow_open_m.group(1) or "").strip().rstrip("?!.")
+    flow_send_m = re.match(
+        r"^(?:send|give|put|pass|route)\s+(?:this\s+|a\s+|the\s+)?prompt\s+(?:to|in|into)\s+(?:google\s+)?(?:flow\s*music|producer\s*ai)\s*[:\-]?\s*(.*)$",
+        clean_raw,
+        re.I,
+    )
+    flow_inline_m = (
+        None
+        if re.match(r"^(?:what|why|how|when|where|is|are|can|could|does|did|do\s+you|will|would)\b", clean_raw, re.I)
+        else re.search(
+            r"\b(?:in|on|with|using|via)\s+(?:google\s+)?(?:flow\s*music|producer\s*ai)\b",
+            clean_raw,
+            re.I,
+        )
+    )
+    if flow_open_m or flow_send_m or flow_inline_m:
+        if flow_open_m:
+            prompt_text = (flow_open_m.group(1) or "").strip(" :,-?!.")
+        elif flow_send_m:
+            prompt_text = (flow_send_m.group(1) or "").strip(" :,-?!.")
+        else:
+            prompt_text = re.sub(
+                r"\b(?:in|on|with|using|via)\s+(?:google\s+)?(?:flow\s*music|producer\s*ai)\b",
+                "",
+                clean_raw,
+                flags=re.I,
+            ).strip(" :,-?!.")
         res = services.open_flow_music(prompt=prompt_text)
         msg = (
-            f"Opening Google Flow Music with your prompt ready to paste, {user_name}."
+            f"Google Flow Music can't auto-fill prompts externally, so I've put your prompt on the card below. Tap Copy & Open Flow, then paste it into Flow Music."
             if prompt_text
-            else f"Opening Google Flow Music, {user_name}."
+            else f"Tap Open in Flow Music on the card below to launch Google Flow Music, {user_name}."
         )
         return LocalCommandResult(
             reply=msg,
@@ -887,7 +911,7 @@ async def handle_local_command(
         return LocalCommandResult(
             reply=(
                 f"To generate that track right inside Jarvis with Lyria 4, add a paid-tier Gemini API key in Settings. "
-                f"I've also prepared a one-tap Google Flow Music launcher with your prompt so you can use your free daily credits."
+                f"I've put your prompt on the card below — tap Copy & Open Flow, then paste it into Google Flow Music to use your free daily credits."
             ),
             tool_name="open_flow_music",
             tool_args={"prompt": clean_raw},

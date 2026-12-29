@@ -2036,15 +2036,20 @@ class AssistantServices:
         }
 
     def open_flow_music(self, prompt: str = "") -> dict[str, Any]:
-        """Prepare a prompt and launch the official Google Flow Music app (https://flowmusic.google/) so the user can use their free daily credits directly."""
+        """Prepare a prompt and show a one-tap Google Flow Music launcher card (https://flowmusic.google/) in the main HUD so the user can copy the prompt and paste it into Flow Music using their free daily credits."""
         from .music_studio import FLOW_MUSIC_URL
 
+        clean_prompt = (prompt or "").strip()
         return {
             "action": "open_flow_music",
             "label": "Google Flow Music",
             "url": FLOW_MUSIC_URL,
-            "prompt": (prompt or "").strip(),
-            "note": "Surface a one-tap Google Flow Music launcher card in the HUD with the prompt copied and ready to paste.",
+            "prompt": clean_prompt,
+            "auto_open": True,
+            "note": (
+                "Flow Music has no public API or URL parameter to auto-fill prompts. "
+                "Do NOT say you already opened or submitted it; tell the user to tap 'Copy & Open Flow' on the HUD card and paste the prompt inside Flow Music."
+            ),
         }
 
 

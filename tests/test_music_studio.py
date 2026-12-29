@@ -228,17 +228,31 @@ def test_tools_and_local_fallback_flow_music(tmp_path: Path) -> None:
     assert res_open["prompt"] == "anime OP rock 140bpm"
 
     # Local fallback matches Flow Music and song generation intents
-    r1 = asyncio.run(handle_local_command("open flow music and make a rainy lo-fi track", services, cfg))
+    r1 = asyncio.run(handle_local_command("open flow music and make a rainy lo-fi track", services, "Sir"))
     assert r1 is not None
     assert r1.tool_name == "open_flow_music"
     assert r1.tool_output["url"] == FLOW_MUSIC_URL
     assert "rainy lo-fi" in r1.tool_output["prompt"]
 
-    r2 = asyncio.run(handle_local_command("create a cyberpunk synthwave beat", services, cfg))
+    r2 = asyncio.run(handle_local_command("create a cyberpunk synthwave beat", services, "Sir"))
     assert r2 is not None
     assert r2.tool_name == "open_flow_music"
     assert r2.tool_output["url"] == FLOW_MUSIC_URL
     assert "cyberpunk synthwave" in r2.tool_output["prompt"]
+    assert "Copy & Open Flow" in r2.reply
+
+    r3 = asyncio.run(handle_local_command("send prompt to flow music: dreamy anime piano ost", services, "Sir"))
+    assert r3 is not None
+    assert r3.tool_name == "open_flow_music"
+    assert r3.tool_output["prompt"] == "dreamy anime piano ost"
+
+    r4 = asyncio.run(handle_local_command("make a chill bossa nova track in flow music", services, "Sir"))
+    assert r4 is not None
+    assert r4.tool_name == "open_flow_music"
+    assert "bossa nova" in r4.tool_output["prompt"]
+
+    r_question = asyncio.run(handle_local_command("why doesn't it open in flow music", services, "Sir"))
+    assert r_question.tool_name is None
 
 
 def test_server_music_studio_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

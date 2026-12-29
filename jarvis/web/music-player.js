@@ -536,12 +536,43 @@
     syncGeneratedActionsUI(null);
   }
 
+  function copyTextSyncFirst(text) {
+    const clean = String(text || "").trim();
+    if (!clean) return false;
+    let copied = false;
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = clean;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-9999px";
+      ta.style.left = "-9999px";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, clean.length);
+      copied = Boolean(document.execCommand("copy"));
+      ta.remove();
+    } catch {
+      copied = false;
+    }
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(clean).catch(() => {});
+    }
+    return copied;
+  }
+
   function openFlowMusic(promptText = "") {
     const clean = String(promptText || "").trim();
-    if (clean && navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(clean).then(() => {
-        notify("Prompt copied — paste it into Google Flow Music.");
-      }).catch(() => {});
+    if (clean) {
+      const ok = copyTextSyncFirst(clean);
+      notify(
+        ok
+          ? "Prompt copied — paste it inside Google Flow Music."
+          : "Opening Flow Music — copy the prompt manually if paste is empty.",
+        ok ? "info" : "warn",
+      );
     }
     window.open(FLOW_MUSIC_URL, "_blank", "noopener,noreferrer");
   }

@@ -91,6 +91,9 @@
     activeSources: [],
     activeGenTrack: null,
     activeFlowCard: null,
+    lastFlowPrompt: (() => {
+      try { return localStorage.getItem("jarvis_last_flow_prompt") || ""; } catch { return ""; }
+    })(),
     spokenLen: 0,
     speechQueue: [],
     speechQueueActive: false,
@@ -143,6 +146,7 @@
   const elConsoleDrawer = $("drawer-console");
   const elSettingsDrawer = $("settings-drawer");
   const elLiveMedia = $("live-media");
+  const elLiveStudioCard = $("live-studio-card");
   const elAttachmentStrip = $("attachment-strip");
   const elBtnAttach = $("btn-attach");
   const elInputFileAttach = $("input-file-attach");
@@ -2968,12 +2972,20 @@
                   }
                 }
               } else if (parsed?.action === "open_flow_music") {
-                state.activeFlowCard = {
+                const flowCard = {
                   url: String(parsed.url || "https://flowmusic.google/").trim(),
                   label: String(parsed.label || "Google Flow Music").trim(),
                   prompt: String(parsed.prompt || "").trim(),
                   error: String(parsed.error || "").trim(),
                 };
+                state.activeFlowCard = flowCard;
+                if (flowCard.prompt) {
+                  state.lastFlowPrompt = flowCard.prompt;
+                  try { localStorage.setItem("jarvis_last_flow_prompt", flowCard.prompt); } catch {}
+                }
+                if (state.turnInitiatedHere) {
+                  showLiveStudioCard(flowCard);
+                }
               }
             } catch {
               // ignore non-JSON tool output
@@ -3360,7 +3372,47 @@
     container.appendChild(card);
   }
 
-  function appendFlowLauncherCard(container, cardData) {
+  function copyTextReliable(text) {
+    const clean = String(text || "").trim();
+    if (!clean) return false;
+    let copied = false;
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = clean;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-9999px";
+      ta.style.left = "-9999px";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, clean.length);
+      copied = Boolean(document.execCommand("copy"));
+      ta.remove();
+    } catch {
+      copied = false;
+    }
+    if (!copied && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(clean).catch(() => {});
+    }
+    return copied;
+  }
+
+  function clearLiveStudioCard() {
+    if (!elLiveStudioCard) return;
+    elLiveStudioCard.innerHTML = "";
+    elLiveStudioCard.hidden = true;
+  }
+
+  function showLiveStudioCard(cardData) {
+    if (!elLiveStudioCard || !cardData) return;
+    elLiveStudioCard.innerHTML = "";
+    appendFlowLauncherCard(elLiveStudioCard, cardData, { dismissible: true });
+    elLiveStudioCard.hidden = false;
+  }
+
+  function appendFlowLauncherCard(container, cardData, { dismissible = false } = {}) {
     if (!container || !cardData) return;
     const url = /^https:\/\//i.test(String(cardData.url || "")) ? String(cardData.url) : "https://flowmusic.google/";
     const promptText = String(cardData.prompt || "").trim();
@@ -3376,18 +3428,33 @@
     const titleEl = document.createElement("div");
     titleEl.className = "flow-launcher-title";
     titleEl.textContent = String(cardData.label || "Google Flow Music");
+    const headRight = document.createElement("div");
+    headRight.className = "flow-card-head-right";
     const badge = document.createElement("span");
     badge.className = "gen-track-badge";
     badge.textContent = "Free Daily Credits";
-    head.append(titleEl, badge);
+    headRight.appendChild(badge);
+    if (dismissible) {
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "flow-card-close";
+      closeBtn.setAttribute("aria-label", "Dismiss Flow Music card");
+      closeBtn.title = "Dismiss";
+      closeBtn.textContent = "×";
+      closeBtn.addEventListener("click", clearLiveStudioCard);
+      headRight.appendChild(closeBtn);
+    }
+    head.append(titleEl, headRight);
     card.appendChild(head);
 
-    if (errorText) {
-      const note = document.createElement("p");
-      note.className = "flow-launcher-note";
-      note.textContent = errorText;
-      card.appendChild(note);
-    }
+    const note = document.createElement("p");
+    note.className = "flow-launcher-note";
+    note.textContent = errorText
+      ? `${errorText} (Flow Music can't auto-fill prompts — copy below and paste inside.)`
+      : promptText
+        ? "Flow Music can't auto-fill prompts externally — tap Copy & Open Flow, then paste inside Flow Music."
+        : "Tap below to open Google Flow Music.";
+    card.appendChild(note);
 
     if (promptText) {
       const pre = document.createElement("div");
@@ -3405,27 +3472,35 @@
       copyBtn.className = "gen-card-btn";
       copyBtn.textContent = "Copy Prompt";
       copyBtn.addEventListener("click", () => {
-        navigator.clipboard?.writeText(promptText).then(() => {
-          toast("Prompt copied for Google Flow Music.");
-        }).catch(() => toast("Could not copy prompt automatically.", "warn"));
+        const ok = copyTextReliable(promptText);
+        if (ok) {
+          copyBtn.textContent = "Copied ✓";
+          setTimeout(() => { copyBtn.textContent = "Copy Prompt"; }, 2200);
+          toast("Prompt copied — paste it inside Google Flow Music.");
+        } else {
+          toast("Tap and hold the prompt above to copy manually.", "warn");
+        }
       });
       actions.appendChild(copyBtn);
     }
 
-    const openLink = document.createElement("a");
-    openLink.className = "gen-card-btn is-primary";
-    openLink.href = url;
-    openLink.target = "_blank";
-    openLink.rel = "noopener noreferrer";
-    openLink.textContent = "Open in Flow Music ↗";
-    openLink.addEventListener("click", () => {
-      if (promptText && navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(promptText).then(() => {
-          toast("Prompt copied — paste it into Flow Music.");
-        }).catch(() => {});
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "gen-card-btn is-primary";
+    openBtn.textContent = promptText ? "Copy & Open Flow ↗" : "Open Flow Music ↗";
+    openBtn.addEventListener("click", () => {
+      if (promptText) {
+        const ok = copyTextReliable(promptText);
+        toast(
+          ok
+            ? "Prompt copied — paste it inside Google Flow Music!"
+            : "Opening Flow Music — copy the prompt above if paste is empty.",
+          ok ? "info" : "warn",
+        );
       }
+      window.open(url, "_blank", "noopener,noreferrer");
     });
-    actions.appendChild(openLink);
+    actions.appendChild(openBtn);
 
     card.appendChild(actions);
     container.appendChild(card);
@@ -3675,6 +3750,7 @@
     elTranscript.innerHTML = "";
     clearChatHistory();
     clearLiveMedia();
+    clearLiveStudioCard();
     if (elWelcome) elWelcome.hidden = false;
     appendSystemNote(noteText, { preserveWelcome: true });
   }
@@ -4516,6 +4592,19 @@
     const val = (e.target.value || "lyria-4").trim();
     localStorage.setItem("jarvis_lyria_model", val);
     syncVoicePrefToServer({ lyria_model: val });
+  });
+  $("btn-open-flow-music")?.addEventListener("click", (e) => {
+    const savedPrompt = String(state.lastFlowPrompt || "").trim();
+    if (!savedPrompt) return;
+    e.preventDefault();
+    const ok = copyTextReliable(savedPrompt);
+    toast(
+      ok
+        ? "Last prompt copied — paste it inside Google Flow Music!"
+        : "Opening Flow Music — copy your prompt from the card if paste is empty.",
+      ok ? "info" : "warn",
+    );
+    window.open("https://flowmusic.google/", "_blank", "noopener,noreferrer");
   });
   window.addEventListener("jarvis-remix-track", (e) => {
     const tr = e?.detail?.track;
