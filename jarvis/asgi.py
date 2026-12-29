@@ -4,8 +4,10 @@ import os
 
 import uvicorn
 
+from .cloud_logging import configure_cloud_logging
 from .server import create_app
 
+configure_cloud_logging()
 app = create_app()
 
 if __name__ == "__main__":

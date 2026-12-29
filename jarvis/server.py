@@ -7,6 +7,7 @@ import contextlib
 from dataclasses import dataclass, field
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import posixpath
@@ -34,6 +35,7 @@ from .attachments import (
     parse_uploaded_attachment,
     prune_attachments,
 )
+from .cloud_logging import is_cloud_logging_enabled, log_cloud_event
 from .companion import CompanionBridge
 from .config import JarvisConfig
 from .live_voice import run_live_voice_session
@@ -89,9 +91,56 @@ _CSP_POLICY = "; ".join(
 )
 
 
+def _extract_trace_id(headers: Any) -> str:
+    raw = (headers.get("x-cloud-trace-context") or "").strip()
+    return raw.split("/", 1)[0] if raw else ""
+
+
 class _SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Any) -> Response:
-        response = await call_next(request)
+        started = time.perf_counter()
+        trace_id = _extract_trace_id(request.headers)
+        try:
+            response = await call_next(request)
+        except Exception as exc:
+            latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
+            log_cloud_event(
+                "http_exception",
+                f"Unhandled exception on {request.method} {request.url.path}: {type(exc).__name__}",
+                level=logging.ERROR,
+                logger_name="jarvis.server",
+                method=request.method,
+                path=request.url.path,
+                latency_ms=latency_ms,
+                **({"trace_id": trace_id} if trace_id else {}),
+                exc_info=True,
+            )
+            raise
+        latency_ms = round((time.perf_counter() - started) * 1000.0, 1)
+        if response.status_code >= 500:
+            log_cloud_event(
+                "http_error",
+                f"{request.method} {request.url.path} -> {response.status_code}",
+                level=logging.ERROR,
+                logger_name="jarvis.server",
+                method=request.method,
+                path=request.url.path,
+                status=response.status_code,
+                latency_ms=latency_ms,
+                **({"trace_id": trace_id} if trace_id else {}),
+            )
+        elif response.status_code >= 400 and request.url.path.startswith("/api/"):
+            log_cloud_event(
+                "api_warning",
+                f"{request.method} {request.url.path} -> {response.status_code}",
+                level=logging.WARNING,
+                logger_name="jarvis.server",
+                method=request.method,
+                path=request.url.path,
+                status=response.status_code,
+                latency_ms=latency_ms,
+                **({"trace_id": trace_id} if trace_id else {}),
+            )
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
@@ -635,9 +684,18 @@ def create_app(
     async def lifespan(_app: Starlette):
         if not multi_user_enabled:
             await default_hub.start()
+        log_cloud_event(
+            "startup",
+            "Jarvis HUD service started",
+            logger_name="jarvis.server",
+            multi_user=multi_user_enabled,
+            mode=default_agent.mode,
+            revision=os.getenv("K_REVISION", ""),
+        )
         try:
             yield
         finally:
+            log_cloud_event("shutdown", "Jarvis HUD service stopping", logger_name="jarvis.server")
             await _close_and_stop_hub(default_hub)
             async with sessions_lock:
                 to_stop = list(isolated_sessions.values())
@@ -778,7 +836,16 @@ def create_app(
         sess = isolated_sessions.get(raw_sid) if (multi_user_enabled and raw_sid) else None
         if sess is None:
             sess = default_session
-        return JSONResponse({"ok": True, "mode": sess.agent.mode, "session_id": sess.agent.session_id, "multi_user": multi_user_enabled})
+        return JSONResponse(
+            {
+                "ok": True,
+                "mode": sess.agent.mode,
+                "session_id": sess.agent.session_id,
+                "multi_user": multi_user_enabled,
+                "revision": os.getenv("K_REVISION", ""),
+                "cloud_logging": is_cloud_logging_enabled(),
+            }
+        )
 
     async def get_status(request: Request) -> JSONResponse:
         if multi_user_enabled:
@@ -1211,6 +1278,15 @@ def create_app(
                 reference_blocks=reference_blocks,
             )
         except ValueError as exc:
+            log_cloud_event(
+                "music_generate_error",
+                f"Lyria generation rejected ({requested_model})",
+                level=logging.WARNING,
+                logger_name="jarvis.music_studio",
+                model=requested_model,
+                is_edit=bool(previous_track_id),
+                error=str(exc)[:180],
+            )
             return _with_sid_cookie(
                 JSONResponse({"error": str(exc), "flow_music_url": FLOW_MUSIC_URL}, status_code=400),
                 request,
@@ -1228,6 +1304,16 @@ def create_app(
         store[track.id] = track
         sess.agent.services.last_generated_track_id = track.id
         prune_generated_tracks(store)
+        log_cloud_event(
+            "music_generate_ok",
+            f"Generated Lyria track ({track.model}, {track.ext})",
+            logger_name="jarvis.music_studio",
+            model=track.model,
+            ext=track.ext,
+            size_bytes=track.size,
+            is_edit=bool(parent_track_id),
+            gcs_backed=bool(gcs_object),
+        )
         return _with_sid_cookie(
             JSONResponse({"ok": True, "track": meta, "flow_music_url": FLOW_MUSIC_URL}),
             request,
@@ -1853,8 +1939,16 @@ def create_app(
             if reserved:
                 sess.hub._pending_clients = max(0, sess.hub._pending_clients - 1)
                 reserved = False
+            log_cloud_event("live_voice_connect", "Gemini Live voice session opened", logger_name="jarvis.live_voice")
             await run_live_voice_session(websocket, sess.config)
         except Exception as exc:
+            log_cloud_event(
+                "live_voice_error",
+                f"Gemini Live voice session error: {type(exc).__name__}",
+                level=logging.WARNING,
+                logger_name="jarvis.live_voice",
+                error=str(exc)[:180],
+            )
             with contextlib.suppress(Exception):
                 await websocket.send_text(json.dumps({"type": "error", "message": str(exc)[:200]}))
                 await websocket.close(code=1011)
