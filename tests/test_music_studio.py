@@ -83,6 +83,20 @@ def test_parse_interactions_response_steps_and_fallbacks() -> None:
     assert mime_fb == "audio/mpeg"
     assert lyrics_fb == "[Chorus]\nFly away"
 
+    tid_out, audio_out, mime_out, lyrics_out = parse_interactions_response(
+        {
+            "id": "inter_out",
+            "outputs": [
+                {"type": "text", "text": "[Bridge]\nStars collide"},
+                {"type": "audio", "data": _fake_audio_b64(raw_mp3), "mime_type": "audio/mpeg"},
+            ],
+        },
+    )
+    assert tid_out == "inter_out"
+    assert audio_out == raw_mp3
+    assert mime_out == "audio/mpeg"
+    assert lyrics_out == "[Bridge]\nStars collide"
+
     with pytest.raises(ValueError, match="safety filters"):
         parse_interactions_response(
             {"errors": [{"code": "prohibited_content", "message": "Blocked by policy"}]},
@@ -132,7 +146,7 @@ def test_generate_lyria_track_request_contract_and_errors(monkeypatch: pytest.Mo
 
     class _FakeClient:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
-            pass
+            captured["timeout"] = kwargs.get("timeout")
 
         async def __aenter__(self) -> _FakeClient:
             return self
@@ -165,7 +179,7 @@ def test_generate_lyria_track_request_contract_and_errors(monkeypatch: pytest.Mo
 
     monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
 
-    with pytest.raises(ValueError, match="flowmusic.google"):
+    with pytest.raises(ValueError, match="paid-tier Gemini API key"):
         asyncio.run(generate_lyria_track(api_key="", prompt="test beat"))
 
     # Explicit non-lyria-4 model on edit request is rejected clearly
@@ -180,6 +194,19 @@ def test_generate_lyria_track_request_contract_and_errors(monkeypatch: pytest.Mo
                 parent_track_id="trk-parent",
             ),
         )
+
+    # lyria-3.5 omits WAV response_format (only lyria-4 supports lossless WAV)
+    asyncio.run(
+        generate_lyria_track(
+            api_key="AIza-fake-key",
+            prompt="Acoustic folk song",
+            model="lyria-3.5",
+            output_format="wav",
+        ),
+    )
+    assert captured["json"]["model"] == "lyria-3.5"
+    assert "response_format" not in captured["json"]
+    assert captured["timeout"] == 300.0
 
     # Empty/default model on edit request uses lyria-4, omits Api-Revision / system_instruction / thinking_config, includes WAV format
     tr = asyncio.run(
@@ -200,6 +227,7 @@ def test_generate_lyria_track_request_contract_and_errors(monkeypatch: pytest.Mo
     assert captured["json"]["response_format"] == {"type": "audio", "mime_type": "audio/wav"}
     assert "system_instruction" not in captured["json"]
     assert "thinking_config" not in captured["json"]
+    assert captured["timeout"] == 300.0
     assert tr.public_dict()["can_edit"] is True
     assert tr.ext == "wav"
     assert tr.interaction_id == "inter_999"
@@ -216,8 +244,9 @@ def test_generate_lyria_track_request_contract_and_errors(monkeypatch: pytest.Mo
         asyncio.run(generate_lyria_track(api_key="AIza-fake-key", prompt="chill beat"))
 
 
-def test_tools_and_local_fallback_flow_music(tmp_path: Path) -> None:
+def test_tools_and_local_fallback_flow_music(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = JarvisConfig(workspace_dir=tmp_path, data_dir=tmp_path / "data", env_file_path=tmp_path / ".env")
+    cfg.gemini_api_key = None
     store = JarvisStore(tmp_path / "jarvis.db")
     services = AssistantServices(store=store, timers=TimerManager())
     services.config = cfg
@@ -227,32 +256,71 @@ def test_tools_and_local_fallback_flow_music(tmp_path: Path) -> None:
     tool_names = {s["function"]["name"] for s in schemas}
     assert {"generate_music", "edit_music", "open_flow_music"}.issubset(tool_names)
 
-    # Unkeyed generate_music gracefully falls back to open_flow_music launcher
+    # Unkeyed generate_music / edit_music return lyria_error instead of hijacking with Flow Music
     res_gen = asyncio.run(services.generate_music("chill synthwave loop"))
-    assert res_gen["action"] == "open_flow_music"
-    assert res_gen["url"] == FLOW_MUSIC_URL
+    assert res_gen["action"] == "lyria_error"
+    assert res_gen["needs_key"] is True
     assert "Gemini API key" in res_gen["error"]
 
     res_edit = asyncio.run(services.edit_music("make drums louder"))
-    assert res_edit["action"] == "open_flow_music"
+    assert res_edit["action"] == "lyria_error"
+    assert res_edit["needs_key"] is True
 
+    # Explicit open_flow_music remains available when user asks for Flow Music / Producer AI
     res_open = services.open_flow_music("anime OP rock 140bpm")
     assert res_open["action"] == "open_flow_music"
     assert res_open["prompt"] == "anime OP rock 140bpm"
 
-    # Local fallback matches Flow Music and song generation intents
+    # Local fallback routes explicit Flow Music intents to open_flow_music
     r1 = asyncio.run(handle_local_command("open flow music and make a rainy lo-fi track", services, "Sir"))
     assert r1 is not None
     assert r1.tool_name == "open_flow_music"
     assert r1.tool_output["url"] == FLOW_MUSIC_URL
     assert "rainy lo-fi" in r1.tool_output["prompt"]
 
+    # Unkeyed generic song generation returns direct Lyria 4 setup error (not Flow Music card)
     r2 = asyncio.run(handle_local_command("create a cyberpunk synthwave beat", services, "Sir"))
     assert r2 is not None
-    assert r2.tool_name == "open_flow_music"
-    assert r2.tool_output["url"] == FLOW_MUSIC_URL
-    assert "cyberpunk synthwave" in r2.tool_output["prompt"]
-    assert "Copy & Open Flow" in r2.reply
+    assert r2.tool_name == "generate_music"
+    assert r2.tool_output["action"] == "lyria_error"
+    assert r2.tool_output["needs_key"] is True
+    assert "Lyria 4" in r2.reply
+
+    # With a Gemini API key set, local fallback calls generate_music directly via Lyria 4
+    from pydantic import SecretStr
+
+    cfg.gemini_api_key = SecretStr("AIza-test-key")
+    seen_calls: list[dict[str, Any]] = []
+
+    async def _fake_lyria(**kwargs: Any) -> GeneratedTrack:
+        seen_calls.append(kwargs)
+        is_edit = bool(kwargs.get("previous_interaction_id"))
+        return GeneratedTrack(
+            id="trk-edit-1" if is_edit else "trk-orig-1",
+            title="Cyberpunk Beat (Edit)" if is_edit else "Cyberpunk Beat",
+            prompt=kwargs["prompt"],
+            model="lyria-4",
+            mime_type="audio/mpeg",
+            ext="mp3",
+            audio_bytes=b"ID3fake",
+            interaction_id="inter-edit-1" if is_edit else "inter-orig-1",
+            parent_track_id=kwargs.get("parent_track_id", ""),
+        )
+
+    monkeypatch.setattr("jarvis.music_studio.generate_lyria_track", _fake_lyria)
+    r2_keyed = asyncio.run(handle_local_command("create a cyberpunk synthwave beat", services, "Sir"))
+    assert r2_keyed is not None
+    assert r2_keyed.tool_name == "generate_music"
+    assert r2_keyed.tool_output["action"] == "play_generated_music"
+    assert r2_keyed.tool_output["track"]["id"] == "trk-orig-1"
+
+    # Simulate server restart: edit_music falls back to newest editable track in store
+    services.generated_tracks.clear()
+    services.last_generated_track_id = ""
+    res_edit_after_restart = asyncio.run(services.edit_music("add electric guitar solo"))
+    assert res_edit_after_restart["action"] == "play_generated_music"
+    assert res_edit_after_restart["track"]["id"] == "trk-edit-1"
+    assert seen_calls[-1]["previous_interaction_id"] == "inter-orig-1"
 
     r3 = asyncio.run(handle_local_command("send prompt to flow music: dreamy anime piano ost", services, "Sir"))
     assert r3 is not None

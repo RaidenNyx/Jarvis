@@ -285,6 +285,19 @@ def parse_interactions_response(payload: dict[str, Any]) -> tuple[str, bytes, st
                 elif btype == "text" and block.get("text") and not block.get("thought") and not block.get("internal"):
                     lyrics_parts.append(str(block["text"]).strip())
 
+    # Fallback for responses that place output blocks under top-level `outputs`
+    outputs = payload.get("outputs")
+    if (not audio_b64 or not lyrics_parts) and isinstance(outputs, list):
+        for block in outputs:
+            if not isinstance(block, dict):
+                continue
+            btype = str(block.get("type") or "").lower()
+            if not audio_b64 and btype == "audio" and block.get("data"):
+                audio_b64 = str(block["data"])
+                audio_mime = str(block.get("mime_type") or block.get("media_type") or "audio/mpeg")
+            elif btype == "text" and block.get("text") and not block.get("thought") and not block.get("internal"):
+                lyrics_parts.append(str(block["text"]).strip())
+
     # Fallback convenience fields if a future revision returns top-level output_audio / output_text
     if not audio_b64 and isinstance(payload.get("output_audio"), dict):
         oa = payload["output_audio"]
@@ -324,11 +337,11 @@ def _format_lyria_error_message(code: str, message: str, status_code: int = 0) -
         )
     if status_code in (402, 403) or "paid tier" in low_msg or "billing" in low_msg or "not enabled" in low_msg:
         return (
-            f"Lyria music generation requires a paid-tier Gemini API key ({message or f'HTTP {status_code}'}). "
-            f"You can also use your free daily credits directly at {FLOW_MUSIC_URL}"
+            f"Lyria 4 direct generation requires a paid-tier Gemini API key with billing enabled ({message or f'HTTP {status_code}'}). "
+            "Check your Gemini API key in Settings."
         )
     if status_code == 429 or "quota" in low_msg or "rate" in low_msg:
-        return f"Gemini Lyria rate limit / quota reached ({message or 'HTTP 429'}). Please retry shortly or open {FLOW_MUSIC_URL}"
+        return f"Gemini Lyria rate limit / quota reached ({message or 'HTTP 429'}). Please retry shortly."
     if status_code == 404:
         return f"Lyria model not found on v1beta endpoint ({message or 'HTTP 404'}). Check that your Gemini key has access to Lyria models."
     return f"Lyria generation error: {message or f'HTTP {status_code}'}"
@@ -344,14 +357,14 @@ async def generate_lyria_track(
     parent_track_id: str = "",
     reference_blocks: list[dict[str, Any]] | None = None,
     title_hint: str = "",
-    timeout_seconds: float = 240.0,
+    timeout_seconds: float = 300.0,
 ) -> GeneratedTrack:
     """Call Gemini v1beta Interactions API to generate or iteratively edit a song with Lyria."""
     key = (api_key or "").strip()
     if not key:
         raise ValueError(
-            "A Gemini API key is required for in-HUD Lyria music generation. "
-            f"Add your key in Settings, or use the free 'Open in Flow Music' launcher ({FLOW_MUSIC_URL})."
+            "A paid-tier Gemini API key is required for direct Lyria 4 music generation. "
+            "Add your Gemini API key in Settings and try again."
         )
     clean_prompt = (prompt or "").strip()
     if not clean_prompt:
@@ -383,7 +396,7 @@ async def generate_lyria_track(
     }
     if previous_interaction_id:
         body["previous_interaction_id"] = previous_interaction_id
-    if fmt == "wav" and chosen_model in ("lyria-4", "lyria-3.5"):
+    if fmt == "wav" and chosen_model == "lyria-4":
         body["response_format"] = {"type": "audio", "mime_type": "audio/wav"}
 
     headers = {

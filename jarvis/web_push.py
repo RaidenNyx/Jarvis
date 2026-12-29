@@ -179,11 +179,16 @@ async def send_web_push(
 
     priv_key, pub_b64u = get_or_create_vapid_keys(store)
     raw_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    body = encrypt_webpush_payload(
-        raw_json,
-        str(subscription.get("p256dh") or ""),
-        str(subscription.get("auth") or ""),
-    )
+    try:
+        body = encrypt_webpush_payload(
+            raw_json,
+            str(subscription.get("p256dh") or ""),
+            str(subscription.get("auth") or ""),
+        )
+    except Exception as exc:
+        _log.warning("Pruning malformed push subscription %s: %s", endpoint[:80], exc)
+        store.delete_push_subscription(endpoint)
+        return False, 400
     auth_header = build_vapid_auth_header(endpoint, priv_key, pub_b64u)
     headers = {
         "Authorization": auth_header,
@@ -220,7 +225,11 @@ async def broadcast_web_push(
     sent = 0
     failed = 0
     for sub in subs:
-        ok, _ = await send_web_push(store, sub, payload, ttl=ttl)
+        try:
+            ok, _ = await send_web_push(store, sub, payload, ttl=ttl)
+        except Exception as exc:
+            _log.warning("Web Push broadcast item failed: %s", exc)
+            ok = False
         if ok:
             sent += 1
         else:

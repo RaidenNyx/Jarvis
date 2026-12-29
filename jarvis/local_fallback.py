@@ -910,15 +910,35 @@ async def handle_local_command(
         re.I,
     )
     if gen_song_m and not re.search(r"\b(?:playlist|note|reminder|timer|video)\b", low):
-        res = services.open_flow_music(prompt=clean_raw)
+        cfg = getattr(services, "config", None)
+        has_gemini_key = bool(cfg is not None and getattr(cfg, "gemini_api_key", None))
+        if has_gemini_key:
+            res = await services.generate_music(prompt=clean_raw)
+            if res.get("action") == "play_generated_music" and isinstance(res.get("track"), dict):
+                tr = res["track"]
+                return LocalCommandResult(
+                    reply=f"Generated '{tr.get('title', 'your song')}' with {tr.get('model', 'lyria-4')}, {user_name}. It's saved to your Studio Library and ready to play.",
+                    tool_name="generate_music",
+                    tool_args={"prompt": clean_raw},
+                    tool_output=res,
+                )
+            return LocalCommandResult(
+                reply=str(res.get("error") or "Lyria 4 generation failed. Please check your Gemini API key in Settings."),
+                tool_name="generate_music",
+                tool_args={"prompt": clean_raw},
+                tool_output=res,
+            )
+        err_msg = "To generate songs directly in Jarvis with Lyria 4, add a paid-tier Gemini API key in Settings (or open Systems → Studio Library)."
         return LocalCommandResult(
-            reply=(
-                f"To generate that track right inside Jarvis with Lyria 4, add a paid-tier Gemini API key in Settings. "
-                f"I've put your prompt on the card below — tap Copy & Open Flow, then paste it into Google Flow Music to use your free daily credits."
-            ),
-            tool_name="open_flow_music",
+            reply=err_msg,
+            tool_name="generate_music",
             tool_args={"prompt": clean_raw},
-            tool_output=res,
+            tool_output={
+                "action": "lyria_error",
+                "needs_key": True,
+                "prompt": clean_raw,
+                "error": err_msg,
+            },
         )
 
     # Music playback & controls (inbuilt YouTube / Spotify player)

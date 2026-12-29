@@ -3060,6 +3060,10 @@
                     window.JarvisMusic.playNow(parsed);
                   }
                 }
+                cacheGeneratedTrackFromServer(parsed.track).finally(() => refreshStudioLibrary());
+              } else if (parsed?.action === "lyria_error") {
+                const errText = String(parsed.error || "Lyria 4 generation failed.").trim();
+                toast(errText.slice(0, 140), "warn", { dedupeKey: "lyria_error" });
               } else if (parsed?.action === "open_flow_music") {
                 const flowCard = {
                   url: String(parsed.url || "https://flowmusic.google/").trim(),
@@ -3376,15 +3380,22 @@
     const rawDl = String(track.download_url || "").trim();
     const downloadUrl = GENERATED_AUDIO_URL_RE.test(rawDl) ? rawDl : `${streamUrl}?download=1`;
     const ext = String(track.ext || "mp3").toLowerCase() === "wav" ? "wav" : "mp3";
+    const mimeType = String(track.mime_type || (ext === "wav" ? "audio/wav" : "audio/mpeg")).trim();
+    const interId = String(track.interaction_id || "").trim();
+    const model = String(track.model || "lyria-4");
     return {
       id: String(track.id || ""),
       title: String(track.title || "Untitled Lyria Track").slice(0, 90),
       prompt: String(track.prompt || "").slice(0, 800),
-      model: String(track.model || "lyria-4"),
+      model,
       ext,
+      mime_type: mimeType,
       size: Number(track.size) || 0,
       lyrics: String(track.lyrics || "").slice(0, 2000),
-      can_edit: Boolean(track.can_edit),
+      interaction_id: interId,
+      parent_track_id: String(track.parent_track_id || "").trim(),
+      created_at: Number(track.created_at) || Math.floor(Date.now() / 1000),
+      can_edit: Boolean(track.can_edit || (model === "lyria-4" && interId)),
       stream_url: streamUrl,
       download_url: downloadUrl,
       flow_music_url: /^https:\/\//i.test(String(track.flow_music_url || "")) ? String(track.flow_music_url) : "https://flowmusic.google/",
@@ -3427,17 +3438,18 @@
     playBtn.className = "gen-card-btn is-primary";
     playBtn.textContent = "▶ Play";
     playBtn.addEventListener("click", () => {
-      window.JarvisMusic?.playGenerated?.(safeTrack);
+      playStudioTrack(safeTrack);
     });
     actions.appendChild(playBtn);
 
-    const dlLink = document.createElement("a");
-    dlLink.className = "gen-card-btn";
-    dlLink.href = safeTrack.download_url;
-    const slug = safeTrack.title.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64) || "jarvis-track";
-    dlLink.setAttribute("download", `${slug}.${safeTrack.ext}`);
-    dlLink.textContent = `↓ ${safeTrack.ext.toUpperCase()}`;
-    actions.appendChild(dlLink);
+    const dlBtn = document.createElement("button");
+    dlBtn.type = "button";
+    dlBtn.className = "gen-card-btn";
+    dlBtn.textContent = `↓ ${safeTrack.ext.toUpperCase()}`;
+    dlBtn.addEventListener("click", () => {
+      downloadStudioTrack(safeTrack);
+    });
+    actions.appendChild(dlBtn);
 
     if (safeTrack.can_edit) {
       const remixBtn = document.createElement("button");
@@ -3449,16 +3461,6 @@
       });
       actions.appendChild(remixBtn);
     }
-
-    const flowBtn = document.createElement("button");
-    flowBtn.type = "button";
-    flowBtn.className = "gen-card-btn";
-    flowBtn.textContent = "Open in Flow Music ↗";
-    flowBtn.addEventListener("click", () => {
-      if (window.JarvisMusic?.openFlowMusic) window.JarvisMusic.openFlowMusic(safeTrack.prompt);
-      else window.open(safeTrack.flow_music_url, "_blank", "noopener,noreferrer");
-    });
-    actions.appendChild(flowBtn);
 
     card.appendChild(actions);
 
@@ -4795,6 +4797,12 @@
   });
   window.addEventListener("jarvis-remix-track", (e) => {
     const tr = e?.detail?.track;
+    if (tr && typeof tr === "object" && tr.id && tr.can_edit && !tr.local_only && typeof enterStudioEditMode === "function") {
+      openDrawer("systems");
+      enterStudioEditMode(tr);
+      toast(`Editing "${String(tr.title || "track").slice(0, 40)}" in Studio Library.`);
+      return;
+    }
     const title = String(tr?.title || "my last song").trim();
     if (!elInputCmd) return;
     closeAllDrawers();
@@ -6678,75 +6686,510 @@
   });
 
   // ------------------------------------------------------------------
-  // Persistent Studio Library (Lyria tracks)
+  // Persistent Studio Library (Lyria 4 direct + IndexedDB mirror)
   // ------------------------------------------------------------------
-  const elStudioLibList = $("studio-library-list");
-  async function refreshStudioLibrary() {
-    if (!elStudioLibList) return;
-    try {
-      const res = await fetch("/api/music/generated", { cache: "no-store" });
-      if (!res.ok) return;
-      const data = await res.json();
-      const items = Array.isArray(data?.items) ? data.items : [];
-      if (!items.length) {
-        elStudioLibList.innerHTML = '<p class="empty-hint">Generated Lyria tracks are saved here.</p>';
-        return;
-      }
-      elStudioLibList.innerHTML = "";
-      for (const raw of items) {
-        const tr = compactGeneratedTrack(raw);
-        if (!tr) continue;
-        const row = document.createElement("div");
-        row.className = "data-row studio-lib-row";
-        const top = document.createElement("div");
-        top.className = "data-row-top";
-        const title = document.createElement("span");
-        title.className = "data-row-text";
-        title.textContent = tr.title;
-        const meta = document.createElement("span");
-        meta.className = "panel-meta";
-        meta.textContent = `${tr.model} · ${tr.ext.toUpperCase()}`;
-        top.append(title, meta);
+  const STUDIO_DB_NAME = "jarvis-studio-cache";
+  const STUDIO_STORE_NAME = "tracks";
+  const STUDIO_CACHE_MAX_TRACKS = 25;
+  const STUDIO_CACHE_MAX_BYTES = 100 * 1024 * 1024;
+  const studioBlobUrls = new Map();
+  let studioDbPromise = null;
+  let studioEditTrack = null;
 
-        const acts = document.createElement("div");
-        acts.className = "studio-lib-actions";
-        const playBtn = document.createElement("button");
-        playBtn.type = "button";
-        playBtn.className = "mini-chip";
-        playBtn.textContent = "PLAY";
-        playBtn.addEventListener("click", () => window.JarvisMusic?.playGenerated?.(tr));
-        const dl = document.createElement("a");
-        dl.className = "mini-chip";
-        dl.href = tr.download_url;
-        dl.setAttribute("download", `${tr.title.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").slice(0, 48) || "track"}.${tr.ext}`);
-        dl.textContent = "DL";
-        acts.append(playBtn, dl);
-        if (tr.can_edit) {
-          const remix = document.createElement("button");
-          remix.type = "button";
-          remix.className = "mini-chip";
-          remix.textContent = "REMIX";
-          remix.addEventListener("click", () => {
-            window.dispatchEvent(new CustomEvent("jarvis-remix-track", { detail: { track: tr } }));
-          });
-          acts.appendChild(remix);
-        }
-        const del = document.createElement("button");
-        del.type = "button";
-        del.className = "mini-chip danger";
-        del.textContent = "DEL";
-        del.addEventListener("click", async () => {
-          const r = await fetch(`/api/music/generated/${encodeURIComponent(tr.id)}`, { method: "DELETE" });
-          if (r.ok) refreshStudioLibrary();
-        });
-        acts.appendChild(del);
-        row.append(top, acts);
-        elStudioLibList.appendChild(row);
+  const elStudioLibList = $("studio-library-list");
+  const elStudioLibCount = $("studio-library-count");
+  const elStudioForm = $("form-studio-generate");
+  const elStudioPrompt = $("input-studio-prompt");
+  const elStudioModel = $("select-studio-model");
+  const elStudioFormat = $("select-studio-format");
+  const elStudioGenBtn = $("btn-studio-generate");
+  const elStudioStatus = $("studio-gen-status");
+  const elStudioEditBanner = $("studio-edit-banner");
+  const elStudioEditLabel = $("studio-edit-label");
+  const elStudioCancelEdit = $("btn-studio-cancel-edit");
+
+  function openStudioDb() {
+    if (studioDbPromise) return studioDbPromise;
+    if (typeof indexedDB === "undefined") return Promise.resolve(null);
+    studioDbPromise = new Promise((resolve) => {
+      try {
+        const req = indexedDB.open(STUDIO_DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(STUDIO_STORE_NAME)) {
+            db.createObjectStore(STUDIO_STORE_NAME, { keyPath: "id" });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
       }
-    } catch {
-      // ignore
+    });
+    return studioDbPromise;
+  }
+
+  async function idbGetAllStudioTracks() {
+    const db = await openStudioDb();
+    if (!db) return [];
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(STUDIO_STORE_NAME, "readonly");
+        const req = tx.objectStore(STUDIO_STORE_NAME).getAll();
+        req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+        req.onerror = () => resolve([]);
+      } catch {
+        resolve([]);
+      }
+    });
+  }
+
+  async function idbGetStudioTrack(trackId) {
+    const db = await openStudioDb();
+    if (!db || !trackId) return null;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(STUDIO_STORE_NAME, "readonly");
+        const req = tx.objectStore(STUDIO_STORE_NAME).get(String(trackId));
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  async function idbPutStudioTrack(record) {
+    const db = await openStudioDb();
+    if (!db || !record?.id) return;
+    await new Promise((resolve) => {
+      try {
+        const tx = db.transaction(STUDIO_STORE_NAME, "readwrite");
+        tx.objectStore(STUDIO_STORE_NAME).put(record);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+    await pruneStudioCache();
+  }
+
+  async function idbDeleteStudioTrack(trackId) {
+    const db = await openStudioDb();
+    if (!db || !trackId) return;
+    await new Promise((resolve) => {
+      try {
+        const tx = db.transaction(STUDIO_STORE_NAME, "readwrite");
+        tx.objectStore(STUDIO_STORE_NAME).delete(String(trackId));
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  function revokeStudioBlobUrl(trackId) {
+    const oldUrl = studioBlobUrls.get(trackId);
+    if (oldUrl) {
+      try { URL.revokeObjectURL(oldUrl); } catch {}
+      studioBlobUrls.delete(trackId);
     }
   }
+
+  async function pruneStudioCache() {
+    const items = await idbGetAllStudioTracks();
+    if (items.length <= STUDIO_CACHE_MAX_TRACKS) {
+      const totalBytes = items.reduce((sum, item) => sum + (item?.blob?.size || Number(item?.size) || 0), 0);
+      if (totalBytes <= STUDIO_CACHE_MAX_BYTES) return;
+    }
+    items.sort((a, b) => (Number(a?.created_at) || 0) - (Number(b?.created_at) || 0));
+    let totalBytes = items.reduce((sum, item) => sum + (item?.blob?.size || Number(item?.size) || 0), 0);
+    let count = items.length;
+    for (const item of items) {
+      if (count <= STUDIO_CACHE_MAX_TRACKS && totalBytes <= STUDIO_CACHE_MAX_BYTES) break;
+      const sz = item?.blob?.size || Number(item?.size) || 0;
+      revokeStudioBlobUrl(item.id);
+      await idbDeleteStudioTrack(item.id);
+      count -= 1;
+      totalBytes -= sz;
+    }
+  }
+
+  async function getStudioBlobUrl(trackId) {
+    if (!trackId) return "";
+    const cached = studioBlobUrls.get(trackId);
+    if (cached) return cached;
+    const rec = await idbGetStudioTrack(trackId);
+    if (!rec?.blob || typeof URL?.createObjectURL !== "function") return "";
+    try {
+      const url = URL.createObjectURL(rec.blob);
+      studioBlobUrls.set(trackId, url);
+      return url;
+    } catch {
+      return "";
+    }
+  }
+
+  window.JarvisStudioBlobFallback = (trackId) => getStudioBlobUrl(trackId);
+
+  async function cacheGeneratedTrackFromServer(rawTrack, preloadedBlob = null) {
+    const tr = compactGeneratedTrack(rawTrack);
+    if (!tr || !tr.id) return;
+    try {
+      let blob = preloadedBlob;
+      if (!blob) {
+        const res = await fetch(tr.stream_url, { cache: "no-store" });
+        if (!res.ok) return;
+        blob = await res.blob();
+      }
+      if (!blob || !blob.size) return;
+      await idbPutStudioTrack({
+        id: tr.id,
+        title: tr.title,
+        prompt: tr.prompt,
+        model: tr.model,
+        ext: tr.ext,
+        mime_type: blob.type || tr.mime_type,
+        size: blob.size || tr.size,
+        lyrics: tr.lyrics,
+        interaction_id: tr.interaction_id,
+        parent_track_id: tr.parent_track_id,
+        can_edit: tr.can_edit,
+        stream_url: tr.stream_url,
+        download_url: tr.download_url,
+        created_at: tr.created_at || Math.floor(Date.now() / 1000),
+        blob,
+      });
+    } catch {
+      // Ignore storage quota or offline errors
+    }
+  }
+
+  function safeTrackFilename(tr) {
+    const slug = String(tr?.title || "jarvis-track")
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 64) || "jarvis-track";
+    const ext = String(tr?.ext || "mp3").toLowerCase() === "wav" ? "wav" : "mp3";
+    return `${slug}.${ext}`;
+  }
+
+  async function playStudioTrack(tr) {
+    if (!tr || !window.JarvisMusic?.playGenerated) return;
+    if (tr.local_only) {
+      const blobUrl = await getStudioBlobUrl(tr.id);
+      if (!blobUrl) {
+        toast("Audio copy expired on server and device cache.", "warn");
+        return;
+      }
+      window.JarvisMusic.playGenerated({
+        ...tr,
+        playback_url: blobUrl,
+        download_url: blobUrl,
+        local_only: true,
+      });
+      return;
+    }
+    window.JarvisMusic.playGenerated(tr);
+    // Warm device cache lazily so the track survives future Cloud Run cold starts.
+    idbGetStudioTrack(tr.id).then((existing) => {
+      if (!existing?.blob) cacheGeneratedTrackFromServer(tr);
+    }).catch(() => {});
+  }
+
+  async function downloadStudioTrack(tr) {
+    if (!tr) return;
+    const filename = safeTrackFilename(tr);
+    const triggerAnchor = (href) => {
+      const a = document.createElement("a");
+      a.href = href;
+      a.download = filename;
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    };
+    if (!tr.local_only && tr.download_url) {
+      try {
+        const probe = await fetch(tr.download_url, { cache: "no-store" });
+        if (probe.ok) {
+          const blob = await probe.blob();
+          const url = URL.createObjectURL(blob);
+          triggerAnchor(url);
+          setTimeout(() => { try { URL.revokeObjectURL(url); } catch {} }, 10000);
+          cacheGeneratedTrackFromServer(tr, blob).catch(() => {});
+          return;
+        }
+      } catch {
+        // Fall through to IndexedDB cached copy
+      }
+    }
+    const blobUrl = await getStudioBlobUrl(tr.id);
+    if (blobUrl) {
+      triggerAnchor(blobUrl);
+      toast("Downloaded cached copy from this device.");
+      return;
+    }
+    toast("Track audio expired on server and device cache.", "warn");
+  }
+
+  function setStudioStatus(text, tone = "") {
+    if (!elStudioStatus) return;
+    const clean = String(text || "").trim();
+    elStudioStatus.textContent = clean;
+    elStudioStatus.classList.toggle("is-error", tone === "error");
+    elStudioStatus.classList.toggle("is-ok", tone === "ok");
+    elStudioStatus.hidden = !clean;
+  }
+
+  function syncStudioFormatAvailability() {
+    if (!elStudioModel || !elStudioFormat) return;
+    const isLyria4 = elStudioModel.value === "lyria-4";
+    const wavOpt = elStudioFormat.querySelector('option[value="wav"]');
+    if (wavOpt) wavOpt.disabled = !isLyria4;
+    if (!isLyria4 && elStudioFormat.value === "wav") {
+      elStudioFormat.value = "mp3";
+    }
+  }
+
+  function exitStudioEditMode() {
+    studioEditTrack = null;
+    if (elStudioEditBanner) elStudioEditBanner.hidden = true;
+    if (elStudioModel) elStudioModel.disabled = false;
+    if (elStudioGenBtn && !elStudioGenBtn.disabled) elStudioGenBtn.textContent = "GENERATE";
+    if (elStudioPrompt) elStudioPrompt.placeholder = "Describe a song (genre, mood, BPM, vocals, lyrics)…";
+    syncStudioFormatAvailability();
+  }
+
+  function enterStudioEditMode(tr) {
+    if (!tr?.id) return;
+    studioEditTrack = tr;
+    if (elStudioEditBanner) elStudioEditBanner.hidden = false;
+    if (elStudioEditLabel) elStudioEditLabel.textContent = `Editing: ${tr.title}`;
+    if (elStudioModel) {
+      elStudioModel.value = "lyria-4";
+      elStudioModel.disabled = true;
+    }
+    if (elStudioGenBtn && !elStudioGenBtn.disabled) elStudioGenBtn.textContent = "APPLY EDIT";
+    if (elStudioPrompt) {
+      elStudioPrompt.placeholder = "Describe changes (e.g. switch synth to electric guitar, extend ending by 30s)…";
+      elStudioPrompt.focus();
+    }
+    syncStudioFormatAvailability();
+  }
+
+  function formatTrackBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+    return n > 0 ? `${n} B` : "";
+  }
+
+  async function refreshStudioLibrary() {
+    if (!elStudioLibList) return;
+    const merged = new Map();
+
+    // 1. Always load locally cached tracks first so songs persist across Cloud Run cold starts.
+    const localItems = await idbGetAllStudioTracks();
+    for (const rec of localItems) {
+      const tr = compactGeneratedTrack(rec);
+      if (!tr || !tr.id) continue;
+      merged.set(tr.id, {
+        ...tr,
+        size: rec?.blob?.size || tr.size,
+        local_only: true,
+        has_blob: Boolean(rec?.blob),
+      });
+    }
+
+    // 2. Overlay live server tracks when reachable.
+    try {
+      const res = await fetch("/api/music/generated", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        const serverItems = Array.isArray(data?.items) ? data.items : [];
+        for (const raw of serverItems) {
+          const tr = compactGeneratedTrack(raw);
+          if (!tr || !tr.id) continue;
+          const prev = merged.get(tr.id);
+          merged.set(tr.id, {
+            ...tr,
+            local_only: false,
+            has_blob: Boolean(prev?.has_blob),
+          });
+        }
+      }
+    } catch {
+      // Keep locally cached tracks visible when offline
+    }
+
+    const items = Array.from(merged.values()).sort(
+      (a, b) => (Number(b.created_at) || 0) - (Number(a.created_at) || 0),
+    );
+    if (elStudioLibCount) elStudioLibCount.textContent = String(items.length);
+
+    if (!items.length) {
+      elStudioLibList.innerHTML = '<p class="empty-hint">Generated Lyria 4 songs are saved here and cached on this device.</p>';
+      return;
+    }
+
+    elStudioLibList.innerHTML = "";
+    for (const tr of items) {
+      const row = document.createElement("div");
+      row.className = "data-row studio-lib-row";
+      const top = document.createElement("div");
+      top.className = "data-row-top";
+      const title = document.createElement("span");
+      title.className = "data-row-text";
+      title.textContent = tr.title;
+      const meta = document.createElement("span");
+      meta.className = "panel-meta";
+      meta.textContent = `${tr.model} · ${tr.ext.toUpperCase()}`;
+      top.append(title, meta);
+
+      const sub = document.createElement("div");
+      sub.className = "studio-lib-meta";
+      const tsParts = [];
+      const sz = formatTrackBytes(tr.size);
+      if (sz) tsParts.push(sz);
+      if (tr.created_at) {
+        try {
+          tsParts.push(new Date(tr.created_at * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }));
+        } catch {}
+      }
+      const infoSpan = document.createElement("span");
+      infoSpan.textContent = tsParts.join(" · ");
+      sub.appendChild(infoSpan);
+      if (tr.local_only) {
+        const badge = document.createElement("span");
+        badge.className = "studio-lib-badge";
+        badge.title = "Saved on this device after server restart";
+        badge.textContent = "DEVICE CACHE";
+        sub.appendChild(badge);
+      }
+
+      const acts = document.createElement("div");
+      acts.className = "studio-lib-actions";
+      const playBtn = document.createElement("button");
+      playBtn.type = "button";
+      playBtn.className = "mini-chip";
+      playBtn.textContent = "PLAY";
+      playBtn.disabled = tr.local_only && !tr.has_blob;
+      playBtn.addEventListener("click", () => playStudioTrack(tr));
+
+      const dlBtn = document.createElement("button");
+      dlBtn.type = "button";
+      dlBtn.className = "mini-chip";
+      dlBtn.textContent = "DL";
+      dlBtn.disabled = tr.local_only && !tr.has_blob;
+      dlBtn.addEventListener("click", () => downloadStudioTrack(tr));
+      acts.append(playBtn, dlBtn);
+
+      if (tr.can_edit && !tr.local_only) {
+        const remix = document.createElement("button");
+        remix.type = "button";
+        remix.className = "mini-chip";
+        remix.textContent = "REMIX";
+        remix.addEventListener("click", () => enterStudioEditMode(tr));
+        acts.appendChild(remix);
+      }
+
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "mini-chip danger";
+      del.textContent = "DEL";
+      del.addEventListener("click", async () => {
+        if (!tr.local_only) {
+          try {
+            const r = await fetch(`/api/music/generated/${encodeURIComponent(tr.id)}`, { method: "DELETE" });
+            if (!r.ok && r.status >= 500) {
+              toast("Could not delete track from server — please retry.", "warn");
+              return;
+            }
+          } catch {
+            toast("Network error deleting track from server.", "warn");
+            return;
+          }
+        }
+        revokeStudioBlobUrl(tr.id);
+        await idbDeleteStudioTrack(tr.id);
+        if (state.activeGenTrack?.id === tr.id) state.activeGenTrack = null;
+        if (studioEditTrack?.id === tr.id) exitStudioEditMode();
+        refreshStudioLibrary();
+      });
+      acts.appendChild(del);
+      row.append(top, sub, acts);
+      elStudioLibList.appendChild(row);
+    }
+  }
+
+  elStudioModel?.addEventListener("change", syncStudioFormatAvailability);
+  elStudioCancelEdit?.addEventListener("click", exitStudioEditMode);
+  syncStudioFormatAvailability();
+
+  elStudioForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const promptText = String(elStudioPrompt?.value || "").trim();
+    if (!promptText) {
+      setStudioStatus("Describe the song or edit you want Lyria 4 to create.", "error");
+      elStudioPrompt?.focus();
+      return;
+    }
+    const editing = studioEditTrack;
+    const model = editing ? "lyria-4" : String(elStudioModel?.value || "lyria-4");
+    const outputFormat = model === "lyria-4" ? String(elStudioFormat?.value || "mp3") : "mp3";
+    if (elStudioGenBtn) {
+      elStudioGenBtn.disabled = true;
+      elStudioGenBtn.textContent = editing ? "EDITING…" : "GENERATING…";
+    }
+    setStudioStatus(
+      editing
+        ? `Applying Lyria 4 edit to "${editing.title}"… this can take ~20–90 seconds.`
+        : `Generating with ${model}… full songs can take ~20–90 seconds.`,
+    );
+    try {
+      const payload = {
+        prompt: promptText,
+        model,
+        output_format: outputFormat,
+      };
+      if (editing?.id) payload.previous_track_id = editing.id;
+      const res = await fetch("/api/music/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.track) {
+        const errMsg = String(data?.error || `Generation failed (HTTP ${res.status}).`);
+        setStudioStatus(errMsg, "error");
+        toast(errMsg.slice(0, 140), "warn", { dedupeKey: "lyria_error" });
+        return;
+      }
+      const track = data.track;
+      state.activeGenTrack = track;
+      exitStudioEditMode();
+      if (elStudioPrompt) elStudioPrompt.value = "";
+      setStudioStatus(`Saved "${track.title}" to your Studio Library.`, "ok");
+      await cacheGeneratedTrackFromServer(track);
+      await refreshStudioLibrary();
+      playStudioTrack(track);
+      toast(`Generated "${track.title}" (${track.ext.toUpperCase()}).`);
+    } catch (err) {
+      const msg = `Could not reach Lyria 4 generator (${err?.message || err}).`;
+      setStudioStatus(msg, "error");
+      toast(msg, "warn", { dedupeKey: "lyria_error" });
+    } finally {
+      if (elStudioGenBtn) {
+        elStudioGenBtn.disabled = false;
+        elStudioGenBtn.textContent = studioEditTrack ? "APPLY EDIT" : "GENERATE";
+      }
+    }
+  });
+
   $("btn-refresh-studio-library")?.addEventListener("click", refreshStudioLibrary);
   $("btn-drawer-systems")?.addEventListener("click", refreshStudioLibrary);
 
@@ -7112,6 +7555,7 @@
   updateThemeToggleButton();
   syncVoiceButtons();
   restoreChatHistory();
+  refreshStudioLibrary();
   startVoiceWaveLoop();
   connectWS();
 })();

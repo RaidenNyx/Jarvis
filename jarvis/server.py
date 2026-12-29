@@ -1344,7 +1344,16 @@ def create_app(
         removed = removed_mem or removed_db
         if removed and getattr(sess.agent.services, "last_generated_track_id", "") == track_id:
             newest = max(store.values(), key=lambda t: t.created_at, default=None)
-            sess.agent.services.last_generated_track_id = newest.id if newest is not None else ""
+            if newest is not None:
+                sess.agent.services.last_generated_track_id = newest.id
+            else:
+                remaining = sess.store.list_music_tracks(limit=10)
+                editable = next(
+                    (r for r in remaining if str(r.get("model") or "") == "lyria-4" and str(r.get("interaction_id") or "")),
+                    None,
+                )
+                pick = editable or (remaining[0] if remaining else None)
+                sess.agent.services.last_generated_track_id = str(pick.get("id") or "") if pick else ""
         return _with_sid_cookie(JSONResponse({"ok": removed}), request, new_sid)
 
     # --- Voice ---
@@ -1361,9 +1370,9 @@ def create_app(
             backend = str(body.get("backend", "")).strip() or None
             voice_id = str(body.get("voice_id", "")).strip() or None
         except Exception:
-            return JSONResponse({"error": "Invalid JSON body."}, status_code=400)
+            return _with_sid_cookie(JSONResponse({"error": "Invalid JSON body."}, status_code=400), request, new_sid)
         if not text:
-            return JSONResponse({"error": "Text is required."}, status_code=400)
+            return _with_sid_cookie(JSONResponse({"error": "Text is required."}, status_code=400), request, new_sid)
         try:
             audio = await synthesize_speech(
                 text,
@@ -1430,9 +1439,13 @@ def create_app(
         if cl_header:
             with contextlib.suppress(ValueError):
                 if int(cl_header) > _MAX_STT_UPLOAD_BYTES + 1024 * 1024:
-                    return JSONResponse(
-                        {"error": "Audio upload exceeds maximum allowed size (10 MB)."},
-                        status_code=413,
+                    return _with_sid_cookie(
+                        JSONResponse(
+                            {"error": "Audio upload exceeds maximum allowed size (10 MB)."},
+                            status_code=413,
+                        ),
+                        request,
+                        new_sid,
                     )
         form = None
         try:
@@ -1810,19 +1823,44 @@ def create_app(
         if not _is_same_origin(websocket.headers, websocket.url.scheme):
             await websocket.close(code=1008, reason="Cross-origin WebSocket rejected")
             return
-        await websocket.accept()
-        try:
-            if multi_user_enabled:
-                raw_sid = (websocket.cookies.get(_SID_COOKIE) or "").strip()
-                sid = raw_sid if _SID_RE.match(raw_sid) else secrets.token_urlsafe(24)
-                sess = await _get_session_by_id(sid)
+        accept_headers: list[tuple[bytes, bytes]] | None = None
+        if multi_user_enabled:
+            raw_sid = (websocket.cookies.get(_SID_COOKIE) or "").strip()
+            if _SID_RE.match(raw_sid):
+                sid = raw_sid
             else:
-                sess = default_session
+                sid = secrets.token_urlsafe(24)
+                cookie_parts = [
+                    f"{_SID_COOKIE}={sid}",
+                    f"Max-Age={_SESSION_COOKIE_MAX_AGE}",
+                    "Path=/",
+                    "HttpOnly",
+                    "SameSite=Lax",
+                ]
+                if _is_https_conn(websocket):
+                    cookie_parts.append("Secure")
+                accept_headers = [(b"set-cookie", "; ".join(cookie_parts).encode("latin-1"))]
+            try:
+                sess = await _get_session_by_id(sid, reserve_ws=True)
+            except _SessionCapacityError:
+                await websocket.close(code=1013, reason="Server busy")
+                return
+        else:
+            sess = default_session
+        reserved = multi_user_enabled
+        try:
+            await websocket.accept(headers=accept_headers)
+            if reserved:
+                sess.hub._pending_clients = max(0, sess.hub._pending_clients - 1)
+                reserved = False
             await run_live_voice_session(websocket, sess.config)
         except Exception as exc:
             with contextlib.suppress(Exception):
                 await websocket.send_text(json.dumps({"type": "error", "message": str(exc)[:200]}))
                 await websocket.close(code=1011)
+        finally:
+            if reserved:
+                sess.hub._pending_clients = max(0, sess.hub._pending_clients - 1)
 
     routes = [
         Route("/", index, methods=["GET"]),

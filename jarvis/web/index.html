@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+JP:wght@400;500;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=33" />
+  <link rel="stylesheet" href="/static/styles.css?v=34" />
 </head>
 <body>
   <div class="hud-backdrop" aria-hidden="true"></div>
@@ -213,7 +213,6 @@
             <a id="btn-music-download" class="mp-action-btn mp-gen-btn" href="#" download title="Download generated audio" aria-label="Download generated audio">DL</a>
             <button id="btn-music-lyrics" class="mp-action-btn mp-gen-btn" type="button" title="Toggle generated lyrics" aria-label="Toggle generated lyrics" hidden>LYRICS</button>
             <button id="btn-music-remix" class="mp-action-btn mp-gen-btn" type="button" title="Edit or remix this track" aria-label="Edit or remix this track" hidden>REMIX</button>
-            <button id="btn-music-flow" class="mp-action-btn mp-gen-btn" type="button" title="Copy prompt &amp; open Google Flow Music" aria-label="Open in Google Flow Music">FLOW</button>
           </div>
           <pre id="music-lyrics-box" class="music-lyrics-box" hidden></pre>
         </section>
@@ -414,11 +413,34 @@
         </div>
       </section>
 
-      <section class="panel-block" aria-labelledby="heading-studio-lib">
+      <section class="panel-block studio-panel" aria-labelledby="heading-studio-lib">
         <div class="panel-head">
-          <h3 id="heading-studio-lib" class="panel-title">STUDIO LIBRARY</h3>
-          <button id="btn-refresh-studio-library" class="mini-chip" type="button">REFRESH</button>
+          <h3 id="heading-studio-lib" class="panel-title">STUDIO LIBRARY · LYRIA 4</h3>
+          <div class="panel-head-right">
+            <span id="studio-library-count" class="panel-meta">0</span>
+            <button id="btn-refresh-studio-library" class="mini-chip" type="button">REFRESH</button>
+          </div>
         </div>
+        <div id="studio-edit-banner" class="studio-edit-banner" hidden>
+          <span id="studio-edit-label" class="studio-edit-label">Editing track…</span>
+          <button id="btn-studio-cancel-edit" class="mini-chip" type="button">CANCEL</button>
+        </div>
+        <form id="form-studio-generate" class="studio-gen-form" autocomplete="off">
+          <textarea id="input-studio-prompt" class="hud-input studio-prompt-input" rows="2" placeholder="Describe a song (genre, mood, BPM, vocals, lyrics)…" aria-label="Lyria 4 song prompt"></textarea>
+          <div class="studio-gen-controls">
+            <select id="select-studio-model" class="hud-select studio-select" aria-label="Lyria model">
+              <option value="lyria-4">Lyria 4</option>
+              <option value="lyria-3.5">Lyria 3.5</option>
+              <option value="lyria-3-clip-preview">Lyria 3 Clip</option>
+            </select>
+            <select id="select-studio-format" class="hud-select studio-select-fmt" aria-label="Audio format">
+              <option value="mp3">MP3</option>
+              <option value="wav">WAV</option>
+            </select>
+            <button id="btn-studio-generate" class="mini-submit studio-gen-btn" type="submit">GENERATE</button>
+          </div>
+          <p id="studio-gen-status" class="studio-gen-status" role="status" aria-live="polite" hidden></p>
+        </form>
         <div id="studio-library-list" class="item-list">
           <p class="empty-hint">Generated Lyria tracks are saved here.</p>
         </div>
@@ -698,15 +720,15 @@
 
       <div class="field-group">
         <div class="field-label">
-          <label for="cfg-lyria-model">AI Music Studio (Lyria / Flow Music)</label>
-          <a id="btn-open-flow-music" class="mini-chip studio-btn-link" href="https://flowmusic.google/" target="_blank" rel="noopener noreferrer">OPEN FLOW MUSIC</a>
+          <label for="cfg-lyria-model">AI Music Studio (Lyria 4 Direct)</label>
+          <a id="btn-open-flow-music" class="mini-chip studio-btn-link" href="https://flowmusic.google/" target="_blank" rel="noopener noreferrer">FLOW MUSIC ↗</a>
         </div>
         <select id="cfg-lyria-model" class="hud-select full-width">
           <option value="lyria-4">Lyria 4 · Full song (~45s–5m, 48 kHz, edits, $0.10/req paid)</option>
           <option value="lyria-3.5">Lyria 3.5 · Full song (up to ~3m, 44.1 kHz, text/image, $0.08/song)</option>
           <option value="lyria-3-clip-preview">Lyria 3 Clip · Quick 30s loop (44.1 kHz MP3, text/image)</option>
         </select>
-        <small class="field-hint">Ask Jarvis to "generate a song…" or "edit my last song…". Lyria 4 uses a paid-tier Gemini API key ($0.10/req, including edits); Google Flow Music has no public API, so Open in Flow Music lets you use your free daily credits there.</small>
+        <small class="field-hint">Generate &amp; remix songs directly from chat or Systems → Studio Library using your paid-tier Gemini API key (saved locally so songs stay playable across restarts). Optional external Flow Music link is provided if you want to use free daily credits there.</small>
       </div>
 
       <div class="field-group">
@@ -895,9 +917,9 @@
   <div id="toast-stack" class="toast-stack" aria-live="assertive"></div>
 
   <script type="module" src="/static/firebase-client.js?v=24"></script>
-  <script src="/static/music-player.js?v=22"></script>
+  <script src="/static/music-player.js?v=23"></script>
   <script src="/static/video-player.js?v=24"></script>
   <script src="/static/live-voice.js?v=2"></script>
-  <script src="/static/app.js?v=42"></script>
+  <script src="/static/app.js?v=43"></script>
 </body>
 </html>

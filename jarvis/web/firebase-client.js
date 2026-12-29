@@ -239,6 +239,20 @@ function parseDueIso(raw) {
     const mult = unit.startsWith("s") ? 1000 : unit.startsWith("m") ? 60000 : unit.startsWith("h") ? 3600000 : 86400000;
     return new Date(Date.now() + amount * mult).toISOString();
   }
+  const tmr = text.match(/^tomorrow(?:\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?)?$/i);
+  if (tmr) {
+    let hour = tmr[1] ? Number(tmr[1]) : 9;
+    const minute = tmr[2] ? Number(tmr[2]) : 0;
+    const mer = (tmr[3] || "").toLowerCase();
+    if (mer === "pm" && hour < 12) hour += 12;
+    else if (mer === "am" && hour === 12) hour = 0;
+    if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+      const target = new Date();
+      target.setDate(target.getDate() + 1);
+      target.setHours(hour, minute, 0, 0);
+      return target.toISOString();
+    }
+  }
   const hm = text.match(/^(\d{1,2}):(\d{2})(?:\s*(am|pm))?$/i);
   if (hm) {
     let hour = Number(hm[1]);

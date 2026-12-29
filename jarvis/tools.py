@@ -1926,7 +1926,7 @@ class AssistantServices:
             output_format: Audio format — "mp3" (default) or "wav" (lossless 48 kHz on lyria-4).
             model: Optional model override ("lyria-4", "lyria-3.5", or "lyria-3-clip-preview"). Defaults to the configured Lyria model.
         """
-        from .music_studio import FLOW_MUSIC_URL, generate_lyria_track, prune_generated_tracks
+        from .music_studio import generate_lyria_track, prune_generated_tracks
 
         cfg = self.config
         gem_key = ""
@@ -1935,11 +1935,10 @@ class AssistantServices:
         chosen_model = (model or (getattr(cfg, "lyria_model", "lyria-4") if cfg is not None else "lyria-4")).strip()
         if not gem_key:
             return {
-                "action": "open_flow_music",
+                "action": "lyria_error",
+                "needs_key": True,
                 "prompt": (prompt or "").strip(),
-                "url": FLOW_MUSIC_URL,
-                "label": "Google Flow Music",
-                "error": "No Gemini API key configured. Add a paid-tier Gemini key in Settings for in-HUD Lyria generation, or open Flow Music with your prompt copied.",
+                "error": "No Gemini API key configured. Add a paid-tier Gemini API key in Settings to generate songs directly with Lyria 4.",
             }
         try:
             track = await generate_lyria_track(
@@ -1950,10 +1949,9 @@ class AssistantServices:
             )
         except ValueError as exc:
             return {
-                "action": "open_flow_music",
+                "action": "lyria_error",
+                "needs_key": False,
                 "prompt": (prompt or "").strip(),
-                "url": FLOW_MUSIC_URL,
-                "label": "Google Flow Music",
                 "error": str(exc),
             }
         gcs_object = ""
@@ -1986,7 +1984,7 @@ class AssistantServices:
             track_id: Optional ID of the track to edit. Defaults to the most recently generated track.
             output_format: Audio format — "mp3" (default) or "wav".
         """
-        from .music_studio import FLOW_MUSIC_URL, generate_lyria_track, prune_generated_tracks
+        from .music_studio import generate_lyria_track, prune_generated_tracks
 
         cfg = self.config
         gem_key = ""
@@ -1994,11 +1992,10 @@ class AssistantServices:
             gem_key = cfg.gemini_api_key.get_secret_value()
         if not gem_key:
             return {
-                "action": "open_flow_music",
+                "action": "lyria_error",
+                "needs_key": True,
                 "prompt": (instruction or "").strip(),
-                "url": FLOW_MUSIC_URL,
-                "label": "Google Flow Music",
-                "error": "A paid-tier Gemini API key is required for multi-turn Lyria 4 edits.",
+                "error": "A paid-tier Gemini API key is required for multi-turn Lyria 4 edits. Add your key in Settings.",
             }
         tid = (track_id or self.last_generated_track_id or "").strip()
         parent = self.generated_tracks.get(tid) if tid else None
@@ -2014,20 +2011,26 @@ class AssistantServices:
             rec = self.store.get_music_track_record(tid)
             if rec:
                 parent_meta = rec
+        if parent_meta is None and not (track_id or "").strip():
+            # After a server restart, fall back to the newest editable Lyria 4 track in the library.
+            recent_tracks = self.store.list_music_tracks(limit=10)
+            editable = next(
+                (r for r in recent_tracks if str(r.get("model") or "") == "lyria-4" and str(r.get("interaction_id") or "")),
+                None,
+            )
+            parent_meta = editable or (recent_tracks[0] if recent_tracks else None)
         if parent_meta is None:
             return {
-                "action": "open_flow_music",
+                "action": "lyria_error",
+                "needs_key": False,
                 "prompt": (instruction or "").strip(),
-                "url": FLOW_MUSIC_URL,
-                "label": "Google Flow Music",
-                "error": "No editable Lyria 4 track was found in this session or library. Generate a song first, or open Google Flow Music.",
+                "error": "No editable Lyria 4 track was found in this session or Studio Library. Generate a song first.",
             }
         if not str(parent_meta.get("interaction_id") or ""):
             return {
-                "action": "open_flow_music",
+                "action": "lyria_error",
+                "needs_key": False,
                 "prompt": (instruction or "").strip(),
-                "url": FLOW_MUSIC_URL,
-                "label": "Google Flow Music",
                 "error": f"'{parent_meta.get('title')}' ({parent_meta.get('model')}) does not support multi-turn editing; generate with lyria-4 first.",
             }
         try:
@@ -2042,10 +2045,9 @@ class AssistantServices:
             )
         except ValueError as exc:
             return {
-                "action": "open_flow_music",
+                "action": "lyria_error",
+                "needs_key": False,
                 "prompt": (instruction or "").strip(),
-                "url": FLOW_MUSIC_URL,
-                "label": "Google Flow Music",
                 "error": str(exc),
             }
         gcs_object = ""

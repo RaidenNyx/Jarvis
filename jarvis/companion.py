@@ -198,19 +198,37 @@ def _exec_open_app(app_name: str) -> dict[str, Any]:
     elif sys.platform.startswith("win") and entry.get("win32"):
         cmd = list(entry["win32"])
         if cmd[0].endswith(":"):
-            os.startfile(cmd[0])  # type: ignore[attr-defined]
-            launched = True
+            try:
+                os.startfile(cmd[0])  # type: ignore[attr-defined]
+                launched = True
+            except OSError:
+                launched = False
         else:
             exe = shutil.which(cmd[0]) or cmd[0]
-            subprocess.Popen([exe, *cmd[1:]])
-            launched = True
+            try:
+                subprocess.Popen(
+                    [exe, *cmd[1:]],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                launched = True
+            except OSError:
+                launched = False
     elif sys.platform.startswith("linux"):
         for exe in entry.get("linux") or []:
             path = shutil.which(exe)
             if path:
-                subprocess.Popen([path], start_new_session=True)
-                launched = True
-                break
+                try:
+                    subprocess.Popen(
+                        [path],
+                        start_new_session=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    launched = True
+                    break
+                except OSError:
+                    continue
     return {"launched": launched, "app": label}
 
 
@@ -345,13 +363,14 @@ def _exec_screenshot() -> dict[str, Any]:
                     if ok:
                         break
         elif sys.platform.startswith("win"):
+            ps_path = str(out_path).replace("'", "''")
             ps = (
                 "Add-Type -AssemblyName System.Windows.Forms,System.Drawing;"
                 "$b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds;"
                 "$bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height;"
                 "$g=[System.Drawing.Graphics]::FromImage($bmp);"
                 "$g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size);"
-                f"$bmp.Save('{str(out_path)}',[System.Drawing.Imaging.ImageFormat]::Png)"
+                f"$bmp.Save('{ps_path}',[System.Drawing.Imaging.ImageFormat]::Png)"
             )
             ok = subprocess.run(["powershell", "-NoProfile", "-Command", ps], timeout=10, check=False).returncode == 0
         if not ok or not out_path.is_file():
@@ -384,11 +403,14 @@ def execute_companion_action(action: str, params: dict[str, Any]) -> dict[str, A
 
 async def run_companion_client(server_url: str, token: str) -> None:
     """Connect outbound to Jarvis server /ws/companion with auto-reconnect."""
+    from urllib.parse import quote
     import websockets
 
     parsed = urlparse(server_url.strip().rstrip("/"))
-    scheme = "wss" if parsed.scheme == "https" else "ws"
-    ws_url = f"{scheme}://{parsed.netloc}/ws/companion?token={token.strip()}"
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Server URL must be an http:// or https:// URL.")
+    scheme = "wss" if parsed.scheme.lower() == "https" else "ws"
+    ws_url = f"{scheme}://{parsed.netloc}/ws/companion?token={quote(token.strip(), safe='')}"
     delay = 2.0
 
     while True:

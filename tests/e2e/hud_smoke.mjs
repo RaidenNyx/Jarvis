@@ -157,6 +157,41 @@ async function main() {
     await page.waitForTimeout(300);
     await assertNoHeaderOrDockOverflow(page, "mobile-360-worst-case-anime");
 
+    assert.equal(pageErrors.length, 0, `Uncaught page errors before Studio check: ${pageErrors.join("; ")}`);
+
+    // Verify Systems -> Studio Library direct Lyria 4 generator form fits cleanly at 360px
+    await page.click("#btn-drawer-systems");
+    await page.waitForSelector("#drawer-systems:not([hidden])");
+    await page.waitForTimeout(200);
+    const studioCheck = await page.evaluate(() => {
+      const ids = [
+        "form-studio-generate",
+        "input-studio-prompt",
+        "select-studio-model",
+        "select-studio-format",
+        "btn-studio-generate",
+        "studio-library-list",
+        "studio-library-count",
+      ];
+      const missing = ids.filter((id) => !document.getElementById(id));
+      const drawer = document.getElementById("drawer-systems");
+      const form = document.getElementById("form-studio-generate");
+      const btn = document.getElementById("btn-studio-generate");
+      const dRect = drawer?.getBoundingClientRect();
+      const fRect = form?.getBoundingClientRect();
+      const bRect = btn?.getBoundingClientRect();
+      return {
+        missing,
+        overflowDrawer: drawer ? drawer.scrollWidth > drawer.clientWidth + 1 : false,
+        formInside: Boolean(dRect && fRect && fRect.right <= dRect.right + 1 && fRect.left >= dRect.left - 1),
+        btnInside: Boolean(dRect && bRect && bRect.right <= dRect.right + 1 && bRect.left >= dRect.left - 1),
+      };
+    });
+    assert.deepEqual(studioCheck.missing, [], `Missing Studio Library elements: ${studioCheck.missing.join(", ")}`);
+    assert.equal(studioCheck.overflowDrawer, false, "Systems drawer has horizontal overflow at 360px");
+    assert.equal(studioCheck.formInside, true, "Studio generator form clips outside Systems drawer");
+    assert.equal(studioCheck.btnInside, true, "Studio GENERATE button clips outside Systems drawer");
+
     assert.equal(pageErrors.length, 0, `Uncaught page errors: ${pageErrors.join("; ")}`);
     console.log("Playwright HUD smoke tests passed.");
   } finally {
