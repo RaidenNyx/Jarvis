@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+JP:wght@400;500;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=27" />
+  <link rel="stylesheet" href="/static/styles.css?v=28" />
 </head>
 <body>
   <div class="hud-backdrop" aria-hidden="true"></div>
@@ -247,10 +247,17 @@
 
         <!-- Integrated Command & Voice Console -->
         <div class="stage-bottom">
+          <div id="attachment-strip" class="attachment-strip" aria-label="Attached files" hidden></div>
           <div class="console-row">
             <form id="form-chat" class="command-capsule" autocomplete="off">
+              <button id="btn-attach" class="attach-btn" type="button" title="Attach files or images (PDF, DOCX, code, text, audio, PNG/JPG/WebP)" aria-label="Attach files">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                </svg>
+              </button>
+              <input id="input-file-attach" type="file" multiple accept="image/*,audio/*,.pdf,.docx,.txt,.md,.csv,.tsv,.json,.xml,.yaml,.yml,.toml,.ini,.log,.py,.js,.mjs,.ts,.tsx,.jsx,.html,.css,.scss,.java,.kt,.go,.rs,.c,.cpp,.h,.cs,.php,.rb,.sh,.sql,.r,.swift,.lua" hidden />
               <span class="capsule-prefix" aria-hidden="true">›</span>
-              <input id="input-command" class="command-input" type="text" placeholder="Ask J.A.R.V.I.S. anything or issue a command…" aria-label="Command input" />
+              <input id="input-command" class="command-input" type="text" placeholder="Ask J.A.R.V.I.S. anything or drop files here…" aria-label="Command input" />
               <button id="btn-send" class="send-arrow" type="submit" aria-label="Send command">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1">
                   <line x1="5" y1="12" x2="19" y2="12" />
@@ -258,6 +265,9 @@
                 </svg>
               </button>
             </form>
+        <div id="drop-overlay" class="drop-overlay" aria-hidden="true" hidden>
+          <div class="drop-overlay-card">Drop files or images to attach</div>
+        </div>
 
             <div class="voice-dock" role="toolbar" aria-label="Voice controls">
               <button id="btn-wake" class="dock-pill" type="button" title="Toggle continuous wake-word detection" aria-pressed="false">
@@ -801,7 +811,7 @@
   <script type="module" src="/static/firebase-client.js?v=23"></script>
   <script src="/static/music-player.js?v=18"></script>
   <script src="/static/video-player.js?v=24"></script>
-  <script src="/static/app.js?v=36"></script>
+  <script src="/static/app.js?v=37"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {

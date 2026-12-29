@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import os
@@ -24,6 +24,14 @@ from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from .agent import JarvisAgent
+from .attachments import (
+    MAX_BATCH_BYTES,
+    MAX_FILE_BYTES,
+    MAX_FILES_PER_MESSAGE,
+    ParsedAttachment,
+    parse_uploaded_attachment,
+    prune_attachments,
+)
 from .config import JarvisConfig
 from .store import JarvisStore
 from .telemetry import TimerManager, collect_system_telemetry
@@ -296,7 +304,14 @@ class JarvisHub:
         async with self._turn_lock:
             await self._cancel_active_turn_locked()
 
-    async def launch_message_turn(self, text: str, source: str = "text") -> None:
+    async def launch_message_turn(
+        self,
+        text: str,
+        source: str = "text",
+        attachments: list[ParsedAttachment] | None = None,
+    ) -> None:
+        att_list = list(attachments or [])
+        att_meta = [a.public_dict() for a in att_list]
         async with self._turn_lock:
             await self._cancel_active_turn_locked()
             self._turn_gen += 1
@@ -305,8 +320,19 @@ class JarvisHub:
             async def _run() -> None:
                 interrupted_emitted = False
                 try:
-                    await self.broadcast({"type": "user_message", "text": text, "source": source})
-                    async for evt in self.agent.stream_message(text, source=source):
+                    await self.broadcast(
+                        {
+                            "type": "user_message",
+                            "text": text,
+                            "source": source,
+                            "attachments": att_meta,
+                        },
+                    )
+                    async for evt in self.agent.stream_message(
+                        text,
+                        source=source,
+                        attachments=att_list,
+                    ):
                         if evt.get("type") == "INTERRUPTED":
                             interrupted_emitted = True
                         await self.broadcast({"type": "agent_event", "event": evt})
@@ -387,6 +413,7 @@ class _ClientSession:
     agent: JarvisAgent
     hub: JarvisHub
     last_used: float
+    attachments: dict[str, ParsedAttachment] = field(default_factory=dict)
 
 
 def create_app(
@@ -837,9 +864,103 @@ def create_app(
             return blocked
         sess, new_sid = await _resolve_http_session(request)
         await sess.hub.cancel_active_turn()
+        sess.attachments.clear()
         sid = sess.agent.reset_session()
         await sess.hub.broadcast(sess.hub.build_state_snapshot())
         return _with_sid_cookie(JSONResponse({"session_id": sid}), request, new_sid)
+
+    # --- Attachments ---
+    async def upload_attachments(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
+        cl_header = request.headers.get("content-length")
+        if cl_header:
+            with contextlib.suppress(ValueError):
+                if int(cl_header) > MAX_BATCH_BYTES + 2 * 1024 * 1024:
+                    return _with_sid_cookie(
+                        JSONResponse(
+                            {"error": "Attachment batch exceeds maximum allowed size (15 MB)."},
+                            status_code=413,
+                        ),
+                        request,
+                        new_sid,
+                    )
+        prune_attachments(sess.attachments)
+        form = None
+        created: list[dict[str, Any]] = []
+        try:
+            form = await request.form()
+            raw_files = [item for item in form.getlist("files") if hasattr(item, "read")]
+            if not raw_files:
+                single = form.get("file")
+                if single is not None and hasattr(single, "read"):
+                    raw_files = [single]
+            if not raw_files:
+                return _with_sid_cookie(
+                    JSONResponse({"error": "No file uploaded."}, status_code=400),
+                    request,
+                    new_sid,
+                )
+            if len(raw_files) > MAX_FILES_PER_MESSAGE:
+                return _with_sid_cookie(
+                    JSONResponse(
+                        {"error": f"You can attach up to {MAX_FILES_PER_MESSAGE} files per message."},
+                        status_code=400,
+                    ),
+                    request,
+                    new_sid,
+                )
+            parsed_batch: list[ParsedAttachment] = []
+            total_bytes = 0
+            for upload in raw_files:
+                buf = bytearray()
+                while True:
+                    chunk = await upload.read(min(1024 * 1024, (MAX_FILE_BYTES + 1) - len(buf)))
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    if len(buf) > MAX_FILE_BYTES:
+                        raise ValueError(
+                            f"'{getattr(upload, 'filename', 'file') or 'file'}' exceeds the 8 MB per-file limit.",
+                        )
+                total_bytes += len(buf)
+                if total_bytes > MAX_BATCH_BYTES:
+                    return _with_sid_cookie(
+                        JSONResponse(
+                            {"error": "Attachment batch exceeds the 15 MB total limit."},
+                            status_code=413,
+                        ),
+                        request,
+                        new_sid,
+                    )
+                parsed = parse_uploaded_attachment(
+                    filename=getattr(upload, "filename", "file") or "file",
+                    content_type=getattr(upload, "content_type", "application/octet-stream") or "application/octet-stream",
+                    data=bytes(buf),
+                )
+                parsed_batch.append(parsed)
+            for parsed in parsed_batch:
+                sess.attachments[parsed.id] = parsed
+                created.append(parsed.public_dict())
+            prune_attachments(sess.attachments)
+        except ValueError as exc:
+            return _with_sid_cookie(JSONResponse({"error": str(exc)}, status_code=400), request, new_sid)
+        finally:
+            if form is not None:
+                with contextlib.suppress(Exception):
+                    await form.close()
+        return _with_sid_cookie(JSONResponse({"ok": True, "attachments": created}), request, new_sid)
+
+    async def delete_attachment(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
+        att_id = str(request.path_params.get("att_id") or "")
+        removed = sess.attachments.pop(att_id, None) is not None
+        return _with_sid_cookie(JSONResponse({"ok": removed}), request, new_sid)
 
     # --- Voice ---
     async def voice_tts(request: Request) -> Response:
@@ -1030,8 +1151,16 @@ def create_app(
                 elif msg_type == "message":
                     text = str(msg.get("text", "")).strip()
                     source = "voice" if msg.get("source") == "voice" else "text"
-                    if text:
-                        await sess.hub.launch_message_turn(text, source=source)
+                    raw_ids = msg.get("attachment_ids")
+                    turn_attachments: list[ParsedAttachment] = []
+                    if isinstance(raw_ids, list):
+                        prune_attachments(sess.attachments)
+                        for aid in raw_ids[:MAX_FILES_PER_MESSAGE]:
+                            att = sess.attachments.pop(str(aid), None)
+                            if att is not None:
+                                turn_attachments.append(att)
+                    if text or turn_attachments:
+                        await sess.hub.launch_message_turn(text, source=source, attachments=turn_attachments)
                 elif msg_type == "confirm":
                     reply_id = str(msg.get("reply_id", ""))
                     decisions = msg.get("decisions", [])
@@ -1052,6 +1181,7 @@ def create_app(
                     )
                 elif msg_type == "new_session":
                     await sess.hub.cancel_active_turn()
+                    sess.attachments.clear()
                     sess.agent.reset_session()
                     await sess.hub.broadcast(sess.hub.build_state_snapshot())
                 elif msg_type == "create_timer":
@@ -1174,6 +1304,8 @@ def create_app(
         Route("/api/timers/{item_id}", delete_timer, methods=["DELETE"]),
         Route("/api/sessions", list_sessions, methods=["GET"]),
         Route("/api/sessions/new", new_session, methods=["POST"]),
+        Route("/api/attachments", upload_attachments, methods=["POST"]),
+        Route("/api/attachments/{att_id}", delete_attachment, methods=["DELETE"]),
         Route("/api/voice/tts", voice_tts, methods=["POST"]),
         Route("/api/voice/stt", voice_stt, methods=["POST"]),
         WebSocketRoute("/ws", ws_endpoint),

@@ -2697,6 +2697,259 @@ html[data-theme="anime"] .vp-foot {
   display: none;
 }
 
+/* File & Image Attachments + Web Search Sources */
+.attach-btn {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color 0.16s ease, background 0.16s ease, transform 0.16s ease;
+}
+.attach-btn:hover,
+.attach-btn:focus-visible {
+  color: var(--cyan);
+  background: rgba(56, 218, 248, 0.12);
+  outline: none;
+}
+.attach-btn:disabled {
+  opacity: 0.45;
+  cursor: wait;
+}
+
+.attachment-strip {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 2px 2px 0;
+}
+.attachment-strip[hidden] {
+  display: none;
+}
+
+.att-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 240px;
+  padding: 5px 8px 5px 6px;
+  border-radius: 12px;
+  border: 1px solid var(--hairline);
+  background: rgba(9, 18, 30, 0.82);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  backdrop-filter: blur(14px);
+}
+.att-chip.is-uploading {
+  opacity: 0.72;
+  border-style: dashed;
+}
+.att-chip-thumb {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid rgba(56, 218, 248, 0.25);
+}
+.att-chip-badge {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: rgba(56, 218, 248, 0.12);
+  color: var(--cyan);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.att-chip-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+.att-chip-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-primary);
+}
+.att-chip-size {
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+.att-chip-remove {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.att-chip-remove:hover {
+  background: rgba(244, 63, 94, 0.24);
+  color: #fecdd3;
+}
+
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: grid;
+  place-items: center;
+  background: rgba(4, 10, 18, 0.72);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+.drop-overlay[hidden] {
+  display: none;
+}
+.drop-overlay-card {
+  padding: 24px 36px;
+  border-radius: 18px;
+  border: 1.5px dashed var(--cyan);
+  background: rgba(8, 20, 34, 0.92);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+}
+
+.msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.msg-att-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 3px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--hairline);
+  background: rgba(56, 218, 248, 0.08);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+.msg-att-pill img {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  object-fit: cover;
+}
+.msg-att-pill span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.msg-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.msg-source-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 218, 248, 0.25);
+  background: rgba(56, 218, 248, 0.08);
+  color: var(--cyan);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.msg-source-chip:hover {
+  background: rgba(56, 218, 248, 0.18);
+  border-color: var(--cyan);
+}
+.msg-link {
+  color: var(--cyan);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.interim-line.is-wake-preview {
+  opacity: 0.6;
+  font-size: 11px;
+}
+
+/* Anime Sakura OS Theme overrides */
+html[data-theme="anime"] .attach-btn:hover,
+html[data-theme="anime"] .attach-btn:focus-visible {
+  color: #d93b70;
+  background: rgba(230, 72, 122, 0.12);
+}
+html[data-theme="anime"] .att-chip {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(230, 72, 122, 0.24);
+  color: #1a2648;
+}
+html[data-theme="anime"] .att-chip-badge {
+  background: rgba(230, 72, 122, 0.12);
+  color: #c82e63;
+}
+html[data-theme="anime"] .att-chip-remove {
+  background: rgba(26, 38, 72, 0.08);
+  color: #425073;
+}
+html[data-theme="anime"] .drop-overlay {
+  background: rgba(244, 246, 255, 0.78);
+}
+html[data-theme="anime"] .drop-overlay-card {
+  border-color: #e6487a;
+  background: rgba(255, 255, 255, 0.96);
+  color: #1a2648;
+}
+html[data-theme="anime"] .msg-att-pill {
+  background: rgba(230, 72, 122, 0.08);
+  border-color: rgba(230, 72, 122, 0.22);
+  color: #364166;
+}
+html[data-theme="anime"] .msg-source-chip {
+  border-color: rgba(230, 72, 122, 0.28);
+  background: rgba(230, 72, 122, 0.08);
+  color: #c0265c;
+}
+html[data-theme="anime"] .msg-source-chip:hover {
+  background: rgba(230, 72, 122, 0.16);
+  border-color: #e6487a;
+}
+html[data-theme="anime"] .msg-link {
+  color: #c0265c;
+}
+@media (max-width: 960px) {
+  .command-capsule { padding-left: 8px; }
+  .att-chip { max-width: 170px; }
+}
+
 
 
 

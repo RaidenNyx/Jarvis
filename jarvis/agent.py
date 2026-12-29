@@ -43,6 +43,11 @@ from agentscope.permission import (
 )
 from agentscope.state import AgentState
 
+from .attachments import (
+    ParsedAttachment,
+    build_user_content_blocks,
+    summarize_attachments_local,
+)
 from .config import JarvisConfig
 from .local_fallback import handle_local_command
 from .providers import build_chat_model
@@ -407,11 +412,15 @@ class JarvisAgent:
         text: str,
         *,
         source: str = "text",
+        attachments: list[ParsedAttachment] | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
-        """Process a user message and yield normalized AgentEvent dictionaries."""
+        """Process a user message (with optional attachments) and yield normalized AgentEvent dicts."""
+        att_list = list(attachments or [])
         clean = (text or "").strip()
-        if not clean:
+        if not clean and not att_list:
             return
+        if not clean and att_list:
+            clean = "Please analyze the attached file(s)."
 
         async with self._active_lock:
             self._cancel_requested = False
@@ -426,7 +435,7 @@ class JarvisAgent:
             self._pending_tool_calls.clear()
 
             if self.agent is None:
-                async for evt in self._stream_local_fallback(clean, source=source):
+                async for evt in self._stream_local_fallback(clean, source=source, attachments=att_list):
                     yield evt
                 return
 
@@ -436,10 +445,14 @@ class JarvisAgent:
             ):
                 self.rebuild_agent()
             assert self.agent is not None
+            blocks = build_user_content_blocks(clean, att_list, provider=self.active_provider)
+            metadata: dict[str, Any] = {"source": source}
+            if att_list:
+                metadata["attachments"] = [a.public_dict() for a in att_list]
             user_msg = UserMsg(
                 name=self.config.user_name,
-                content=[TextBlock(text=clean)],
-                metadata={"source": source},
+                content=blocks,
+                metadata=metadata,
             )
             async for evt in self._consume_agent_stream(user_msg):
                 yield evt
@@ -603,10 +616,15 @@ class JarvisAgent:
         text: str,
         *,
         source: str,
+        attachments: list[ParsedAttachment] | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
+        att_list = list(attachments or [])
         reply_id = uuid.uuid4().hex
         text_block_id = uuid.uuid4().hex
-        self._local_history.append({"role": "user", "text": text, "source": source})
+        entry: dict[str, Any] = {"role": "user", "text": text, "source": source}
+        if att_list:
+            entry["attachments"] = [a.public_dict() for a in att_list]
+        self._local_history.append(entry)
 
         yield ReplyStartEvent(
             session_id=self.session_id,
@@ -619,7 +637,25 @@ class JarvisAgent:
             model_name="local-command-router",
         ).model_dump(mode="json")
 
-        result = await handle_local_command(text, self.services, user_name=self.config.user_name)
+        if att_list:
+            from .local_fallback import LocalCommandResult
+
+            att_summary = summarize_attachments_local(att_list)
+            if text and text != "Please analyze the attached file(s).":
+                sub_res = await handle_local_command(text, self.services, user_name=self.config.user_name)
+                if sub_res.tool_name:
+                    result = LocalCommandResult(
+                        reply=f"{sub_res.reply}\n\n{att_summary}",
+                        tool_name=sub_res.tool_name,
+                        tool_args=sub_res.tool_args,
+                        tool_output=sub_res.tool_output,
+                    )
+                else:
+                    result = LocalCommandResult(reply=att_summary)
+            else:
+                result = LocalCommandResult(reply=att_summary)
+        else:
+            result = await handle_local_command(text, self.services, user_name=self.config.user_name)
 
         if result.tool_name:
             if result.tool_name == "set_ui_mode" and isinstance(result.tool_output, dict) and result.tool_output.get("action") == "set_ui_mode":

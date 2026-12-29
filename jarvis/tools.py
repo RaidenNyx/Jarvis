@@ -929,102 +929,340 @@ class AssistantServices:
                 "condition": _wmo_description(int(curr.get("weather_code") if curr.get("weather_code") is not None else -1)),
             }
 
+    @staticmethod
+    def _clean_search_query(query: str) -> str:
+        clean = re.sub(r"\s+", " ", (query or "").strip())
+        clean = re.sub(
+            r"^(?:please\s+)?(?:can you\s+|could you\s+)?(?:search(?:\s+the\s+web)?(?:\s+for)?|look\s+up|find\s+(?:info(?:rmation)?|details|out)?(?:\s+about|\s+on)?|google)\s+",
+            "",
+            clean,
+            flags=re.I,
+        ).strip()
+        clean = clean.rstrip("?!.,。？！").strip()
+        return clean or (query or "").strip()
+
+    @staticmethod
+    def _detect_search_intent(query: str) -> dict[str, Any]:
+        low = query.lower()
+        fresh_re = re.compile(
+            r"\b(latest|recent|today|yesterday|tonight|this week|this month|breaking|news|current|update|updates|release|released|price|cost|score|standings|winner|schedule|roadmap|2025|2026|2027)\b"
+            r"|(最新|今日|昨日|速報|ニュース|発表|発売|価格|現在)",
+            re.I,
+        )
+        tech_re = re.compile(
+            r"\b(python|javascript|typescript|react|next\.?js|node\.?js|java|kotlin|rust|golang|go\s+lang|c\+\+|sql|api|sdk|cli|github|docker|kubernetes|linux|ubuntu|android|ios|error|exception|traceback|stack|bug|crash|llm|ai|gemini|openai|claude|agentscope|model|benchmark|framework|library|vscode|git|http\s*\d{3})\b",
+            re.I,
+        )
+        if any("\u3040" <= ch <= "\u30ff" for ch in query) or re.search(
+            r"[気駅円発変売広絵図験観黒帰読聴戦桜剣歯楽芸単対伝価県]",
+            query,
+        ):
+            wiki_lang = "ja"
+        elif any("\u0900" <= ch <= "\u097f" for ch in query):
+            wiki_lang = "hi"
+        elif any("\u0b80" <= ch <= "\u0bff" for ch in query):
+            wiki_lang = "ta"
+        elif any("\u0980" <= ch <= "\u09ff" for ch in query):
+            wiki_lang = "bn"
+        elif any("\uac00" <= ch <= "\ud7af" for ch in query):
+            wiki_lang = "ko"
+        elif any("\u4e00" <= ch <= "\u9fff" for ch in query):
+            wiki_lang = "zh"
+        else:
+            wiki_lang = "en"
+        is_code_q = bool(
+            re.search(r"\b(error|exception|traceback|how to|cannot|can't|fix|syntax|typeerror|valueerror|import|install|timeout|cors)\b", low)
+        )
+        return {
+            "is_fresh": bool(fresh_re.search(query)),
+            "is_tech": bool(tech_re.search(query)),
+            "is_code_q": is_code_q,
+            "wiki_lang": wiki_lang,
+        }
+
     async def web_search(self, query: str) -> dict[str, Any]:
-        """Search the web via Tavily (when keyed), DuckDuckGo Instant Answer API, or Wikipedia fallback."""
-        clean_q = (query or "").strip()
-        if not clean_q:
+        """Search the web with Tavily (synthesized answer + sources when keyed) or parallel zero-key Wikipedia, Google News RSS, DuckDuckGo Instant, Hacker News, and StackExchange."""
+        raw_q = (query or "").strip()
+        if not raw_q:
             raise ValueError("Search query cannot be empty.")
+        clean_q = self._clean_search_query(raw_q)
+        intent = self._detect_search_intent(clean_q)
         tavily_raw = getattr(self, "tavily_api_key", None)
         tavily_key = (
             tavily_raw.get_secret_value()
             if hasattr(tavily_raw, "get_secret_value")
             else (str(tavily_raw) if tavily_raw else "")
         ).strip()
-        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
-            snippets: list[dict[str, str]] = []
-            provider = "duckduckgo"
+        ua = "JarvisAssistant/1.4 (https://github.com/RaidenNyx/Jarvis)"
+        query_tokens = [
+            tok for tok in re.findall(r"[a-z0-9]+|[\u3040-\u9fff]{2,}", clean_q.lower())
+            if len(tok) >= 2 and tok not in {"the", "and", "for", "with", "what", "who", "how", "why", "when", "where", "from", "about", "best", "top", "into"}
+        ]
+
+        def _score_item(item: dict[str, Any], base: float) -> float:
+            hay = f"{item.get('title', '')} {item.get('snippet', '')}".lower()
+            overlap = 0.0
+            if query_tokens:
+                hits = sum(1 for t in query_tokens if t in hay)
+                overlap = (hits / len(query_tokens)) * 3.0
+            fresh_bonus = 0.8 if (intent["is_fresh"] and item.get("published_at")) else 0.0
+            exact_bonus = 1.2 if clean_q.lower() in hay else 0.0
+            return base + overlap + fresh_bonus + exact_bonus
+
+        def _dedupe_and_rank(items: list[tuple[float, dict[str, Any]]], limit: int = 8) -> list[dict[str, Any]]:
+            seen_urls: set[str] = set()
+            seen_titles: set[str] = set()
+            ranked = sorted(items, key=lambda pair: pair[0], reverse=True)
+            out: list[dict[str, Any]] = []
+            for _, item in ranked:
+                url = str(item.get("url") or "").strip()
+                norm_url = url.lower().rstrip("/").split("#", 1)[0]
+                norm_title = re.sub(r"\W+", "", str(item.get("title") or "").lower())[:64]
+                if norm_url and norm_url in seen_urls:
+                    continue
+                if norm_title and norm_title in seen_titles:
+                    continue
+                if norm_url:
+                    seen_urls.add(norm_url)
+                if norm_title:
+                    seen_titles.add(norm_title)
+                out.append(item)
+                if len(out) >= limit:
+                    break
+            return out
+
+        async with httpx.AsyncClient(timeout=6.0, follow_redirects=True, headers={"User-Agent": ua}) as client:
             if tavily_key:
                 try:
-                    tv_res = await client.post(
-                        "https://api.tavily.com/search",
-                        json={
-                            "api_key": tavily_key,
-                            "query": clean_q,
-                            "max_results": 5,
-                            "search_depth": "basic",
-                        },
-                        headers={"User-Agent": "Jarvis-Assistant/1.0"},
-                    )
+                    tv_payload: dict[str, Any] = {
+                        "api_key": tavily_key,
+                        "query": clean_q,
+                        "max_results": 6,
+                        "search_depth": "basic",
+                        "include_answer": True,
+                    }
+                    if intent["is_fresh"]:
+                        tv_payload["topic"] = "news"
+                    tv_res = await client.post("https://api.tavily.com/search", json=tv_payload)
                     if tv_res.status_code == 200:
-                        for item in (tv_res.json().get("results") or [])[:6]:
-                            title = str(item.get("title") or "").strip()
-                            snip = str(item.get("content") or "").strip()[:280]
-                            url = str(item.get("url") or "").strip()
+                        tv_data = tv_res.json()
+                        tv_items: list[dict[str, Any]] = []
+                        for hit in (tv_data.get("results") or [])[:8]:
+                            title = str(hit.get("title") or "").strip()
+                            snip = str(hit.get("content") or "").strip()[:360]
+                            url = str(hit.get("url") or "").strip()
                             if title or snip:
-                                snippets.append({"title": title or clean_q, "snippet": snip, "url": url})
-                        if snippets:
-                            provider = "tavily"
+                                domain = urlparse(url).hostname.replace("www.", "") if url and urlparse(url).hostname else "Web"
+                                tv_items.append(
+                                    {
+                                        "title": title or clean_q,
+                                        "snippet": snip,
+                                        "url": url,
+                                        "source": domain,
+                                        "published_at": str(hit.get("published_date") or "").strip(),
+                                    },
+                                )
+                        if tv_items:
+                            return {
+                                "query": clean_q,
+                                "provider": "tavily",
+                                "answer": str(tv_data.get("answer") or "").strip()[:600],
+                                "results": tv_items[:6],
+                            }
                 except Exception:
                     pass
-            if not snippets:
+
+            # Zero-key parallel fan-out across reliable public APIs
+            async def _from_ddg_instant() -> tuple[str, list[tuple[float, dict[str, Any]]]]:
+                found: list[tuple[float, dict[str, Any]]] = []
                 try:
                     res = await client.get(
                         "https://api.duckduckgo.com/",
                         params={"q": clean_q, "format": "json", "no_html": "1", "skip_disambig": "1"},
-                        headers={"User-Agent": "Jarvis-Assistant/0.1"},
                     )
-                    res.raise_for_status()
+                    if res.status_code != 200:
+                        return "", found
                     data = res.json()
                     if data.get("AbstractText"):
-                        snippets.append(
-                            {
-                                "title": data.get("Heading") or clean_q,
-                                "snippet": data["AbstractText"],
-                                "url": data.get("AbstractURL") or "",
-                            },
-                        )
-                    for item in data.get("RelatedTopics", [])[:6]:
-                        if isinstance(item, dict) and item.get("Text"):
-                            snippets.append(
-                                {
-                                    "title": item["Text"].split(" - ")[0][:80],
-                                    "snippet": item["Text"][:240],
-                                    "url": item.get("FirstURL") or "",
-                                },
-                            )
+                        item = {
+                            "title": data.get("Heading") or clean_q,
+                            "snippet": str(data["AbstractText"]).strip()[:360],
+                            "url": str(data.get("AbstractURL") or "").strip(),
+                            "source": str(data.get("AbstractSource") or "DuckDuckGo").strip(),
+                            "published_at": "",
+                        }
+                        found.append((_score_item(item, 4.2), item))
+                    for topic in data.get("RelatedTopics", [])[:5]:
+                        if isinstance(topic, dict) and topic.get("Text"):
+                            txt = str(topic["Text"]).strip()
+                            item = {
+                                "title": txt.split(" - ")[0][:90],
+                                "snippet": txt[:280],
+                                "url": str(topic.get("FirstURL") or "").strip(),
+                                "source": "DuckDuckGo",
+                                "published_at": "",
+                            }
+                            found.append((_score_item(item, 2.2), item))
                 except Exception:
                     pass
-            if not snippets:
-                provider = "wikipedia"
+                return ("duckduckgo" if found else ""), found
+
+            async def _from_wikipedia(lang: str) -> tuple[str, list[tuple[float, dict[str, Any]]]]:
+                found: list[tuple[float, dict[str, Any]]] = []
                 try:
-                    wiki = await client.get(
-                        "https://en.wikipedia.org/w/api.php",
+                    res = await client.get(
+                        f"https://{lang}.wikipedia.org/w/api.php",
                         params={
                             "action": "query",
-                            "list": "search",
-                            "srsearch": clean_q,
-                            "srlimit": 4,
+                            "generator": "search",
+                            "gsrsearch": clean_q,
+                            "gsrlimit": 4,
+                            "prop": "extracts|info",
+                            "exintro": 1,
+                            "explaintext": 1,
+                            "exsentences": 3,
+                            "inprop": "url",
                             "format": "json",
                         },
-                        headers={"User-Agent": "JarvisAssistant/1.0 (https://github.com/RaidenNyx/Jarvis)"},
                     )
-                    if wiki.status_code == 200:
-                        wdata = wiki.json()
-                        for hit in (wdata.get("query") or {}).get("search", [])[:4]:
-                            title = str(hit.get("title") or "").strip()
-                            raw_snip = str(hit.get("snippet") or "")
-                            snip = strip_html(raw_snip)[:240]
-                            if title and snip:
-                                snippets.append(
-                                    {
-                                        "title": title,
-                                        "snippet": snip,
-                                        "url": f"https://en.wikipedia.org/wiki/{quote(title.replace(' ', '_'))}",
-                                    },
-                                )
+                    if res.status_code == 200:
+                        pages = (res.json().get("query") or {}).get("pages") or {}
+                        for page in sorted(pages.values(), key=lambda p: p.get("index", 99))[:4]:
+                            title = str(page.get("title") or "").strip()
+                            extract = re.sub(r"\s+", " ", str(page.get("extract") or "")).strip()[:360]
+                            url = str(page.get("fullurl") or f"https://{lang}.wikipedia.org/wiki/{quote(title.replace(' ', '_'))}").strip()
+                            if title and extract:
+                                item = {
+                                    "title": title,
+                                    "snippet": extract,
+                                    "url": url,
+                                    "source": f"Wikipedia ({lang.upper()})",
+                                    "published_at": "",
+                                }
+                                base = 2.6 if intent["is_fresh"] else 3.8
+                                found.append((_score_item(item, base), item))
                 except Exception:
                     pass
-            return {"query": clean_q, "provider": provider if snippets else "", "results": snippets[:6]}
+                return (f"wikipedia:{lang}" if found else ""), found
+
+            async def _from_google_news() -> tuple[str, list[tuple[float, dict[str, Any]]]]:
+                found: list[tuple[float, dict[str, Any]]] = []
+                try:
+                    if intent["wiki_lang"] == "ja":
+                        params = {"q": clean_q, "hl": "ja", "gl": "JP", "ceid": "JP:ja"}
+                    else:
+                        params = {"q": clean_q, "hl": "en-IN", "gl": "IN", "ceid": "IN:en"}
+                    res = await client.get("https://news.google.com/rss/search", params=params)
+                    if res.status_code == 200:
+                        headlines = parse_rss_headlines(res.text, limit=5)
+                        for h in headlines:
+                            title = str(h.get("title") or "").strip()
+                            src = str(h.get("source") or "Google News").strip()
+                            pub = str(h.get("published") or "").strip()
+                            url = str(h.get("url") or "").strip()
+                            if title:
+                                snip = f"{title} ({src}" + (f", {pub[:16]}" if pub else "") + ")."
+                                item = {
+                                    "title": title,
+                                    "snippet": snip,
+                                    "url": url,
+                                    "source": src,
+                                    "published_at": pub,
+                                }
+                                base = 4.0 if intent["is_fresh"] else 2.3
+                                found.append((_score_item(item, base), item))
+                except Exception:
+                    pass
+                return ("google_news" if found else ""), found
+
+            async def _from_hn() -> tuple[str, list[tuple[float, dict[str, Any]]]]:
+                found: list[tuple[float, dict[str, Any]]] = []
+                try:
+                    res = await client.get(
+                        "https://hn.algolia.com/api/v1/search",
+                        params={"query": clean_q, "hitsPerPage": 4, "tags": "story"},
+                    )
+                    if res.status_code == 200:
+                        for hit in (res.json().get("hits") or [])[:4]:
+                            title = str(hit.get("title") or "").strip()
+                            ext_url = str(hit.get("url") or "").strip()
+                            oid = str(hit.get("objectID") or "").strip()
+                            url = ext_url or (f"https://news.ycombinator.com/item?id={oid}" if oid else "")
+                            pts = hit.get("points") or 0
+                            created = str(hit.get("created_at") or "")[:10]
+                            domain = urlparse(url).hostname.replace("www.", "") if url and urlparse(url).hostname else "Hacker News"
+                            if title:
+                                item = {
+                                    "title": title,
+                                    "snippet": f"{title} — {domain} ({pts} pts, {created}).",
+                                    "url": url,
+                                    "source": f"HN · {domain}",
+                                    "published_at": created,
+                                }
+                                base = 3.0 if intent["is_tech"] else 1.8
+                                found.append((_score_item(item, base), item))
+                except Exception:
+                    pass
+                return ("hacker_news" if found else ""), found
+
+            async def _from_stackexchange() -> tuple[str, list[tuple[float, dict[str, Any]]]]:
+                found: list[tuple[float, dict[str, Any]]] = []
+                try:
+                    res = await client.get(
+                        "https://api.stackexchange.com/2.3/search/advanced",
+                        params={
+                            "order": "desc",
+                            "sort": "relevance",
+                            "q": clean_q,
+                            "site": "stackoverflow",
+                            "pagesize": 3,
+                            "accepted": "True",
+                        },
+                    )
+                    if res.status_code == 200:
+                        for hit in (res.json().get("items") or [])[:3]:
+                            title = html.unescape(str(hit.get("title") or "")).strip()
+                            url = str(hit.get("link") or "").strip()
+                            score = hit.get("score") or 0
+                            tags = ", ".join(hit.get("tags") or [])
+                            if title and url:
+                                item = {
+                                    "title": title,
+                                    "snippet": f"Stack Overflow ({score} votes): {title}" + (f" [tags: {tags}]" if tags else ""),
+                                    "url": url,
+                                    "source": "Stack Overflow",
+                                    "published_at": "",
+                                }
+                                found.append((_score_item(item, 3.6 if intent["is_code_q"] else 2.2), item))
+                except Exception:
+                    pass
+                return ("stackoverflow" if found else ""), found
+
+            tasks = [_from_ddg_instant(), _from_wikipedia(intent["wiki_lang"]), _from_google_news()]
+            if intent["wiki_lang"] != "en":
+                tasks.append(_from_wikipedia("en"))
+            if intent["is_tech"] or intent["is_fresh"]:
+                tasks.append(_from_hn())
+            if intent["is_code_q"]:
+                tasks.append(_from_stackexchange())
+
+            gathered = await asyncio.gather(*tasks, return_exceptions=True)
+            used_providers: list[str] = []
+            scored_items: list[tuple[float, dict[str, Any]]] = []
+            for entry in gathered:
+                if isinstance(entry, tuple):
+                    pname, items = entry
+                    if pname:
+                        used_providers.append(pname)
+                    scored_items.extend(items)
+
+            results = _dedupe_and_rank(scored_items, limit=7)
+            return {
+                "query": clean_q,
+                "provider": " + ".join(used_providers) if results else "",
+                "answer": "",
+                "results": results,
+            }
 
     async def get_news(self, topic: str = "", limit: int = 5) -> dict[str, Any]:
         """Fetch live breaking news headlines via Google News RSS (no API key required)."""

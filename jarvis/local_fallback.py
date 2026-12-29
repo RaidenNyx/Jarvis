@@ -249,22 +249,39 @@ async def handle_local_command(
                 tool_output={"error": str(exc)},
             )
 
-    # Web search
-    search_match = re.match(r"^(?:search(?: for)?|look up|google)\s+(.+)$", clean_raw, re.I)
-    if search_match:
-        query = search_match.group(1).strip().rstrip("?!.,")
+    # Web search (English + Japanese triggers)
+    search_match = re.match(
+        r"^(?:search(?:\s+the\s+web)?(?:\s+for)?|look\s+up|find\s+(?:info(?:rmation)?|details|out)\s+(?:about|on)|google)\s+(.+)$",
+        clean_raw,
+        re.I,
+    )
+    jp_search_match = re.match(r"^(.+?)\s*(?:を|について)?(?:検索して|調べて|ググって|検索|調査)[。!！?？]?$", clean_raw)
+    if search_match or jp_search_match:
+        query = (search_match.group(1) if search_match else jp_search_match.group(1)).strip().rstrip("?!.,。？！")
         try:
             res = await services.web_search(query)
-            if not res["results"]:
+            if not res.get("results") and not res.get("answer"):
                 return LocalCommandResult(
-                    reply=f"No instant results found for '{query}'. Add an LLM API key in Settings for deeper research.",
+                    reply=f"No results found for '{query}'. Add a Tavily or LLM API key in Settings for deeper research.",
                     tool_name="web_search",
                     tool_args={"query": query},
                     tool_output=res,
                 )
-            top = res["results"][0]
+            lines: list[str] = []
+            if res.get("answer"):
+                lines.append(str(res["answer"]).strip())
+            results = res.get("results") or []
+            if results:
+                if not lines:
+                    lines.append(f"Top results for '{query}':")
+                for idx, item in enumerate(results[:3], 1):
+                    src = f" ({item['source']})" if item.get("source") else ""
+                    title = str(item.get("title") or "").strip()
+                    snip = str(item.get("snippet") or "").strip()
+                    detail = f"{title}: {snip}" if (title and snip and title.lower() not in snip.lower()[:len(title) + 5]) else (snip or title)
+                    lines.append(f"{idx}. {detail[:240]}{src}")
             return LocalCommandResult(
-                reply=f"Top result for '{query}': {top['snippet']}",
+                reply="\n".join(lines),
                 tool_name="web_search",
                 tool_args={"query": query},
                 tool_output=res,

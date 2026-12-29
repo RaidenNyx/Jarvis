@@ -63,6 +63,9 @@
     wakeWord: "jarvis",
     wakeArmed: false,
     wakeArmTimer: null,
+    interimWakeTimer: null,
+    recActiveLang: "",
+    recRestartingForLang: false,
 
     // Recognition / Audio
     recognition: null,
@@ -85,6 +88,7 @@
     activeAssistantNode: null,
     activeTextEl: null,
     activeTextBuffer: "",
+    activeSources: [],
     spokenLen: 0,
     speechQueue: [],
     speechQueueActive: false,
@@ -92,6 +96,11 @@
     turnInitiatedHere: false,
     syncedToolIds: new Set(),
     pendingClearCloudMemories: false,
+
+    // Draft file/image attachments
+    pendingAttachments: [],
+    uploadingAttachments: 0,
+    sentAttachmentPreviews: new Map(), // name+size -> object/data url for current tab thumbnails
   };
 
   const $ = (id) => document.getElementById(id);
@@ -132,6 +141,10 @@
   const elConsoleDrawer = $("drawer-console");
   const elSettingsDrawer = $("settings-drawer");
   const elLiveMedia = $("live-media");
+  const elAttachmentStrip = $("attachment-strip");
+  const elBtnAttach = $("btn-attach");
+  const elInputFileAttach = $("input-file-attach");
+  const elDropOverlay = $("drop-overlay");
   const elFloatingTimer = $("floating-timer");
   const elCfgFeedback = $("cfg-feedback");
   const elToastStack = $("toast-stack");
@@ -1030,9 +1043,42 @@
     if (state.voiceLanguage && state.voiceLanguage !== "auto") {
       return state.voiceLanguage;
     }
+    if (isJapaneseActive()) {
+      return "ja-JP";
+    }
     const lang = (navigator.language || "").trim();
     if (lang) return lang;
     return "en-US";
+  }
+
+  function clearInterimWakeTimer() {
+    if (state.interimWakeTimer) {
+      clearTimeout(state.interimWakeTimer);
+      state.interimWakeTimer = null;
+    }
+  }
+
+  function syncRecognitionLanguage() {
+    const nextLang = preferredRecLang();
+    if (!state.recognition) {
+      state.recActiveLang = nextLang;
+      return;
+    }
+    const prevLang = state.recActiveLang || state.recognition.lang || "";
+    state.recognition.lang = nextLang;
+    state.recActiveLang = nextLang;
+    if (prevLang && prevLang.toLowerCase() !== nextLang.toLowerCase() && (state.micActive || state.wakeWordEnabled)) {
+      // Chrome/Android ignore rec.lang changes while a recognition session is running; restart cleanly.
+      clearInterimWakeTimer();
+      state.recRestartingForLang = true;
+      state.lastInterim = "";
+      state.gotFinalInTurn = false;
+      try {
+        state.recognition.stop();
+      } catch {
+        state.recRestartingForLang = false;
+      }
+    }
   }
 
   function isEchoOfActiveSpeech(candidate) {
@@ -1063,7 +1109,9 @@
     rec.continuous = !isMobile;
     rec.interimResults = true;
     rec.maxAlternatives = 1;
-    rec.lang = preferredRecLang();
+    const initLang = preferredRecLang();
+    rec.lang = initLang;
+    state.recActiveLang = initLang;
 
     let recNetworkErrors = 0;
     let recOtherErrors = 0;
@@ -1078,17 +1126,24 @@
       }
     }
 
-    function scheduleRecRestart() {
+    function scheduleRecRestart(customDelayMs = null) {
       if (!(state.micActive || state.wakeWordEnabled)) return;
       if (recNetworkErrors >= MAX_REC_NETWORK_ERRORS || recOtherErrors >= MAX_REC_OTHER_ERRORS) return;
       clearRecRestartTimer();
       const baseDelay = isMobile ? 400 : 250;
       const errCount = Math.max(recNetworkErrors, recOtherErrors);
-      const delay = errCount > 0 ? Math.min(8000, baseDelay * Math.pow(2, errCount + 1)) : baseDelay;
+      const delay = customDelayMs !== null
+        ? customDelayMs
+        : errCount > 0
+          ? Math.min(8000, baseDelay * Math.pow(2, errCount + 1))
+          : baseDelay;
       recRestartTimer = setTimeout(() => {
         recRestartTimer = null;
         if (!(state.micActive || state.wakeWordEnabled)) return;
         if (recNetworkErrors >= MAX_REC_NETWORK_ERRORS || recOtherErrors >= MAX_REC_OTHER_ERRORS) return;
+        const targetLang = preferredRecLang();
+        rec.lang = targetLang;
+        state.recActiveLang = targetLang;
         try {
           rec.start();
         } catch {
@@ -1100,6 +1155,8 @@
     rec.onstart = () => {
       state.gotFinalInTurn = false;
       state.lastInterim = "";
+      state.recRestartingForLang = false;
+      clearInterimWakeTimer();
       addActivity(`Mic active (${rec.lang})`, "evt-ok");
     };
 
@@ -1122,11 +1179,31 @@
           stopSpeaking();
         }
         if (state.micActive || state.wakeArmed) {
+          elInterim.classList.remove("is-wake-preview");
           elInterim.textContent = `“${state.lastInterim}”`;
+        } else if (state.wakeWordEnabled && !state.isSpeaking) {
+          elInterim.classList.add("is-wake-preview");
+          elInterim.textContent = `${rec.lang}: “${state.lastInterim}”`;
+          // On ja-JP Chrome/Android, standalone wake words sometimes linger in interim without isFinal.
+          clearInterimWakeTimer();
+          const wmInterim = matchWakePhrase(state.lastInterim, state.wakeWord);
+          if (wmInterim && wmInterim.remainder === "") {
+            const snap = state.lastInterim;
+            state.interimWakeTimer = setTimeout(() => {
+              state.interimWakeTimer = null;
+              if (!state.wakeWordEnabled || state.micActive || state.wakeArmed || state.gotFinalInTurn) return;
+              if (state.lastInterim !== snap) return;
+              state.gotFinalInTurn = true;
+              state.lastInterim = "";
+              handleRecognizedPhrase(snap);
+            }, 850);
+          }
         }
       }
 
       if (finalChunk.trim()) {
+        clearInterimWakeTimer();
+        elInterim.classList.remove("is-wake-preview");
         state.gotFinalInTurn = true;
         state.lastInterim = "";
         handleRecognizedPhrase(finalChunk.trim());
@@ -1145,6 +1222,7 @@
       }
       if (event.error === "not-allowed" || event.error === "service-not-allowed") {
         clearRecRestartTimer();
+        clearInterimWakeTimer();
         toast("Microphone permission blocked. Allow mic access for this site in browser settings.", "warn");
         state.micActive = false;
         state.wakeWordEnabled = false;
@@ -1154,6 +1232,7 @@
       }
       if (event.error === "audio-capture") {
         clearRecRestartTimer();
+        clearInterimWakeTimer();
         toast("No microphone detected or another app is using it.", "warn");
         state.micActive = false;
         state.wakeWordEnabled = false;
@@ -1164,6 +1243,7 @@
       if (event.error === "network") {
         recNetworkErrors += 1;
         state.micActive = false;
+        clearInterimWakeTimer();
         if (recNetworkErrors >= MAX_REC_NETWORK_ERRORS) {
           clearRecRestartTimer();
           state.wakeWordEnabled = false;
@@ -1180,6 +1260,7 @@
       addActivity(`Voice recognition error: ${event.error}`, "evt-warn");
       if (recOtherErrors >= MAX_REC_OTHER_ERRORS) {
         clearRecRestartTimer();
+        clearInterimWakeTimer();
         state.micActive = false;
         state.wakeWordEnabled = false;
         syncVoiceButtons();
@@ -1191,8 +1272,19 @@
     };
 
     rec.onend = () => {
-      // Mobile browsers sometimes end recognition before emitting isFinal.
-      if (state.micActive && !state.gotFinalInTurn && state.lastInterim) {
+      clearInterimWakeTimer();
+      elInterim.classList.remove("is-wake-preview");
+      if (state.recRestartingForLang) {
+        state.recRestartingForLang = false;
+        state.lastInterim = "";
+        state.gotFinalInTurn = false;
+        if (state.micActive || state.wakeWordEnabled) {
+          scheduleRecRestart(120);
+        }
+        return;
+      }
+      // Mobile (and sometimes desktop ja-JP) browsers end recognition before emitting isFinal.
+      if ((state.micActive || state.wakeWordEnabled || state.wakeArmed) && !state.gotFinalInTurn && state.lastInterim) {
         const captured = state.lastInterim;
         state.lastInterim = "";
         state.gotFinalInTurn = true;
@@ -1232,30 +1324,40 @@
 
   function idleWakeHint() {
     const wake = state.wakeWord || "jarvis";
+    const recLang = preferredRecLang();
     if (isJapaneseActive() && wake.toLowerCase() === "jarvis") {
-      return `Monitoring for “Hey ${wake}” / 「ジャービス」`;
+      return `Monitoring for “Hey ${wake}” / 「ジャービス」 (${recLang})`;
     }
-    return `Monitoring for “Hey ${wake}”`;
+    return `Monitoring for “Hey ${wake}” (${recLang})`;
   }
 
   function matchWakePhrase(phrase, customWakeWord) {
-    const text = String(phrase || "").trim();
-    if (!text) return null;
-    const wake = String(customWakeWord || "jarvis").trim().toLowerCase();
+    const raw = String(phrase || "").normalize("NFKC").trim();
+    if (!raw) return null;
+    const wake = String(customWakeWord || "jarvis").normalize("NFKC").trim().toLowerCase();
     const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-    // 1. Japanese katakana/hiragana aliases when default Jarvis wake word is active
+    // 1. Japanese katakana/hiragana aliases when default Jarvis wake word is active.
+    // Collapse internal spaces/nakaguro dots between kana so "ジャー ビス" / "ジャー・ビス" match cleanly.
+    const jpCompact = raw.replace(/([\u3040-\u30ff])[\s・･]+(?=[\u3040-\u30ff])/g, "$1");
     const jpAliases = wake === "jarvis"
-      ? ["ジャービス", "ジャーヴィス", "ジャビス", "ジャヴィス", "じゃーびす", "じゃびす", "じゃーゔぃす"]
+      ? [
+          "ジャービス", "ジャーヴィス", "ジャビス", "ジャヴィス",
+          "じゃーびす", "じゃーゔぃす", "じゃびす", "じゃゔぃす",
+          "チャービス", "チャーヴィス", "チャビス", "ちゃーびす",
+          "ジェービス", "じぇーびす", "ジャーブス", "ジャーヴス",
+          "ジャブス", "じゃーぶす", "ジャーピス", "チャーピス",
+          "シャービス", "しゃーびす",
+        ]
       : [];
     const customHasNonAscii = /[^\x00-\x7F]/.test(wake);
     const nonAsciiTargets = [...jpAliases, ...(customHasNonAscii ? [wake] : [])];
     if (nonAsciiTargets.length) {
       const jpPattern = new RegExp(
-        `(?:(?:ヘイ|ねえ|ねぇ|おい|オーケー|オッケー|はい|hey|ok|okay)[\\s、,，!！]*)?(?:${nonAsciiTargets.map(esc).join("|")})[\\s、,，。!！?？:：]*(.*)$`,
+        `(?:(?:ヘイ|へい|ねえねえ|ねぇねぇ|ねえ|ねぇ|おーい|おい|あの|もしもし|すみません|すいません|ハロー|はろー|オーケー|オッケー|はい|よし|hey|ok|okay|hi)[\\s、,，!！。]*)?(?:${nonAsciiTargets.map(esc).join("|")})(?:さん|くん|ちゃん|君|様)?[\\s、,，。!！?？:：]*(.*)$`,
         "i",
       );
-      const jm = text.match(jpPattern);
+      const jm = jpCompact.match(jpPattern);
       if (jm) {
         return { matched: jm[0], remainder: (jm[1] || "").trim() };
       }
@@ -1263,10 +1365,10 @@
 
     // 2. Standard ASCII wake word (English & romaji)
     const asciiRegex = new RegExp(
-      `(?:(?:hey|ok|okay|hi)\\s+)?\\b${esc(wake)}\\b[\\s,、，!！?？:：]*(.*)$`,
+      `(?:(?:hey|ok|okay|hi)[\\s,、，!！]+)?\\b${esc(wake)}\\b[\\s,、，。!！?？:：]*(.*)$`,
       "i",
     );
-    const am = text.match(asciiRegex);
+    const am = raw.match(asciiRegex);
     if (am) {
       return { matched: am[0], remainder: (am[1] || "").trim() };
     }
@@ -1275,6 +1377,7 @@
 
   function handleRecognizedPhrase(phrase) {
     const low = phrase.toLowerCase().trim();
+    elInterim.classList.remove("is-wake-preview");
     elInterim.textContent = "";
 
     // Hands-free voice confirmation when an approval dialog is open (English + Japanese).
@@ -1365,7 +1468,9 @@
     if (!rec) return false;
     state.resetRecErrors?.();
     rec.continuous = !isMobile;
-    rec.lang = preferredRecLang();
+    const nextLang = preferredRecLang();
+    rec.lang = nextLang;
+    state.recActiveLang = nextLang;
     if (!isMobile) initMicAnalyser();
     try {
       rec.start();
@@ -1385,6 +1490,9 @@
 
   function stopRecognition() {
     state.clearRecRestartTimer?.();
+    clearInterimWakeTimer();
+    elInterim.classList.remove("is-wake-preview");
+    state.recRestartingForLang = false;
     if (state.recognition) {
       try {
         state.recognition.stop();
@@ -2422,7 +2530,7 @@
         break;
 
       case "user_message":
-        appendUserMessage(msg.text, msg.source || "text");
+        appendUserMessage(msg.text, msg.source || "text", { attachments: Array.isArray(msg.attachments) ? msg.attachments : [] });
         break;
 
       case "agent_event":
@@ -2704,6 +2812,7 @@
       case "REPLY_START":
         state.activeReplyId = evt.reply_id;
         state.activeTextBuffer = "";
+        state.activeSources = [];
         state.spokenLen = 0;
         state.speechQueue = [];
         state.speechQueueActive = false;
@@ -2890,6 +2999,25 @@
             } catch {
               // ignore non-JSON tool output
             }
+          } else if (ok && (tc.name === "web_search" || tc.name === "get_news") && tc.output) {
+            try {
+              const parsed = JSON.parse(tc.output);
+              const items = tc.name === "web_search" ? (parsed?.results || []) : (parsed?.headlines || []);
+              const collected = [];
+              for (const it of items.slice(0, 6)) {
+                const rawUrl = String(it?.url || "").trim();
+                if (/^https?:\/\//i.test(rawUrl)) {
+                  collected.push({
+                    title: String(it?.title || it?.source || rawUrl).trim().slice(0, 90),
+                    url: rawUrl,
+                    source: String(it?.source || "").trim().slice(0, 40),
+                  });
+                }
+              }
+              if (collected.length) state.activeSources = collected;
+            } catch {
+              // ignore non-JSON tool output
+            }
           } else if (ok && tc.name === "calendar_check" && state.turnInitiatedHere) {
             handleCalendarCheck();
           } else if (ok && tc.name === "email_check" && state.turnInitiatedHere) {
@@ -2939,7 +3067,15 @@
 
       case "REPLY_END": {
         const finalSpeech = state.activeTextBuffer.trim();
-        if (finalSpeech) saveChatTurn("assistant", stripLatexMath(stripMarkdownImages(finalSpeech)));
+        const turnSources = Array.isArray(state.activeSources) ? state.activeSources.slice(0, 6) : [];
+        if (state.activeAssistantNode && turnSources.length) {
+          appendSourceChips(state.activeAssistantNode, turnSources);
+        }
+        if (finalSpeech) {
+          saveChatTurn("assistant", stripLatexMath(stripMarkdownImages(finalSpeech)), "text", {
+            sources: turnSources,
+          });
+        }
         const finalImgs = extractMarkdownImages(finalSpeech);
         if (finalImgs.length) showReplyMedia(finalImgs);
         const alreadyStarted = state.spokenLen > 0;
@@ -2950,6 +3086,7 @@
         state.activeAssistantNode = null;
         state.activeTextEl = null;
         state.activeTextBuffer = "";
+        state.activeSources = [];
         state.spokenLen = 0;
         state.cloudFirstChunkSent = false;
         state.turnInitiatedHere = false;
@@ -3050,16 +3187,231 @@
     if (hint) hint.remove();
   }
 
-  function appendUserMessage(text, source = "text", { persist = true } = {}) {
+  function formatFileSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${n} B`;
+  }
+
+  function appendSourceChips(container, sources) {
+    if (!container || !Array.isArray(sources) || !sources.length) return;
+    const old = container.querySelector(".msg-sources");
+    if (old) old.remove();
+    const row = document.createElement("div");
+    row.className = "msg-sources";
+    for (const s of sources.slice(0, 6)) {
+      const href = String(s?.url || "").trim();
+      if (!/^https?:\/\//i.test(href)) continue;
+      const a = document.createElement("a");
+      a.className = "msg-source-chip";
+      a.href = href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      const label = s.source ? `${s.source} · ${s.title}` : s.title;
+      a.textContent = label.slice(0, 64);
+      a.title = s.title || href;
+      row.appendChild(a);
+    }
+    if (row.children.length) container.appendChild(row);
+  }
+
+  function appendAttachmentPills(container, attachments) {
+    if (!container || !Array.isArray(attachments) || !attachments.length) return;
+    const row = document.createElement("div");
+    row.className = "msg-attachments";
+    for (const att of attachments.slice(0, 5)) {
+      if (!att || !att.name) continue;
+      const pill = document.createElement("div");
+      pill.className = "msg-att-pill";
+      const key = `${att.name}:${att.size || 0}`;
+      const thumbUrl = att.previewUrl || state.sentAttachmentPreviews.get(key) || "";
+      if (att.kind === "image" && thumbUrl) {
+        const img = document.createElement("img");
+        img.src = thumbUrl;
+        img.alt = att.name;
+        pill.appendChild(img);
+      }
+      const span = document.createElement("span");
+      span.textContent = att.size ? `${att.name} (${formatFileSize(att.size)})` : att.name;
+      pill.appendChild(span);
+      pill.title = att.summary || att.name;
+      row.appendChild(pill);
+    }
+    if (row.children.length) container.appendChild(row);
+  }
+
+  function renderAttachmentStrip() {
+    if (!elAttachmentStrip) return;
+    elAttachmentStrip.innerHTML = "";
+    const items = state.pendingAttachments;
+    if (!items.length && !state.uploadingAttachments) {
+      elAttachmentStrip.hidden = true;
+      return;
+    }
+    elAttachmentStrip.hidden = false;
+    for (const att of items) {
+      const chip = document.createElement("div");
+      chip.className = `att-chip${att.uploading ? " is-uploading" : ""}`;
+      if (att.kind === "image" && att.previewUrl) {
+        const img = document.createElement("img");
+        img.className = "att-chip-thumb";
+        img.src = att.previewUrl;
+        img.alt = att.name;
+        chip.appendChild(img);
+      } else {
+        const badge = document.createElement("span");
+        badge.className = "att-chip-badge";
+        const ext = (att.name.split(".").pop() || att.kind || "FILE").slice(0, 4).toUpperCase();
+        badge.textContent = ext;
+        chip.appendChild(badge);
+      }
+      const meta = document.createElement("div");
+      meta.className = "att-chip-meta";
+      const nm = document.createElement("span");
+      nm.className = "att-chip-name";
+      nm.textContent = att.name;
+      const sz = document.createElement("span");
+      sz.className = "att-chip-size";
+      sz.textContent = att.uploading ? "Uploading…" : formatFileSize(att.size);
+      meta.appendChild(nm);
+      meta.appendChild(sz);
+      chip.appendChild(meta);
+
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.className = "att-chip-remove";
+      rm.title = "Remove attachment";
+      rm.setAttribute("aria-label", `Remove ${att.name}`);
+      rm.textContent = "×";
+      rm.addEventListener("click", () => removePendingAttachment(att.localId));
+      chip.appendChild(rm);
+      elAttachmentStrip.appendChild(chip);
+    }
+  }
+
+  function removePendingAttachment(localId) {
+    const idx = state.pendingAttachments.findIndex((a) => a.localId === localId);
+    if (idx === -1) return;
+    const [removed] = state.pendingAttachments.splice(idx, 1);
+    if (removed?.id) {
+      fetch(`/api/attachments/${encodeURIComponent(removed.id)}`, { method: "DELETE" }).catch(() => {});
+    }
+    if (removed?.previewUrl && !state.sentAttachmentPreviews.has(`${removed.name}:${removed.size || 0}`)) {
+      URL.revokeObjectURL(removed.previewUrl);
+    }
+    renderAttachmentStrip();
+  }
+
+  function clearPendingAttachments({ deleteRemote = true } = {}) {
+    const old = state.pendingAttachments;
+    state.pendingAttachments = [];
+    for (const att of old) {
+      if (deleteRemote && att?.id) {
+        fetch(`/api/attachments/${encodeURIComponent(att.id)}`, { method: "DELETE" }).catch(() => {});
+      }
+      if (att?.previewUrl && deleteRemote) {
+        URL.revokeObjectURL(att.previewUrl);
+      }
+    }
+    renderAttachmentStrip();
+  }
+
+  async function uploadDraftFiles(fileList) {
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (!files.length) return;
+    if (state.pendingAttachments.length + files.length > 5) {
+      toast("You can attach up to 5 files per message.", "warn");
+      return;
+    }
+    const maxBytes = 8 * 1024 * 1024;
+    const placeholders = [];
+    const form = new FormData();
+    for (const f of files) {
+      if (f.size > maxBytes) {
+        toast(`'${f.name}' exceeds the 8 MB per-file limit.`, "warn");
+        return;
+      }
+      if (f.size <= 0) {
+        toast(`'${f.name}' is empty.`, "warn");
+        return;
+      }
+      form.append("files", f, f.name);
+      const isImg = (f.type || "").startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(f.name || "");
+      const localId = `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const ph = {
+        localId,
+        id: "",
+        name: f.name || "pasted-file",
+        kind: isImg ? "image" : "text",
+        media_type: f.type || "application/octet-stream",
+        size: f.size,
+        previewUrl: isImg ? URL.createObjectURL(f) : "",
+        uploading: true,
+      };
+      placeholders.push(ph);
+      state.pendingAttachments.push(ph);
+    }
+    state.uploadingAttachments += 1;
+    if (elBtnAttach) elBtnAttach.disabled = true;
+    renderAttachmentStrip();
+    try {
+      const res = await fetch("/api/attachments", { method: "POST", body: form });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !Array.isArray(data.attachments)) {
+        throw new Error(data?.error || `Upload failed (HTTP ${res.status}).`);
+      }
+      data.attachments.forEach((meta, i) => {
+        const ph = placeholders[i];
+        if (!ph) return;
+        const idx = state.pendingAttachments.findIndex((a) => a.localId === ph.localId);
+        if (idx === -1) {
+          fetch(`/api/attachments/${encodeURIComponent(meta.id)}`, { method: "DELETE" }).catch(() => {});
+          return;
+        }
+        state.pendingAttachments[idx] = {
+          ...ph,
+          ...meta,
+          uploading: false,
+        };
+      });
+    } catch (err) {
+      for (const ph of placeholders) {
+        const idx = state.pendingAttachments.findIndex((a) => a.localId === ph.localId);
+        if (idx !== -1) state.pendingAttachments.splice(idx, 1);
+        if (ph.previewUrl) URL.revokeObjectURL(ph.previewUrl);
+      }
+      toast(err?.message || "Could not upload attachment.", "warn");
+      addActivity(`Attachment upload failed: ${err?.message || err}`, "evt-warn");
+    } finally {
+      state.uploadingAttachments = Math.max(0, state.uploadingAttachments - 1);
+      if (elBtnAttach && !state.uploadingAttachments) elBtnAttach.disabled = false;
+      renderAttachmentStrip();
+    }
+  }
+
+  function appendUserMessage(text, source = "text", { persist = true, attachments = [] } = {}) {
     removeWelcome();
     const wrap = document.createElement("div");
     wrap.className = "msg-entry";
     const tag = source === "voice" ? "YOU · VOICE" : "YOU";
     wrap.innerHTML = `<div class="msg-header"><span class="msg-role-user">${tag}</span><span class="msg-time">${timeLabel()}</span></div><div class="msg-text"></div>`;
     wrap.querySelector(".msg-text").textContent = text;
+    if (Array.isArray(attachments) && attachments.length) {
+      appendAttachmentPills(wrap, attachments);
+    }
     elTranscript.appendChild(wrap);
     scrollTranscript();
-    if (persist) saveChatTurn("user", text, source);
+    if (persist) {
+      const compactAtts = (Array.isArray(attachments) ? attachments : []).map((a) => ({
+        name: String(a.name || "file"),
+        kind: String(a.kind || "text"),
+        media_type: String(a.media_type || ""),
+        size: Number(a.size) || 0,
+        summary: String(a.summary || ""),
+      }));
+      saveChatTurn("user", text, source, { attachments: compactAtts });
+    }
   }
 
   function createAssistantNode() {
@@ -3093,10 +3445,12 @@
     state.activeAssistantNode = null;
     state.activeTextEl = null;
     state.activeTextBuffer = "";
+    state.activeSources = [];
     state.spokenLen = 0;
     state.cloudFirstChunkSent = false;
     state.turnInitiatedHere = false;
     state.activeTools.clear();
+    clearPendingAttachments({ deleteRemote: true });
     hideConfirmation();
     clearPendingMedia();
     stopSpeaking();
@@ -3109,35 +3463,60 @@
   }
 
   function sendUserMessage(rawText, source = "text") {
-    const text = (rawText || "").trim();
-    if (!text) return;
+    const raw = (rawText || "").trim();
+    if (state.uploadingAttachments > 0) {
+      toast("Waiting for file upload to finish…", "warn");
+      return;
+    }
+    const readyAtts = state.pendingAttachments.filter((a) => a.id && !a.uploading);
+    if (!raw && !readyAtts.length) return;
+    const text = raw || "Please analyze the attached file(s).";
 
-    // Handy slash commands
-    if (text === "/clear") {
-      resetSessionLocalState("Started a fresh session.");
-      return;
-    }
-    if (text === "/help") {
-      appendSystemNote(
-        "Voice: click orb or press Space. Wake word: toggle WAKE. Interrupt: Esc. Slash commands: /clear, /help, /settings.",
-      );
-      return;
-    }
-    if (text === "/settings") {
-      openSettings();
-      return;
+    // Handy slash commands (only when no attachments)
+    if (!readyAtts.length) {
+      if (text === "/clear") {
+        resetSessionLocalState("Started a fresh session.");
+        return;
+      }
+      if (text === "/help") {
+        appendSystemNote(
+          "Voice: click orb or press Space. Wake word: toggle WAKE. Files: click paperclip, drag & drop, or paste images. Interrupt: Esc. Slash commands: /clear, /help, /settings.",
+        );
+        return;
+      }
+      if (text === "/settings") {
+        openSettings();
+        return;
+      }
     }
 
     stopSpeaking();
     unlockSpeechSynthesis();
     if (!state.wsConnected || !state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      if (readyAtts.length) {
+        toast("Offline — please wait to reconnect before sending attached files.", "warn");
+        return;
+      }
       enqueueOfflinePrompt(text, source);
       appendSystemNote(`Queued while offline: ${text}`);
       toast("Offline — message queued and will send when reconnected.", "warn");
       addActivity("Queued message while offline", "evt-warn");
       return;
     }
-    state.turnInitiatedHere = Boolean(wsSend({ type: "message", text, source }));
+    for (const a of readyAtts) {
+      if (a.kind === "image" && a.previewUrl) {
+        state.sentAttachmentPreviews.set(`${a.name}:${a.size || 0}`, a.previewUrl);
+      }
+    }
+    const attachmentIds = readyAtts.map((a) => a.id);
+    const payload = attachmentIds.length
+      ? { type: "message", text, source, attachment_ids: attachmentIds }
+      : { type: "message", text, source };
+    const sent = Boolean(wsSend(payload));
+    state.turnInitiatedHere = sent;
+    if (sent && readyAtts.length) {
+      clearPendingAttachments({ deleteRemote: false });
+    }
   }
 
   // ------------------------------------------------------------------
@@ -3504,7 +3883,7 @@
     const elVoicePreset = $("cfg-voice-preset");
     if (elVoiceLang) elVoiceLang.value = state.voiceLanguage || "auto";
     if (elVoicePreset) elVoicePreset.value = state.voicePreset || "jarvis";
-    if (state.recognition) state.recognition.lang = preferredRecLang();
+    syncRecognitionLanguage();
     loadVoices();
     setConfigFieldIfClean("cfg-wake-word", cfg.wake_word || "jarvis");
     setConfigFieldIfClean("cfg-user-name", cfg.user_name || "Sir");
@@ -3621,9 +4000,66 @@
     e.preventDefault();
     unlockSpeechSynthesis();
     const val = elInputCmd.value.trim();
-    if (!val) return;
+    if (!val && !state.pendingAttachments.length) return;
+    if (state.uploadingAttachments > 0) {
+      toast("Waiting for file upload to finish…", "warn");
+      return;
+    }
     elInputCmd.value = "";
     sendUserMessage(val, "text");
+  });
+
+  if (elBtnAttach && elInputFileAttach) {
+    elBtnAttach.addEventListener("click", () => {
+      elInputFileAttach.value = "";
+      elInputFileAttach.click();
+    });
+    elInputFileAttach.addEventListener("change", () => {
+      if (elInputFileAttach.files?.length) {
+        uploadDraftFiles(elInputFileAttach.files);
+      }
+      elInputFileAttach.value = "";
+    });
+  }
+
+  if (elInputCmd) {
+    elInputCmd.addEventListener("paste", (e) => {
+      const files = Array.from(e.clipboardData?.items || [])
+        .filter((item) => item.kind === "file")
+        .map((item) => item.getAsFile())
+        .filter(Boolean);
+      if (files.length) {
+        e.preventDefault();
+        uploadDraftFiles(files);
+      }
+    });
+  }
+
+  let dragDepth = 0;
+  const hasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes("Files");
+  document.addEventListener("dragenter", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth += 1;
+    if (elDropOverlay) elDropOverlay.hidden = false;
+  });
+  document.addEventListener("dragover", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+  });
+  document.addEventListener("dragleave", (e) => {
+    if (!hasFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0 && elDropOverlay) elDropOverlay.hidden = true;
+  });
+  document.addEventListener("drop", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    if (elDropOverlay) elDropOverlay.hidden = true;
+    if (e.dataTransfer?.files?.length) {
+      uploadDraftFiles(e.dataTransfer.files);
+    }
   });
 
   document.addEventListener("click", (e) => {
@@ -3801,7 +4237,7 @@
     } else if (state.uiMode !== "anime" && lowLang !== "auto" && !lowLang.startsWith("ja")) {
       localStorage.setItem("jarvis_jarvis_lang", state.voiceLanguage);
     }
-    if (state.recognition) state.recognition.lang = preferredRecLang();
+    syncRecognitionLanguage();
     if (state.hudState === "idle" && state.wakeWordEnabled) {
       setHudState("idle", idleWakeHint());
     }
@@ -4371,7 +4807,7 @@
       localStorage.setItem("jarvis_jarvis_lang", nextLanguage);
     }
     if ($("cfg-voice-language")) $("cfg-voice-language").value = nextLanguage;
-    if (state.recognition) state.recognition.lang = preferredRecLang();
+    syncRecognitionLanguage();
 
     const def = VOICE_PRESET_DEFAULTS[nextPreset] || VOICE_PRESET_DEFAULTS.jarvis;
     state.speechRate = def.rate;
@@ -4931,16 +5367,21 @@
     }
   }
 
-  function saveChatTurn(role, text, source = "text") {
+  function saveChatTurn(role, text, source = "text", meta = {}) {
     const clean = String(text || "").trim();
-    if (!clean) return;
+    const atts = Array.isArray(meta?.attachments) ? meta.attachments.slice(0, 5) : [];
+    const sources = Array.isArray(meta?.sources) ? meta.sources.slice(0, 6) : [];
+    if (!clean && !atts.length) return;
     const hist = loadChatHistory();
-    hist.push({
+    const entry = {
       role: role === "assistant" ? "assistant" : "user",
       text: clean.slice(0, 4000),
       source: String(source || "text"),
       ts: timeLabel(),
-    });
+    };
+    if (atts.length) entry.attachments = atts;
+    if (sources.length) entry.sources = sources;
+    hist.push(entry);
     try {
       localStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify(hist.slice(-30)));
     } catch {
@@ -4961,13 +5402,19 @@
     if (!hist.length || !elTranscript) return;
     removeWelcome();
     for (const item of hist) {
-      if (!item || !item.text) continue;
+      if (!item || (!item.text && !(Array.isArray(item.attachments) && item.attachments.length))) continue;
       if (item.role === "user") {
-        appendUserMessage(item.text, item.source || "text", { persist: false });
+        appendUserMessage(item.text || "", item.source || "text", {
+          persist: false,
+          attachments: Array.isArray(item.attachments) ? item.attachments : [],
+        });
       } else {
         const node = createAssistantNode();
         const textEl = node.querySelector(".msg-text");
-        if (textEl) textEl.textContent = stripLatexMath(stripMarkdownImages(item.text));
+        if (textEl) textEl.textContent = stripLatexMath(stripMarkdownImages(item.text || ""));
+        if (Array.isArray(item.sources) && item.sources.length) {
+          appendSourceChips(node, item.sources);
+        }
         const timeEl = node.querySelector(".msg-time");
         if (timeEl && item.ts) timeEl.textContent = item.ts;
       }
