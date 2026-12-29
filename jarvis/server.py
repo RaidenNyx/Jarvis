@@ -722,13 +722,22 @@ def create_app(
             apks = []
             if downloads_dir.is_dir():
                 for p in downloads_dir.glob("*.apk"):
+                    if p.name == "latest.apk" or ".." in p.name or not re.fullmatch(r"[A-Za-z0-9._-]+\.apk", p.name):
+                        continue
+                    resolved = p.resolve()
+                    if resolved.parent != downloads_dir or not resolved.is_file():
+                        continue
                     ver_m = re.search(r"(\d+)\.(\d+)\.(\d+)", p.name)
                     ver = tuple(int(g) for g in ver_m.groups()) if ver_m else (0, 0, 0)
-                    apks.append((ver, p.stat().st_mtime, p.name))
+                    apks.append((ver, resolved.stat().st_mtime, p.name))
             if not apks:
                 return JSONResponse({"error": "No APK available."}, status_code=404)
             apks.sort(reverse=True)
-            return RedirectResponse(url=f"/download/{apks[0][2]}", status_code=302)
+            return RedirectResponse(
+                url=f"/download/{apks[0][2]}",
+                status_code=302,
+                headers={"Cache-Control": "no-cache, must-revalidate"},
+            )
         if not re.fullmatch(r"[A-Za-z0-9._-]+\.apk", filename) or ".." in filename:
             return JSONResponse({"error": "File not found."}, status_code=404)
         target = (downloads_dir / filename).resolve()

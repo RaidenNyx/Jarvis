@@ -35,20 +35,22 @@ async function main() {
       assert.ok(await page.locator(sel).count(), `Missing ${sel}`);
     }
     await page.click("#btn-close-settings");
+    await page.waitForSelector("#settings-drawer[hidden]", { state: "attached" });
 
     // Verify Systems drawer Studio Library exists
     await page.click("#btn-drawer-systems");
     await page.waitForSelector("#drawer-systems:not([hidden])");
     assert.ok(await page.locator("#studio-library-list").count(), "Missing #studio-library-list");
     await page.click("#btn-close-systems");
+    await page.waitForSelector("#drawer-systems[hidden]", { state: "attached" });
 
-    // Verify attachment upload flow
+    // Verify attachment upload flow completes (not just optimistic placeholder)
     await page.setInputFiles("#input-file-attach", {
       name: "hello.txt",
       mimeType: "text/plain",
       buffer: Buffer.from("Hello from Playwright E2E"),
     });
-    await page.waitForSelector("#attachment-strip .att-chip", { timeout: 5000 });
+    await page.waitForSelector("#attachment-strip .att-chip:not(.is-uploading)", { timeout: 10000 });
 
     // Verify Live voice pill exists
     assert.ok(await page.locator("#btn-live-voice").count(), "Missing #btn-live-voice");

@@ -18,6 +18,7 @@ from starlette.testclient import TestClient
 from jarvis.companion import CompanionBridge, execute_companion_action
 from jarvis.config import JarvisConfig
 from jarvis.music_studio import GeneratedTrack
+import jarvis.server as jarvis_server
 from jarvis.server import create_app
 from jarvis.store import JarvisStore
 from jarvis.tools import AssistantServices, TimerManager, build_toolkit
@@ -45,14 +46,39 @@ def test_security_headers_and_strict_csp(tmp_path: Path) -> None:
         assert "microphone=(self)" in r.headers.get("permissions-policy", "")
 
 
-def test_download_latest_apk_redirect(tmp_path: Path) -> None:
+def test_download_latest_apk_redirect(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_web = tmp_path / "web"
+    dl_dir = fake_web / "downloads"
+    dl_dir.mkdir(parents=True)
+    monkeypatch.setattr(jarvis_server, "WEB_DIR", fake_web)
+
     cfg = JarvisConfig(workspace_dir=tmp_path, data_dir=tmp_path / "data", env_file_path=tmp_path / ".env")
     app = create_app(cfg)
     with TestClient(app) as client:
+        # Empty downloads directory returns 404
+        assert client.get("/download/latest.apk", follow_redirects=False).status_code == 404
+
+        # Populate APKs including double-digit minor version, a directory, and a self-named file
+        (dl_dir / "jarvis-v1.4.9.apk").write_bytes(b"apk-149")
+        (dl_dir / "jarvis-v1.5.0.apk").write_bytes(b"apk-150")
+        (dl_dir / "jarvis-v1.10.0.apk").write_bytes(b"apk-1100")
+        (dl_dir / "latest.apk").write_bytes(b"should-be-ignored")
+        (dl_dir / "jarvis-v9.9.9.apk").mkdir()
+
         r = client.get("/download/latest.apk", follow_redirects=False)
         assert r.status_code == 302
-        assert r.headers["location"].endswith(".apk")
-        assert "jarvis-v1.5.0.apk" in r.headers["location"]
+        assert r.headers["location"] == "/download/jarvis-v1.10.0.apk"
+        assert "no-cache" in r.headers.get("cache-control", "")
+
+        followed = client.get("/download/latest.apk", follow_redirects=True)
+        assert followed.status_code == 200
+        assert followed.content == b"apk-1100"
+        assert followed.headers.get("content-type", "").startswith("application/vnd.android.package-archive")
+        assert 'filename="jarvis-v1.10.0.apk"' in followed.headers.get("content-disposition", "")
+
+        assert client.get("/download/jarvis-v9.9.9.apk").status_code == 404
+        assert client.get("/download/not-an-apk.txt").status_code == 404
+        assert client.get("/download/..%2Fsecret.apk").status_code == 404
 
 
 def test_persistent_music_library_survives_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
