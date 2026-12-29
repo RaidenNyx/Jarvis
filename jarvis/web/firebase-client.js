@@ -16,9 +16,11 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getFirestore,
   onSnapshot,
   query,
+  setDoc,
   updateDoc,
   where,
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
@@ -513,6 +515,45 @@ window.JarvisCloud = {
       return true;
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `reminders/${id}`);
+    }
+  },
+  async saveKeyVault(bundleJsonString) {
+    const user = await requireUser();
+    if (!user) return false;
+    const bundle = String(bundleJsonString || "").trim();
+    if (!bundle || bundle.length > 16000) {
+      throw new Error("Encrypted vault bundle is empty or exceeds the 16 KB limit.");
+    }
+    try {
+      await setDoc(doc(db, "keyVaults", user.uid), {
+        ownerId: user.uid,
+        bundle,
+        updatedAt: nowIso(),
+      });
+      return true;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `keyVaults/${user.uid}`);
+    }
+  },
+  async loadKeyVault() {
+    const user = await requireUser();
+    if (!user) return null;
+    try {
+      const snap = await getDoc(doc(db, "keyVaults", user.uid));
+      if (!snap.exists()) return null;
+      return snap.data() || null;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, `keyVaults/${user.uid}`);
+    }
+  },
+  async deleteKeyVault() {
+    const user = await requireUser();
+    if (!user) return false;
+    try {
+      await deleteDoc(doc(db, "keyVaults", user.uid));
+      return true;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `keyVaults/${user.uid}`);
     }
   },
 };

@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+JP:wght@400;500;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=30" />
+  <link rel="stylesheet" href="/static/styles.css?v=32" />
 </head>
 <body>
   <div class="hud-backdrop" aria-hidden="true"></div>
@@ -144,6 +144,7 @@
 
           <div id="music-embed-wrap" class="music-embed-wrap" hidden>
             <div id="yt-player-host"></div>
+            <div id="spotify-embed-host" class="spotify-embed-host" hidden></div>
             <iframe
               id="spotify-embed-frame"
               class="spotify-embed"
@@ -155,7 +156,7 @@
           </div>
 
           <div id="music-progress-section" class="music-progress-section">
-            <div id="music-progress-wrap" class="music-progress-wrap" role="progressbar" aria-label="Playback progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="music-progress-wrap" class="music-progress-wrap" role="slider" tabindex="0" aria-label="Playback progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
               <div id="music-progress-fill" class="music-progress-fill"></div>
             </div>
             <div class="music-times">
@@ -298,6 +299,11 @@
                 <span>VOICE</span>
               </button>
 
+              <button id="btn-live-voice" class="dock-pill dock-live" type="button" title="Toggle low-latency Gemini Live bidirectional voice (requires Gemini API key)" aria-pressed="false">
+                <span class="dock-indicator"></span>
+                <span>LIVE</span>
+              </button>
+
               <button id="btn-interrupt" class="dock-pill dock-danger" type="button" title="Interrupt speech or active task (Esc)" hidden disabled>
                 <span>STOP</span>
               </button>
@@ -396,6 +402,16 @@
         </form>
         <div id="reminders-list" class="item-list">
           <p class="empty-hint">All clear — no pending reminders</p>
+        </div>
+      </section>
+
+      <section class="panel-block" aria-labelledby="heading-studio-lib">
+        <div class="panel-head">
+          <h3 id="heading-studio-lib" class="panel-title">STUDIO LIBRARY</h3>
+          <button id="btn-refresh-studio-library" class="mini-chip" type="button">REFRESH</button>
+        </div>
+        <div id="studio-library-list" class="item-list">
+          <p class="empty-hint">Generated Lyria tracks are saved here.</p>
         </div>
       </section>
     </div>
@@ -715,6 +731,34 @@
 
       <div class="divider"></div>
 
+      <div class="field-group">
+        <div class="field-label">
+          <span>Background Push Alerts (Reminders)</span>
+          <div class="inline-chip-actions">
+            <button id="btn-push-test" class="mini-chip" type="button" hidden>TEST</button>
+            <button id="btn-push-toggle" class="mini-chip" type="button">ENABLE PUSH</button>
+          </div>
+        </div>
+        <small id="cfg-push-status" class="field-hint">Get due reminder notifications even when the HUD tab is closed (VAPID Web Push).</small>
+      </div>
+
+      <div class="field-group">
+        <div class="field-label">
+          <span>Desktop Companion Agent (PC / Mac / Linux)</span>
+          <div class="inline-chip-actions">
+            <button id="btn-companion-revoke" class="mini-chip danger" type="button" hidden>REVOKE</button>
+            <button id="btn-companion-pair" class="mini-chip" type="button">PAIR PC</button>
+          </div>
+        </div>
+        <small id="cfg-companion-status" class="field-hint">Run the lightweight companion daemon on your computer to launch apps, control media, read clipboard, or inspect files safely.</small>
+        <div id="companion-cmd-wrap" class="copy-uri-row" hidden>
+          <code id="companion-cmd-code" class="uri-code"></code>
+          <button id="btn-copy-companion-cmd" class="mini-chip" type="button">COPY</button>
+        </div>
+      </div>
+
+      <div class="divider"></div>
+
       <label class="check-row">
         <input id="cfg-auto-listen" type="checkbox" />
         <span>Auto-listen for follow-up after Jarvis finishes speaking</span>
@@ -722,7 +766,7 @@
 
       <label class="check-row">
         <input id="cfg-remember-keys" type="checkbox" checked />
-        <span>Remember API keys on this device (auto-restore after restart)</span>
+        <span>Remember API keys on this device (stored in browser storage — disable on shared devices)</span>
       </label>
 
       <label class="check-row">
@@ -744,6 +788,17 @@
           <button id="btn-export-enc-keys" class="action-btn btn-secondary full-width" type="button">BACKUP KEYS (ENC)</button>
           <button id="btn-import-enc-keys" class="action-btn btn-secondary full-width" type="button">RESTORE KEYS (ENC)</button>
           <input id="input-import-enc-keys" type="file" accept="application/json,.json" hidden />
+        </div>
+        <div class="field-group vault-group">
+          <div class="field-label">
+            <span>Encrypted Cloud Key Vault (Zero-Knowledge)</span>
+            <button id="btn-vault-delete" class="mini-chip danger" type="button" hidden>DELETE</button>
+          </div>
+          <div class="field-row">
+            <button id="btn-vault-save" class="action-btn btn-secondary full-width" type="button">SAVE TO VAULT</button>
+            <button id="btn-vault-load" class="action-btn btn-secondary full-width" type="button">UNLOCK VAULT</button>
+          </div>
+          <small id="cfg-vault-status" class="field-hint">Sign in with Google to sync passphrase-encrypted API keys across phone &amp; PC via Firestore.</small>
         </div>
       </div>
     </form>
@@ -830,16 +885,10 @@
 
   <div id="toast-stack" class="toast-stack" aria-live="assertive"></div>
 
-  <script type="module" src="/static/firebase-client.js?v=23"></script>
-  <script src="/static/music-player.js?v=20"></script>
+  <script type="module" src="/static/firebase-client.js?v=24"></script>
+  <script src="/static/music-player.js?v=22"></script>
   <script src="/static/video-player.js?v=24"></script>
-  <script src="/static/app.js?v=39"></script>
-  <script>
-    if ("serviceWorker" in navigator) {
-      window.addEventListener("load", () => {
-        navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
-      });
-    }
-  </script>
+  <script src="/static/live-voice.js?v=1"></script>
+  <script src="/static/app.js?v=41"></script>
 </body>
 </html>

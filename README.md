@@ -8,17 +8,17 @@
 
 <p>
   <a href="https://jarvis-hud.cloud.run"><img src="https://img.shields.io/badge/LIVE_DEMO-jarvis--hud.cloud.run-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=38daf8" alt="Live Demo" /></a>
-  <a href="https://jarvis-hud.cloud.run/download/jarvis-v1.4.9.apk"><img src="https://img.shields.io/badge/ANDROID_APK-v1.4.9-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Download Android APK" /></a>
-  <a href="https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.12"><img src="https://img.shields.io/badge/RELEASE-v1.4.12-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Release v1.4.12" /></a>
+  <a href="https://jarvis-hud.cloud.run/download/jarvis-v1.5.0.apk"><img src="https://img.shields.io/badge/ANDROID_APK-v1.5.0-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Download Android APK" /></a>
+  <a href="https://github.com/RaidenNyx/Jarvis/releases/tag/v1.5.0"><img src="https://img.shields.io/badge/RELEASE-v1.5.0-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="Release v1.5.0" /></a>
   <img src="https://img.shields.io/badge/PYTHON-3.12%2B-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=38daf8" alt="Python 3.12+" />
   <img src="https://img.shields.io/badge/AGENTSCOPE-2.0-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=5ee7ff" alt="AgentScope 2.0" />
   <img src="https://img.shields.io/badge/CLOUD_RUN-LIVE-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=f2a93b" alt="Google Cloud Run" />
-  <img src="https://img.shields.io/badge/TESTS-45_PASSED-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="45 Tests Passing" />
+  <img src="https://img.shields.io/badge/TESTS-64_PASSED-0a1926?style=for-the-badge&amp;labelColor=050d14&amp;color=2de1a6" alt="64 Tests Passing" />
 </p>
 
 <p>
   <a href="https://jarvis-hud.cloud.run"><strong>Live Demo</strong></a> ·
-  <a href="https://jarvis-hud.cloud.run/download/jarvis-v1.4.9.apk"><strong>Android APK</strong></a> ·
+  <a href="https://jarvis-hud.cloud.run/download/jarvis-v1.5.0.apk"><strong>Android APK</strong></a> ·
   <a href="#capabilities">Capabilities</a> ·
   <a href="#voice--media-commands">Commands</a> ·
   <a href="#quick-start">Quick Start</a> ·
@@ -29,8 +29,8 @@
 
 <p>
   A voice-enabled personal AI assistant with dual-mode <strong>Classic J.A.R.V.I.S. &amp; Anime Sakura OS</strong> HUD themes powered by <strong>AgentScope 2.0</strong>.<br />
-  Runs locally or on <strong>Google Cloud Run</strong> with real-time WebSocket streaming, <strong>Edge Neural, Gemini, OpenAI &amp; DashScope 18-language TTS voices</strong> (with automatic JA ↔ EN mode switching), an inbuilt <strong>YouTube &amp; Spotify</strong> music player,<br />
-  a minimizable/maximizable <strong>YouTube video player</strong>, zero-key news, weather &amp; image search, safe website/app launchers, <strong>Firebase Auth + Firestore</strong> sync, and an offline <strong>Local Command Mode</strong>.
+  Runs locally or on <strong>Google Cloud Run</strong> with real-time WebSocket streaming, <strong>Gemini Live bidirectional voice</strong>, <strong>Edge Neural, Gemini, OpenAI &amp; DashScope 18-language TTS voices</strong>, <strong>Lyria 4 persistent Music Studio</strong>, <strong>YouTube &amp; Spotify Embed Controller API</strong>,<br />
+  background <strong>VAPID Web Push</strong> reminders, an optional <strong>Desktop Companion Agent</strong>, strict CSP security headers, <strong>Firebase Auth + Firestore</strong> (with zero-knowledge encrypted key vault), and offline <strong>Local Command Mode</strong>.
 </p>
 
 </div>
@@ -147,9 +147,9 @@ uv run jarvis --port 8080 --no-browser
 uv run jarvis --cli
 ```
 
-> **Android App (TWA)**: Download the signed APK directly at [`jarvis-v1.4.9.apk`](https://jarvis-hud.cloud.run/download/jarvis-v1.4.9.apk) (`com.raidennyx.jarvis`, Digital Asset Links verified, launcher shortcuts included) and allow **Install unknown apps** when prompted. Live web updates appear automatically without reinstalling.
+> **Android App (TWA)**: Download the signed APK directly at [`jarvis-v1.5.0.apk`](https://jarvis-hud.cloud.run/download/jarvis-v1.5.0.apk) (or [`/download/latest.apk`](https://jarvis-hud.cloud.run/download/latest.apk), `com.raidennyx.jarvis`, Digital Asset Links verified, launcher shortcuts included) and allow **Install unknown apps** when prompted. Live web updates appear automatically without reinstalling.
 >
-> **Voice & local PC tip**: Use Chrome, Edge, or Safari for built-in Web Speech recognition (`SpeechRecognition`). On mobile, tap the orb for push-to-talk (mobile browsers restrict continuous wake-word listening). Direct launching of raw desktop apps (Calculator, Notepad, File Explorer, Settings) requires running `uv run python main.py` locally; on `jarvis-hud.cloud.run`, websites and apps with URI schemes open via new tabs and one-tap deep-link pills.
+> **Voice & local PC tip**: Use Chrome, Edge, or Safari for built-in Web Speech recognition (`SpeechRecognition`), or click **`LIVE`** for bidirectional Gemini Live voice with barge-in. To launch raw desktop apps, control system media, read clipboard, or inspect files from the hosted HUD, open **Settings → Desktop Companion Agent**, click **PAIR PC**, and run the printed `python -m jarvis.companion --server ... --token ...` command locally.
 
 <img src="assets/jarvis-divider.svg" width="100%" alt="" />
 
@@ -248,7 +248,8 @@ jarvis/
 
 | Version | Highlights |
 | --- | --- |
-| [**v1.4.12**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.12) *(Latest)* | Fixed Google Flow Music launcher UX: surfaced dismissible **`#live-studio-card`** directly on the main HUD (not only inside Archive), replaced racing `<a href>` + async clipboard write with synchronous `execCommand("copy")` **before** opening `https://flowmusic.google/` (with Clipboard API fallback), persisted `jarvis_last_flow_prompt` so Settings **OPEN FLOW MUSIC** copies your last prompt, made Jarvis replies/tool notes honest about manual paste (no public API/URL auto-fill), and broadened Flow Music local fallback matchers while guarding troubleshooting questions *(auto-loaded by `v1.4.9` APK, 50 tests passing)* |
+| [**v1.5.0**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.5.0) *(Latest)* | **Major Platform Upgrade + Full Audit Fix Rollup**: Added bidirectional **Gemini Live Voice** (`/ws/live` proxy + `live-voice.js` + `LIVE` dock toggle with instant barge-in), **Persistent Music Library** (`JarvisStore` disk/SQLite + optional `JARVIS_MUSIC_GCS_BUCKET` + Systems drawer Studio Library), real **RFC 8291/8292 VAPID Web Push** reminder alerts (`jarvis/web_push.py` + `sw.js`), **Local Desktop Companion Agent** (`python -m jarvis.companion`, SHA-256 hashed pairing, allowlisted PC app/media/clipboard/file/screenshot RPCs with approval gating), **Spotify Embed IFrame Controller API** (real progress, pause/resume, seek, auto-advance), **Strict CSP &amp; Security Headers** (zero `unsafe-inline` in `script-src`), **GitHub Actions CI + Playwright E2E** (`.github/workflows/ci.yml`), **Zero-Knowledge Firestore Key Vault** (`keyVaults/{uid}` rules + PBKDF2/AES-GCM), **`/download/latest.apk`** redirect with superseded APKs pruned, plus all 22 security/voice/math/wake/sync audit fixes (`validate_public_url` SSRF guards, bounded chunked uploads, DOCX zip-bomb cap, UTF-8 boundary fix, CJK echo 2-grams, nested LaTeX, per-provider key restore, turn-gated offline queue) *(`v1.5.0` APK, 64 tests passing)* |
+| [**v1.4.12**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.12) | Fixed Google Flow Music launcher UX: surfaced dismissible **`#live-studio-card`** directly on the main HUD (not only inside Archive), replaced racing `<a href>` + async clipboard write with synchronous `execCommand("copy")` **before** opening `https://flowmusic.google/` (with Clipboard API fallback), persisted `jarvis_last_flow_prompt` so Settings **OPEN FLOW MUSIC** copies your last prompt, made Jarvis replies/tool notes honest about manual paste (no public API/URL auto-fill), and broadened Flow Music local fallback matchers while guarding troubleshooting questions *(auto-loaded by `v1.4.9` APK, 50 tests passing)* |
 | [**v1.4.11**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.11) | Added **Lyria 4 Music Studio** (`jarvis/music_studio.py`, `lyria-4`/`lyria-3.5`/`lyria-3-clip-preview` via Gemini `v1beta/interactions` with multi-turn `previous_interaction_id` edits, MP3/WAV output, optional image/instrumental audio references, HTTP `206` Range streaming &amp; `?download=1` downloads) plus one-tap **Open in Flow Music** launcher (`https://flowmusic.google/`) for free daily credits, `generate_music`/`edit_music`/`open_flow_music` tools &amp; local fallback routing, native HTML5 `<audio>` player controls (`DL`, `LYRICS`, `REMIX`, `FLOW`), dual-theme Archive song &amp; launcher cards, and Settings model selector *(auto-loaded by `v1.4.9` APK, 50 tests passing)* |
 | [**v1.4.10**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.10) | Fixed Japanese wake word detection (`ja-JP` in Anime Mode `auto`, restart active mic on language/mode change, capture `lastInterim` in wake/armed mode, 850 ms interim trigger + live heard preview, `NFKC` + kana separator collapse + expanded ASR aliases/prefixes &amp; honorific stripping), upgraded web search (Tavily `include_answer`/`topic="news"`, parallel zero-key Wikipedia extracts incl. JP shinjitai + locale-aware Google News RSS + HN Algolia + Stack Overflow + DuckDuckGo Instant, JP search triggers, clickable Archive source chips), and added full file &amp; image attachments (paperclip, drag-and-drop, paste, images/audio `DataBlock`, pure-Python DOCX/PDF/code/text extraction, `POST/DELETE /api/attachments`, Local Mode summaries, Archive pills) *(auto-loaded by `v1.4.9` APK, 45 tests passing)* |
 | [**v1.4.9**](https://github.com/RaidenNyx/Jarvis/releases/tag/v1.4.9) | Full-repo High/Medium/Low bug-fix release: off-loop DashScope TTS (`Parameters(voice=...)`), Gemini `2.5-pro` thinking budget &amp; UUID signature guards, AgentScope confirm lock/partial-confirm/dangling-call cleanup, `.env` rollback &amp; `JARVIS_MODEL` unset, SQLite `LIKE` escape &amp; locked session saves, idle-safe session eviction, WS `Set-Cookie`, deferred timer/reminder pops, STT 10 MB cap, scheme-aware origin &amp; `/static/downloads/` block, SSRF CGNAT &amp; URL/math/due-date/YouTube-ID hardening, Local Mode collision &amp; `cancel timer` fixes, deny-first voice confirm, Firebase `jarvis-cloud-ready` + `reauthenticateWithPopup` + sign-out memory clear, YouTube Liked Songs &amp; SDK/async races, code-safe LaTeX stripping, `sw.js` HTTP `200`/`waitUntil`, monochrome TWA notification icon &amp; `.debug`-safe shortcuts (`v1.4.9` APK, 41 tests passing) |

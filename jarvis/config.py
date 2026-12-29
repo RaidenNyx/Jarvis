@@ -538,8 +538,24 @@ class JarvisConfig(BaseModel):
             else:
                 unset.append("JARVIS_MODEL")
 
+        def _validate_endpoint_url(raw_url: str, field_label: str) -> str:
+            import os as _os
+            from urllib.parse import urlparse as _urlparse
+
+            parsed = _urlparse(raw_url)
+            if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+                raise ValueError(f"{field_label} must be a valid http:// or https:// URL.")
+            is_cloud = bool(_os.getenv("K_SERVICE")) or _os.getenv("JARVIS_MULTI_USER", "").strip().lower() in ("1", "true", "yes")
+            if is_cloud:
+                from .tools import validate_public_url
+
+                validate_public_url(raw_url)
+            return raw_url
+
         if "openai_base_url" in updates:
             val = _sanitize_env_value(str(updates["openai_base_url"] or ""))
+            if val:
+                val = _validate_endpoint_url(val, "OpenAI Base URL")
             self.openai_base_url = val or None
             if val:
                 env_changes["OPENAI_BASE_URL"] = val
@@ -548,6 +564,8 @@ class JarvisConfig(BaseModel):
 
         if "ollama_host" in updates:
             val = _sanitize_env_value(str(updates["ollama_host"] or ""))
+            if val:
+                val = _validate_endpoint_url(val, "Ollama Host")
             self.ollama_host = val or None
             if val:
                 env_changes["OLLAMA_HOST"] = val

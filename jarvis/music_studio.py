@@ -122,6 +122,33 @@ def derive_track_title(prompt: str, lyrics: str = "") -> str:
     return "Untitled Lyria Track"
 
 
+def record_public_dict(rec: dict[str, Any]) -> dict[str, Any]:
+    """Format a persisted music_tracks row/record for the HUD API."""
+    track_id = str(rec.get("id") or "")
+    model = str(rec.get("model") or "lyria-4")
+    inter_id = str(rec.get("interaction_id") or "")
+    ext = "wav" if str(rec.get("ext") or "mp3").lower() == "wav" else "mp3"
+    return {
+        "id": track_id,
+        "title": str(rec.get("title") or "Untitled Lyria Track"),
+        "prompt": str(rec.get("prompt") or ""),
+        "model": model,
+        "mime_type": str(rec.get("mime_type") or ("audio/wav" if ext == "wav" else "audio/mpeg")),
+        "ext": ext,
+        "size": int(rec.get("size") or 0),
+        "lyrics": str(rec.get("lyrics") or ""),
+        "interaction_id": inter_id,
+        "parent_track_id": str(rec.get("parent_track_id") or ""),
+        "can_edit": model == "lyria-4" and bool(inter_id),
+        "stream_url": f"/api/music/generated/{track_id}",
+        "download_url": f"/api/music/generated/{track_id}?download=1",
+        "flow_music_url": FLOW_MUSIC_URL,
+        "created_at": int(float(rec.get("created_at") or time.time())),
+        "persisted": True,
+        "gcs_object": str(rec.get("gcs_object") or ""),
+    }
+
+
 def prune_generated_tracks(store: dict[str, GeneratedTrack]) -> None:
     """Evict expired or oversized generated tracks to bound session RAM."""
     now = time.time()
@@ -134,6 +161,93 @@ def prune_generated_tracks(store: dict[str, GeneratedTrack]) -> None:
     while store and sum(tr.size for tr in store.values()) > MAX_SESSION_GENERATED_BYTES:
         oldest = min(store.keys(), key=lambda k: store[k].created_at)
         store.pop(oldest, None)
+
+
+class GcsMusicBackend:
+    """Optional Cloud Storage audio persistence activated by JARVIS_MUSIC_GCS_BUCKET."""
+
+    def __init__(self, bucket: str = "", prefix: str = "jarvis-music") -> None:
+        import os
+
+        self.bucket = (bucket or os.getenv("JARVIS_MUSIC_GCS_BUCKET") or "").strip()
+        self.prefix = (prefix or os.getenv("JARVIS_MUSIC_GCS_PREFIX") or "jarvis-music").strip().strip("/")
+        self._token = ""
+        self._token_exp = 0.0
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.bucket)
+
+    async def _access_token(self) -> str:
+        if self._token and time.time() < self._token_exp:
+            return self._token
+        async with httpx.AsyncClient(timeout=4.0) as client:
+            res = await client.get(
+                "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+                headers={"Metadata-Flavor": "Google"},
+            )
+            res.raise_for_status()
+            data = res.json()
+            self._token = str(data["access_token"])
+            self._token_exp = time.time() + max(60, int(data.get("expires_in", 300)) - 60)
+            return self._token
+
+    def object_name(self, track_id: str, ext: str, scope: str = "default") -> str:
+        safe_scope = re.sub(r"[^A-Za-z0-9_-]+", "", scope)[:32] or "default"
+        safe_ext = "wav" if ext.lower() == "wav" else "mp3"
+        safe_id = re.sub(r"[^A-Za-z0-9_-]+", "", track_id)
+        return f"{self.prefix}/{safe_scope}/{safe_id}.{safe_ext}"
+
+    async def upload(self, obj_name: str, audio_bytes: bytes, mime_type: str) -> bool:
+        if not self.enabled:
+            return False
+        from urllib.parse import quote
+
+        try:
+            token = await self._access_token()
+            url = (
+                f"https://storage.googleapis.com/upload/storage/v1/b/{quote(self.bucket, safe='')}/o"
+                f"?uploadType=media&name={quote(obj_name, safe='')}"
+            )
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                res = await client.post(
+                    url,
+                    content=audio_bytes,
+                    headers={"Authorization": f"Bearer {token}", "Content-Type": mime_type},
+                )
+            return 200 <= res.status_code < 300
+        except Exception:
+            return False
+
+    async def download(self, obj_name: str) -> bytes | None:
+        if not self.enabled or not obj_name:
+            return None
+        from urllib.parse import quote
+
+        try:
+            token = await self._access_token()
+            url = f"https://storage.googleapis.com/storage/v1/b/{quote(self.bucket, safe='')}/o/{quote(obj_name, safe='')}?alt=media"
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                res = await client.get(url, headers={"Authorization": f"Bearer {token}"})
+            if res.status_code == 200:
+                return res.content
+        except Exception:
+            return None
+        return None
+
+    async def delete(self, obj_name: str) -> bool:
+        if not self.enabled or not obj_name:
+            return False
+        from urllib.parse import quote
+
+        try:
+            token = await self._access_token()
+            url = f"https://storage.googleapis.com/storage/v1/b/{quote(self.bucket, safe='')}/o/{quote(obj_name, safe='')}"
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                res = await client.delete(url, headers={"Authorization": f"Bearer {token}"})
+            return res.status_code in (200, 204, 404)
+        except Exception:
+            return False
 
 
 def parse_interactions_response(payload: dict[str, Any]) -> tuple[str, bytes, str, str]:
@@ -155,7 +269,7 @@ def parse_interactions_response(payload: dict[str, Any]) -> tuple[str, bytes, st
         for step in steps:
             if not isinstance(step, dict):
                 continue
-            stype = str(step.get("type") or "")
+            stype = str(step.get("type") or "").lower()
             if stype and stype != "model_output":
                 continue
             content = step.get("content")
@@ -164,11 +278,11 @@ def parse_interactions_response(payload: dict[str, Any]) -> tuple[str, bytes, st
             for block in content:
                 if not isinstance(block, dict):
                     continue
-                btype = str(block.get("type") or "")
+                btype = str(block.get("type") or "").lower()
                 if btype == "audio" and block.get("data"):
                     audio_b64 = str(block["data"])
                     audio_mime = str(block.get("mime_type") or block.get("media_type") or "audio/mpeg")
-                elif btype == "text" and block.get("text"):
+                elif btype == "text" and block.get("text") and not block.get("thought") and not block.get("internal"):
                     lyrics_parts.append(str(block["text"]).strip())
 
     # Fallback convenience fields if a future revision returns top-level output_audio / output_text
@@ -230,7 +344,7 @@ async def generate_lyria_track(
     parent_track_id: str = "",
     reference_blocks: list[dict[str, Any]] | None = None,
     title_hint: str = "",
-    timeout_seconds: float = 300.0,
+    timeout_seconds: float = 240.0,
 ) -> GeneratedTrack:
     """Call Gemini v1beta Interactions API to generate or iteratively edit a song with Lyria."""
     key = (api_key or "").strip()
@@ -243,15 +357,21 @@ async def generate_lyria_track(
     if not clean_prompt:
         raise ValueError("Please describe the song or edit you want to create.")
 
-    chosen_model = (model or "lyria-4").strip().lower()
-    if chosen_model not in VALID_LYRIA_MODELS:
-        chosen_model = "lyria-4"
-
-    if previous_interaction_id and chosen_model != "lyria-4":
+    explicit_model = (model or "").strip().lower()
+    chosen_model = explicit_model if explicit_model in VALID_LYRIA_MODELS else "lyria-4"
+    if previous_interaction_id:
+        if explicit_model and explicit_model != "lyria-4":
+            raise ValueError(
+                f"Multi-turn editing requires lyria-4 (not {explicit_model}). Switch model to Lyria 4 to edit tracks."
+            )
         chosen_model = "lyria-4"
 
     fmt = "wav" if str(output_format or "mp3").strip().lower() == "wav" else "mp3"
     refs = list(reference_blocks or [])
+    if chosen_model == "lyria-4" and any(isinstance(b, dict) and str(b.get("type") or "").lower() == "image" for b in refs):
+        raise ValueError(
+            "Lyria 4 accepts audio references only, not images. Switch to Lyria 3.5 or Lyria 3 Clip for image-to-music."
+        )
     if refs:
         input_payload: Any = [{"type": "text", "text": clean_prompt}, *refs]
     else:

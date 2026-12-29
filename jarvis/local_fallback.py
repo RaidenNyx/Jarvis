@@ -715,8 +715,11 @@ async def handle_local_command(
         if and_search:
             body = and_search.group(1).strip()
             search_q = and_search.group(2).strip()
-        # Avoid intercepting "start a timer ..." / "start a new session" (only inspect target, not search_q).
-        if not re.search(r"\b(?:timer|reminder|note|session)s?\b", body, re.I):
+        # Avoid intercepting timers/reminders/notes/sessions or Flow Music (handled by open_flow_music below).
+        if (
+            not re.search(r"\b(?:timer|reminder|note|session)s?\b", body, re.I)
+            and not re.search(r"\b(?:flow\s*music|producer\s*ai)\b", body, re.I)
+        ):
             body_clean = body
             suffix_re = re.compile(
                 r"\s+(?:in\s+(?:the\s+)?browser|on\s+(?:the\s+)?browser|on\s+(?:my\s+)?(?:pc|computer|laptop|phone|mobile|device)|website|site|app|application)$",
@@ -858,7 +861,7 @@ async def handle_local_command(
 
     # AI Music Generation (Google Flow Music launcher / Lyria 4 studio)
     flow_open_m = re.match(
-        r"^(?:open|launch|go to)\s+(?:google\s+)?(?:flow\s*music|producer\s*ai)(?:\s+(?:with|and\s+(?:make|create|generate|prompt)|for|:\s*)(.+))?$",
+        r"^(?:open|launch|go to)\s+(?:google\s+)?(?:flow\s*music|producer\s*ai)(?:\s+(?:app|website|site))?(?:\s+(?:with|and\s+(?:make|create|generate|prompt)|for|:\s*)(.+))?$",
         clean_raw,
         re.I,
     )

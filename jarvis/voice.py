@@ -26,6 +26,24 @@ _GEMINI_VOICE_IDS: dict[str, str] = {
 _OPENAI_VOICE_IDS: dict[str, str] = {
     item["id"].lower(): item["id"] for item in CLOUD_VOICE_CATALOG.get("openai", [])
 }
+_DASHSCOPE_VOICE_IDS: set[str] = {
+    item["id"].lower() for item in CLOUD_VOICE_CATALOG.get("dashscope", [])
+}
+_NON_GEMINI_VOICE_IDS: set[str] = set(_OPENAI_VOICE_IDS) | _DASHSCOPE_VOICE_IDS | {
+    "cherry", "serena", "ethan", "chelsie",
+}
+
+
+def _assert_safe_openai_base_url(base_url: str) -> str:
+    import os
+
+    clean = (base_url or "https://api.openai.com/v1").strip().rstrip("/")
+    is_cloud = bool(os.getenv("K_SERVICE")) or os.getenv("JARVIS_MULTI_USER", "").strip().lower() in ("1", "true", "yes")
+    if is_cloud:
+        from .tools import validate_public_url
+
+        validate_public_url(clean)
+    return clean
 
 
 def _secret_cache_key(secret: str) -> str:
@@ -135,7 +153,7 @@ def resolve_tts_profile(
         explicit_voice
         and explicit_voice.isalpha()
         and 3 <= len(explicit_voice) <= 16
-        and explicit_lower not in _OPENAI_VOICE_IDS
+        and explicit_lower not in _NON_GEMINI_VOICE_IDS
     ):
         gemini_voice = explicit_voice
     else:
@@ -377,15 +395,19 @@ async def synthesize_speech(
             str(profile["preferred_gender"]),
             str(profile["preset_id"]),
         )
-        comm = edge_tts.Communicate(spoken, voice=voice_name, rate=rate, pitch=pitch)
-        buf = bytearray()
-        async for chunk in comm.stream():
-            if chunk.get("type") == "audio" and chunk.get("data"):
-                buf.extend(chunk["data"])
-        if not buf:
+        async def _stream_edge() -> bytes:
+            comm = edge_tts.Communicate(spoken, voice=voice_name, rate=rate, pitch=pitch)
+            buf = bytearray()
+            async for chunk in comm.stream():
+                if chunk.get("type") == "audio" and chunk.get("data"):
+                    buf.extend(chunk["data"])
+            return bytes(buf)
+
+        edge_bytes = await asyncio.wait_for(_stream_edge(), timeout=20.0)
+        if not edge_bytes:
             raise RuntimeError("Edge TTS returned empty audio stream.")
         return SynthesizedAudio(
-            audio_bytes=bytes(buf),
+            audio_bytes=edge_bytes,
             media_type="audio/mpeg",
             backend="edge",
         )
@@ -437,7 +459,7 @@ async def synthesize_speech(
         return None
 
     if active_backend == "openai" and config.openai_api_key:
-        base_url = (config.openai_base_url or "https://api.openai.com/v1").rstrip("/")
+        base_url = _assert_safe_openai_base_url(config.openai_base_url or "")
         async with httpx.AsyncClient(timeout=20.0) as client:
             res = await client.post(
                 f"{base_url}/audio/speech",
@@ -460,13 +482,16 @@ async def synthesize_speech(
             )
 
     if active_backend == "dashscope" and config.dashscope_api_key:
-        resp = await asyncio.to_thread(
-            _call_dashscope_tts_sync,
-            config.dashscope_api_key.get_secret_value(),
-            config.dashscope_tts_model,
-            str(profile["dashscope_voice"]),
-            spoken,
-            config.dashscope_base_url,
+        resp = await asyncio.wait_for(
+            asyncio.to_thread(
+                _call_dashscope_tts_sync,
+                config.dashscope_api_key.get_secret_value(),
+                config.dashscope_tts_model,
+                str(profile["dashscope_voice"]),
+                spoken,
+                config.dashscope_base_url,
+            ),
+            timeout=20.0,
         )
         if resp.content and getattr(resp.content, "source", None):
             source = resp.content.source
@@ -504,7 +529,7 @@ async def transcribe_audio(
     if whisper_lang:
         data["language"] = whisper_lang
 
-    base_url = (config.openai_base_url or "https://api.openai.com/v1").rstrip("/")
+    base_url = _assert_safe_openai_base_url(config.openai_base_url or "")
     async with httpx.AsyncClient(timeout=30.0) as client:
         res = await client.post(
             f"{base_url}/audio/transcriptions",

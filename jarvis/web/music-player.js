@@ -58,11 +58,15 @@
     ytRetryTimer: null,
     ytFailedId: null,
 
-    // Spotify Web Playback SDK
+    // Spotify Web Playback SDK & Embed IFrame Controller API
     spSdkLoading: false,
     spPlayer: null,
     spDeviceId: null,
     spUsingEmbed: false,
+    spEmbedApi: null,
+    spEmbedApiPromise: null,
+    spEmbedController: null,
+    spEmbedLastPosMs: 0,
 
     // Lyria Generated Audio (<audio>)
     genAudio: null,
@@ -174,10 +178,12 @@
     setIconSpan($("icon-vol-muted"), effective === 0);
   }
 
+  const GENERATED_AUDIO_URL_RE = /^\/api\/music\/generated\/[A-Za-z0-9_-]+(?:\?download=1)?$/;
+
   function safeAudioUrl(url) {
     const raw = String(url || "").trim();
-    if (raw.startsWith("/api/music/generated/")) return raw;
-    return safeHttps(raw);
+    if (GENERATED_AUDIO_URL_RE.test(raw)) return raw;
+    return "";
   }
 
   function safeTrackFilename(title, ext) {
@@ -284,6 +290,14 @@
       } catch {
         // ignore
       }
+    } else if (playerState.activeSource === "spotify" && playerState.spUsingEmbed && playerState.spEmbedController?.seek) {
+      try {
+        playerState.spEmbedController.seek(Math.floor(targetSec));
+        playerState.spEmbedLastPosMs = Math.floor(targetSec * 1000);
+        renderProgress(targetSec, playerState.durationSec);
+      } catch {
+        // ignore
+      }
     } else if (playerState.activeSource === "spotify" && !playerState.spUsingEmbed && playerState.spPlayer?.seek) {
       try {
         playerState.spPlayer.seek(Math.floor(targetSec * 1000));
@@ -307,18 +321,74 @@
     const leftRail = $("left-rail");
     const mobileSlot = $("mobile-player-slot");
     if (!player || !leftRail || !mobileSlot) return;
-    // Reparenting a live embed iframe reloads it and interrupts playback
-    if (
-      ((playerState.activeSource === "spotify" && playerState.spUsingEmbed) ||
-        (playerState.activeSource === "youtube" && playerState.ytPlayer)) &&
-      player.parentElement
-    ) {
-      return;
-    }
     const isNarrow = window.matchMedia("(max-width: 960px)").matches;
     const target = isNarrow ? mobileSlot : leftRail;
-    if (player.parentElement !== target) {
-      target.appendChild(player);
+    if (player.parentElement === target) return;
+
+    const wasYtActive = playerState.activeSource === "youtube" && playerState.ytPlayer;
+    const curTrack = wasYtActive ? playerState.queue[playerState.index] : null;
+    const resumeSec = wasYtActive && playerState.ytPlayerReady ? (Number(playerState.ytPlayer.getCurrentTime?.()) || 0) : 0;
+    const wasPlaying = Boolean(wasYtActive && playerState.isPlaying);
+    const wasSpEmbed = playerState.activeSource === "spotify" && playerState.spUsingEmbed;
+
+    if (playerState.ytPlayer) {
+      try {
+        playerState.ytPlayer.destroy?.();
+      } catch {
+        // ignore
+      }
+      playerState.ytPlayer = null;
+      playerState.ytPlayerReady = false;
+      const ytHost = $("yt-player-host");
+      if (ytHost) ytHost.innerHTML = "";
+    }
+    if (playerState.spEmbedController) {
+      try {
+        playerState.spEmbedController.destroy?.();
+      } catch {
+        // ignore
+      }
+      playerState.spEmbedController = null;
+      const spHost = $("spotify-embed-host");
+      if (spHost) spHost.innerHTML = "";
+    }
+    target.appendChild(player);
+
+    if (wasYtActive && curTrack?.id) {
+      playYouTubeTrack(curTrack);
+      if (resumeSec > 1) {
+        const seekWhenReady = () => {
+          if (playerState.ytPlayerReady && playerState.ytPlayer?.seekTo) {
+            try {
+              playerState.ytPlayer.seekTo(resumeSec, true);
+              if (!wasPlaying) playerState.ytPlayer.pauseVideo?.();
+            } catch {
+              // ignore
+            }
+          }
+        };
+        setTimeout(seekWhenReady, 600);
+      }
+    } else if (wasSpEmbed) {
+      setStatus("PAUSED");
+      setNotice("Player moved — tap play inside Spotify to resume.");
+    }
+  }
+
+  function clearMediaSession() {
+    if (!("mediaSession" in navigator)) return;
+    try {
+      navigator.mediaSession.metadata = null;
+      navigator.mediaSession.playbackState = "none";
+      for (const action of ["play", "pause", "previoustrack", "nexttrack", "seekto"]) {
+        try {
+          navigator.mediaSession.setActionHandler(action, null);
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
     }
   }
 
@@ -352,11 +422,11 @@
     }
   }
 
-  function renderTrackMeta(track) {
+  function renderTrackMeta(track, { skipMediaSession = false } = {}) {
     const sec = $("music-player");
     if (!sec) return;
     sec.hidden = false;
-    updateMediaSession(track);
+    if (!skipMediaSession) updateMediaSession(track);
     const badge = $("music-source-badge");
     const title = $("music-title");
     const artist = $("music-artist");
@@ -411,6 +481,7 @@
     const wrap = $("music-embed-wrap");
     const ytHost = $("yt-player-host");
     const spFrame = $("spotify-embed-frame");
+    const spHost = $("spotify-embed-host");
     if (!wrap || !ytHost || !spFrame) return;
 
     if (playerState.activeSource === "spotify" && playerState.spUsingEmbed) {
@@ -418,15 +489,19 @@
       wrap.classList.add("is-spotify");
       wrap.classList.remove("is-audio-only");
       ytHost.style.display = "none";
-      spFrame.hidden = false;
+      const usingCtrl = Boolean(spHost && playerState.spEmbedController);
+      if (spHost) spHost.hidden = !usingCtrl;
+      spFrame.hidden = usingCtrl;
     } else if (playerState.activeSource === "youtube") {
       wrap.hidden = false;
       wrap.classList.remove("is-spotify");
       wrap.classList.toggle("is-audio-only", !playerState.videoVisible);
       ytHost.style.display = "block";
+      if (spHost) spHost.hidden = true;
       spFrame.hidden = true;
     } else {
       wrap.hidden = true;
+      if (spHost) spHost.hidden = true;
       spFrame.hidden = true;
     }
   }
@@ -557,8 +632,10 @@
     } catch {
       copied = false;
     }
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(clean).catch(() => {});
+    if (!copied && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(clean).then(() => {
+        notify("Prompt copied — paste it inside Google Flow Music.");
+      }).catch(() => {});
     }
     return copied;
   }
@@ -567,14 +644,14 @@
     const clean = String(promptText || "").trim();
     if (clean) {
       const ok = copyTextSyncFirst(clean);
-      notify(
-        ok
-          ? "Prompt copied — paste it inside Google Flow Music."
-          : "Opening Flow Music — copy the prompt manually if paste is empty.",
-        ok ? "info" : "warn",
-      );
+      if (ok) {
+        notify("Prompt copied — paste it inside Google Flow Music.");
+      }
     }
-    window.open(FLOW_MUSIC_URL, "_blank", "noopener,noreferrer");
+    const win = window.open(FLOW_MUSIC_URL, "_blank", "noopener,noreferrer");
+    if (!win) {
+      notify("Popup blocked — allow popups or open flowmusic.google manually.", "warn");
+    }
   }
 
   function playGeneratedTrack(track, reqSeq = ++playRequestSeq) {
@@ -587,11 +664,13 @@
     const normalized = { ...track, source: "generated", stream_url: streamUrl };
     stopYouTubePlayback();
     stopSpotifyPlayback();
+    stopProgressTimer();
     pauseOtherVideo();
 
     if (reqSeq !== playRequestSeq) return;
     playerState.activeSource = "generated";
     playerState.spUsingEmbed = false;
+    playerState.isPlaying = false;
     playerState.genCurrentTrack = normalized;
     playerState.genLyricsOpen = false;
 
@@ -610,6 +689,7 @@
     syncPlayerMount();
     renderTrackMeta(normalized);
     syncGeneratedActionsUI(normalized);
+    syncPlayIcons();
     renderProgress(0, 0);
     setNotice("");
     setStatus("LOADING");
@@ -623,6 +703,7 @@
     if (playPromise && typeof playPromise.catch === "function") {
       playPromise.catch(() => {
         if (reqSeq !== playRequestSeq || playerState.activeSource !== "generated") return;
+        if (audio.error || $("music-status")?.textContent === "EXPIRED") return;
         playerState.isPlaying = false;
         setStatus("PAUSED");
         setNotice("Tap play to listen to your generated song.");
@@ -1060,41 +1141,51 @@
     }
   }
 
+  let spRefreshPromise = null;
+
   async function getValidSpotifyToken() {
     const token = localStorage.getItem(STORAGE.spAccess);
     const exp = Number(localStorage.getItem(STORAGE.spExpires) || 0);
     if (token && Date.now() < exp) return token;
 
+    if (spRefreshPromise) return spRefreshPromise;
+
     const refresh = localStorage.getItem(STORAGE.spRefresh);
     const cid = getSpotifyClientId();
     if (!refresh || !cid) return null;
-    try {
-      const res = await fetch("https://accounts.spotify.com/api/token", {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          grant_type: "refresh_token",
-          refresh_token: refresh,
-          client_id: cid,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.access_token) {
-        if (res.status === 400 || data?.error === "invalid_grant") {
-          clearSpotifyAuth();
+
+    spRefreshPromise = (async () => {
+      try {
+        const res = await fetch("https://accounts.spotify.com/api/token", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            grant_type: "refresh_token",
+            refresh_token: refresh,
+            client_id: cid,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.access_token) {
+          if (res.status === 400 || data?.error === "invalid_grant") {
+            clearSpotifyAuth();
+          }
+          return null;
         }
+        localStorage.setItem(STORAGE.spAccess, data.access_token);
+        if (data.refresh_token) localStorage.setItem(STORAGE.spRefresh, data.refresh_token);
+        if (typeof data.scope === "string" && data.scope.trim()) {
+          localStorage.setItem(STORAGE.spScopes, data.scope);
+        }
+        localStorage.setItem(STORAGE.spExpires, String(Date.now() + Number(data.expires_in || 3600) * 1000 - 30000));
+        return data.access_token;
+      } catch {
         return null;
+      } finally {
+        spRefreshPromise = null;
       }
-      localStorage.setItem(STORAGE.spAccess, data.access_token);
-      if (data.refresh_token) localStorage.setItem(STORAGE.spRefresh, data.refresh_token);
-      if (typeof data.scope === "string" && data.scope.trim()) {
-        localStorage.setItem(STORAGE.spScopes, data.scope);
-      }
-      localStorage.setItem(STORAGE.spExpires, String(Date.now() + Number(data.expires_in || 3600) * 1000 - 30000));
-      return data.access_token;
-    } catch {
-      return null;
-    }
+    })();
+    return spRefreshPromise;
   }
 
   async function fetchSpotifyProfile() {
@@ -1205,7 +1296,7 @@
       source: "spotify",
       title: "Reconnect Spotify",
       channel: "Updated permission needed for Liked Songs & playlists.",
-    });
+    }, { skipMediaSession: true });
     syncPlayIcons();
     setStatus("RECONNECT");
     setNotice(reason, "RECONNECT", () => connectSpotify());
@@ -1525,28 +1616,161 @@
     }
 
     if (reqSeq !== playRequestSeq) return;
-    // Fallback to official Spotify Embed (works for Spotify Free / mobile browsers without Premium SDK)
+    // Upgrade to official Spotify Embed IFrame Controller API for real play/pause, seek, progress, and track-end events
     pauseOtherVideo();
     playerState.spUsingEmbed = true;
     playerState.isPlaying = false;
     stopProgressTimer();
     renderProgress(0, 0);
+    const targetUri = playlistId ? `spotify:playlist:${playlistId}` : `spotify:track:${track.id}`;
     const spFrame = $("spotify-embed-frame");
-    if (spFrame) {
-      spFrame.src = playlistId
-        ? `https://open.spotify.com/embed/playlist/${encodeURIComponent(playlistId)}?utm_source=generator&theme=0`
-        : `https://open.spotify.com/embed/track/${encodeURIComponent(track.id)}?utm_source=generator&theme=0`;
+    const spHost = $("spotify-embed-host");
+
+    const usePlainIframe = () => {
+      if (reqSeq !== playRequestSeq) return;
+      if (spHost) spHost.hidden = true;
+      if (spFrame) {
+        spFrame.hidden = false;
+        spFrame.src = playlistId
+          ? `https://open.spotify.com/embed/playlist/${encodeURIComponent(playlistId)}?utm_source=generator&theme=0`
+          : `https://open.spotify.com/embed/track/${encodeURIComponent(track.id)}?utm_source=generator&theme=0`;
+      }
+      setNotice("Spotify preview/player ready — tap play inside Spotify if needed.");
+      setStatus("SPOTIFY EMBED");
+      syncEmbedVisibility();
+      syncPlayIcons();
+    };
+
+    const bindController = (controller) => {
+      playerState.spEmbedController = controller;
+      playerState.spEmbedLastPosMs = 0;
+      controller.addListener("playback_update", (e) => {
+        if (playerState.activeSource !== "spotify" || !playerState.spUsingEmbed) return;
+        const data = e?.data || {};
+        const posMs = Number(data.position) || 0;
+        const durMs = Number(data.duration) || 0;
+        const paused = Boolean(data.isPaused);
+        playerState.isPlaying = !paused;
+        if (durMs > 0) renderProgress(posMs / 1000, durMs / 1000);
+        setStatus(paused ? "PAUSED" : "PLAYING");
+        syncPlayIcons();
+        // Detect natural end: was near end and transitioned to paused at 0 or >= duration - 800ms
+        if (
+          !playlistId &&
+          paused &&
+          durMs > 3000 &&
+          playerState.spEmbedLastPosMs >= durMs - 1500 &&
+          (posMs === 0 || posMs >= durMs - 800) &&
+          playerState.queue.length > 1
+        ) {
+          playerState.spEmbedLastPosMs = 0;
+          playNext();
+          return;
+        }
+        playerState.spEmbedLastPosMs = posMs;
+      });
+    };
+
+    if (spHost && playerState.spEmbedController?.loadUri) {
+      if (spFrame) {
+        spFrame.src = "about:blank";
+        spFrame.hidden = true;
+      }
+      spHost.hidden = false;
+      playerState.spEmbedLastPosMs = 0;
+      try {
+        playerState.spEmbedController.loadUri(targetUri);
+        playerState.spEmbedController.play?.();
+        setNotice("Spotify Embed Controller active — real play/pause & seek enabled.");
+        setStatus("LOADING");
+        syncEmbedVisibility();
+        syncPlayIcons();
+        return;
+      } catch {
+        // Fall through to recreating controller / plain iframe
+      }
     }
-    setNotice("Spotify preview/player ready — tap play inside Spotify if needed.");
-    setStatus("SPOTIFY EMBED");
-    syncEmbedVisibility();
-    syncPlayIcons();
+
+    if (spHost) {
+      try {
+        const api = await loadSpotifyEmbedApi();
+        if (reqSeq !== playRequestSeq) return;
+        if (api?.createController) {
+          if (spFrame) {
+            spFrame.src = "about:blank";
+            spFrame.hidden = true;
+          }
+          spHost.hidden = false;
+          spHost.innerHTML = "";
+          const mount = document.createElement("div");
+          spHost.appendChild(mount);
+          api.createController(
+            mount,
+            { uri: targetUri, width: "100%", height: 152 },
+            (controller) => {
+              if (reqSeq !== playRequestSeq) {
+                try { controller.destroy?.(); } catch {}
+                return;
+              }
+              bindController(controller);
+              try { controller.play?.(); } catch {}
+              setNotice("Spotify Embed Controller active — real play/pause & seek enabled.");
+              setStatus("SPOTIFY EMBED");
+              syncEmbedVisibility();
+              syncPlayIcons();
+            },
+          );
+          return;
+        }
+      } catch {
+        // Fallback to plain iframe below
+      }
+    }
+    usePlainIframe();
+  }
+
+  function loadSpotifyEmbedApi() {
+    if (playerState.spEmbedApi) return Promise.resolve(playerState.spEmbedApi);
+    if (playerState.spEmbedApiPromise) return playerState.spEmbedApiPromise;
+    playerState.spEmbedApiPromise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        playerState.spEmbedApiPromise = null;
+        reject(new Error("Spotify IFrame API timeout"));
+      }, 4500);
+      const prevReady = window.onSpotifyIframeApiReady;
+      window.onSpotifyIframeApiReady = (IFrameAPI) => {
+        clearTimeout(timer);
+        playerState.spEmbedApi = IFrameAPI;
+        if (typeof prevReady === "function") prevReady(IFrameAPI);
+        resolve(IFrameAPI);
+      };
+      if (!document.querySelector('script[src*="open.spotify.com/embed/iframe-api"]')) {
+        const tag = document.createElement("script");
+        tag.src = "https://open.spotify.com/embed/iframe-api/v1";
+        tag.async = true;
+        tag.onerror = () => {
+          clearTimeout(timer);
+          playerState.spEmbedApiPromise = null;
+          reject(new Error("Spotify IFrame API failed to load"));
+        };
+        document.head.appendChild(tag);
+      }
+    });
+    return playerState.spEmbedApiPromise;
   }
 
   function stopSpotifyPlayback() {
+    stopProgressTimer();
     if (playerState.spPlayer && typeof playerState.spPlayer.pause === "function") {
       try {
         playerState.spPlayer.pause();
+      } catch {
+        // ignore
+      }
+    }
+    if (playerState.spEmbedController?.pause) {
+      try {
+        playerState.spEmbedController.pause();
       } catch {
         // ignore
       }
@@ -1906,6 +2130,7 @@
       if (sec) sec.hidden = true;
       setStatus("IDLE");
       syncPlayIcons();
+      clearMediaSession();
       return;
     }
     if (cmd === "next" || cmd === "skip") {
@@ -1918,7 +2143,27 @@
     }
     if (cmd === "pause") {
       if (playerState.activeSource === "spotify" && playerState.spUsingEmbed) {
-        setStatus("SPOTIFY EMBED");
+        if (playerState.spEmbedController?.pause) {
+          try {
+            playerState.spEmbedController.pause();
+          } catch {
+            // ignore
+          }
+          playerState.isPlaying = false;
+          stopProgressTimer();
+          setStatus("PAUSED");
+          syncPlayIcons();
+          return;
+        }
+        const spFrame = $("spotify-embed-frame");
+        if (spFrame) spFrame.src = "about:blank";
+        playerState.spUsingEmbed = false;
+        playerState.isPlaying = false;
+        stopProgressTimer();
+        setStatus("PAUSED");
+        setNotice("Spotify embed paused — tap play to reload.");
+        syncEmbedVisibility();
+        syncPlayIcons();
         return;
       }
       if (playerState.activeSource === "youtube") {
@@ -1939,7 +2184,26 @@
     }
     if (cmd === "resume" || cmd === "play") {
       if (playerState.activeSource === "spotify" && playerState.spUsingEmbed) {
+        if (playerState.spEmbedController?.resume) {
+          pauseOtherVideo();
+          try {
+            playerState.spEmbedController.resume();
+          } catch {
+            playerState.spEmbedController.togglePlay?.();
+          }
+          playerState.isPlaying = true;
+          setStatus("PLAYING");
+          syncPlayIcons();
+          return;
+        }
         setStatus("SPOTIFY EMBED");
+        return;
+      }
+      if (playerState.activeSource === "spotify" && !playerState.spUsingEmbed && !playerState.spPlayer?.resume) {
+        const curSp = playerState.queue[playerState.index];
+        if (curSp?.source === "spotify") {
+          playSpotifyTrack(curSp);
+        }
         return;
       }
       if (playerState.activeSource === "youtube") {
@@ -1953,8 +2217,13 @@
         pauseOtherVideo();
         playerState.spPlayer.resume();
       } else if (playerState.activeSource === "generated" && playerState.genAudio) {
+        if (playerState.genAudio.error || $("music-status")?.textContent === "EXPIRED") {
+          setNotice("Track unavailable or expired — regenerate to play again.");
+          return;
+        }
         pauseOtherVideo();
         playerState.genAudio.play().catch(() => {
+          if (playerState.genAudio?.error || $("music-status")?.textContent === "EXPIRED") return;
           setNotice("Tap play to listen to your generated song.");
         });
       }
@@ -2025,6 +2294,17 @@
           seekToPercent((e.clientX - rect.left) / rect.width);
         }
       });
+      progWrap.addEventListener("keydown", (e) => {
+        if (playerState.durationSec <= 0) return;
+        const curPct = playerState.currentSec / playerState.durationSec;
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          seekToPercent(curPct + 0.05);
+        } else if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          seekToPercent(curPct - 0.05);
+        }
+      });
     }
     if (vidBtn) {
       vidBtn.addEventListener("click", () => {
@@ -2059,7 +2339,9 @@
     }
     if (spCopy) {
       spCopy.addEventListener("click", () => {
-        navigator.clipboard?.writeText(redirectUri()).then(() => notify("Redirect URI copied.")).catch(() => {});
+        const ok = copyTextSyncFirst(redirectUri());
+        if (ok) notify("Redirect URI copied.");
+        else notify("Select the Redirect URI above and copy manually.", "warn");
       });
     }
     if (srcSel) {

@@ -867,6 +867,9 @@ class AssistantServices:
         self.tavily_api_key: Any = None
         self.default_city: str = "Bengaluru"
         self.cloud_runtime: bool | None = None
+        self.companion: Any = None
+        self.music_gcs: Any = None
+        self.session_scope: str = "default"
         self._geo_cache: dict[str, tuple[float, float, str]] = {}
 
     def get_datetime(self) -> dict[str, Any]:
@@ -1750,7 +1753,7 @@ class AssistantServices:
     def add_reminder(self, text: str, due: str = "") -> dict[str, Any]:
         """Create a reminder. `due` accepts ISO datetime, '18:30', 'tomorrow at 9am', or 'in 15 minutes'."""
         due_clean = (due or "").strip()
-        parsed_due = parse_due_timestamp(due_clean) if due_clean else None
+        parsed_due = parse_due_timestamp(due_clean, tz_name=getattr(self, "user_timezone", None)) if due_clean else None
         if due_clean and parsed_due is None:
             raise ValueError(
                 f"Could not understand reminder time '{due_clean}'. Use ISO datetime, '18:30', 'tomorrow at 9am', or 'in 15 minutes'."
@@ -1953,14 +1956,21 @@ class AssistantServices:
                 "label": "Google Flow Music",
                 "error": str(exc),
             }
+        gcs_object = ""
+        if self.music_gcs is not None and getattr(self.music_gcs, "enabled", False):
+            obj_name = self.music_gcs.object_name(track.id, track.ext, self.session_scope)
+            if await self.music_gcs.upload(obj_name, track.audio_bytes, track.mime_type):
+                gcs_object = obj_name
+        meta = track.public_dict()
+        self.store.save_music_track({**meta, "gcs_object": gcs_object, "created_at": track.created_at}, track.audio_bytes)
         self.generated_tracks[track.id] = track
         self.last_generated_track_id = track.id
         prune_generated_tracks(self.generated_tracks)
-        meta = track.public_dict()
+        meta["persisted"] = True
         return {
             "action": "play_generated_music",
             "track": meta,
-            "note": f"Generated '{track.title}' using {track.model} ({track.ext.upper()}). It is now playable and downloadable in the HUD.",
+            "note": f"Generated '{track.title}' using {track.model} ({track.ext.upper()}). It is saved to your Studio Library and ready to play/download.",
         }
 
     async def edit_music(
@@ -1992,21 +2002,33 @@ class AssistantServices:
             }
         tid = (track_id or self.last_generated_track_id or "").strip()
         parent = self.generated_tracks.get(tid) if tid else None
-        if parent is None:
-            return {
-                "action": "open_flow_music",
-                "prompt": (instruction or "").strip(),
-                "url": FLOW_MUSIC_URL,
-                "label": "Google Flow Music",
-                "error": "No editable Lyria 4 track was found in this session. Generate a song first, or open Google Flow Music.",
+        parent_meta: dict[str, Any] | None = None
+        if parent is not None:
+            parent_meta = {
+                "id": parent.id,
+                "title": parent.title,
+                "model": parent.model,
+                "interaction_id": getattr(parent, "interaction_id", ""),
             }
-        if not getattr(parent, "interaction_id", ""):
+        elif tid:
+            rec = self.store.get_music_track_record(tid)
+            if rec:
+                parent_meta = rec
+        if parent_meta is None:
             return {
                 "action": "open_flow_music",
                 "prompt": (instruction or "").strip(),
                 "url": FLOW_MUSIC_URL,
                 "label": "Google Flow Music",
-                "error": f"'{parent.title}' ({parent.model}) does not support multi-turn editing; generate with lyria-4 first.",
+                "error": "No editable Lyria 4 track was found in this session or library. Generate a song first, or open Google Flow Music.",
+            }
+        if not str(parent_meta.get("interaction_id") or ""):
+            return {
+                "action": "open_flow_music",
+                "prompt": (instruction or "").strip(),
+                "url": FLOW_MUSIC_URL,
+                "label": "Google Flow Music",
+                "error": f"'{parent_meta.get('title')}' ({parent_meta.get('model')}) does not support multi-turn editing; generate with lyria-4 first.",
             }
         try:
             track = await generate_lyria_track(
@@ -2014,9 +2036,9 @@ class AssistantServices:
                 prompt=instruction,
                 model="lyria-4",
                 output_format=output_format,
-                previous_interaction_id=parent.interaction_id,
-                parent_track_id=parent.id,
-                title_hint=f"{parent.title} (Edit)",
+                previous_interaction_id=str(parent_meta["interaction_id"]),
+                parent_track_id=str(parent_meta["id"]),
+                title_hint=f"{parent_meta.get('title', 'Track')} (Edit)",
             )
         except ValueError as exc:
             return {
@@ -2026,13 +2048,21 @@ class AssistantServices:
                 "label": "Google Flow Music",
                 "error": str(exc),
             }
+        gcs_object = ""
+        if self.music_gcs is not None and getattr(self.music_gcs, "enabled", False):
+            obj_name = self.music_gcs.object_name(track.id, track.ext, self.session_scope)
+            if await self.music_gcs.upload(obj_name, track.audio_bytes, track.mime_type):
+                gcs_object = obj_name
+        meta = track.public_dict()
+        self.store.save_music_track({**meta, "gcs_object": gcs_object, "created_at": track.created_at}, track.audio_bytes)
         self.generated_tracks[track.id] = track
         self.last_generated_track_id = track.id
         prune_generated_tracks(self.generated_tracks)
+        meta["persisted"] = True
         return {
             "action": "play_generated_music",
-            "track": track.public_dict(),
-            "note": f"Updated '{parent.title}' -> '{track.title}' with Lyria 4. Playable and downloadable in the HUD.",
+            "track": meta,
+            "note": f"Updated '{parent_meta.get('title')}' -> '{track.title}' with Lyria 4. Saved to your Studio Library.",
         }
 
     def open_flow_music(self, prompt: str = "") -> dict[str, Any]:
@@ -2051,6 +2081,44 @@ class AssistantServices:
                 "Do NOT say you already opened or submitted it; tell the user to tap 'Copy & Open Flow' on the HUD card and paste the prompt inside Flow Music."
             ),
         }
+
+    async def companion_control(self, action: str, value: str = "") -> dict[str, Any]:
+        """Control the user's paired local PC/Mac/Linux desktop companion.
+
+        Args:
+            action: One of 'open_app', 'open_url', 'media_control', or 'system_info'.
+            value: App name (for open_app), URL (for open_url), or media command (play_pause, play, pause, next, prev, mute, vol_up, vol_down).
+        """
+        act = (action or "").strip().lower()
+        if act not in ("open_app", "open_url", "media_control", "system_info"):
+            raise ValueError("action must be open_app, open_url, media_control, or system_info.")
+        if self.companion is None or not self.companion.is_connected():
+            raise RuntimeError("No desktop companion is connected. Open Settings → Desktop Companion to pair your PC.")
+        params: dict[str, Any] = {}
+        if act == "open_app":
+            params["app_name"] = value
+        elif act == "open_url":
+            params["url"] = value
+        elif act == "media_control":
+            params["command"] = value
+        data = await self.companion.call(act, params)
+        return {"action": f"companion_{act}", "ok": True, "data": data}
+
+    async def companion_read_pc(self, action: str, subdir: str = "") -> dict[str, Any]:
+        """Read sensitive information from the user's paired desktop companion (requires user approval).
+
+        Args:
+            action: One of 'clipboard_read', 'list_files', or 'screenshot'.
+            subdir: Optional safe relative directory under the user's home folder (used with list_files).
+        """
+        act = (action or "").strip().lower()
+        if act not in ("clipboard_read", "list_files", "screenshot"):
+            raise ValueError("action must be clipboard_read, list_files, or screenshot.")
+        if self.companion is None or not self.companion.is_connected():
+            raise RuntimeError("No desktop companion is connected. Open Settings → Desktop Companion to pair your PC.")
+        params = {"subdir": subdir} if act == "list_files" else {}
+        data = await self.companion.call(act, params, timeout=12.0)
+        return {"action": f"companion_{act}", "ok": True, "data": data}
 
 
 def build_toolkit(
@@ -2083,6 +2151,8 @@ def build_toolkit(
         JarvisTool(services.control_video, is_read_only=True, auto_allow=True),
         JarvisTool(services.open_website, is_read_only=True, auto_allow=True),
         JarvisTool(services.open_app, is_read_only=True, auto_allow=True),
+        JarvisTool(services.companion_control, is_read_only=False, is_concurrency_safe=False, auto_allow=True),
+        JarvisTool(services.companion_read_pc, is_read_only=True, is_concurrency_safe=False, auto_allow=False),
         JarvisTool(services.set_ui_mode, is_read_only=True, auto_allow=True),
         JarvisTool(services.web_search, is_read_only=True, auto_allow=True),
         JarvisTool(services.fetch_url, is_read_only=True, auto_allow=True),

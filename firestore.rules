@@ -128,6 +128,24 @@ service cloud.firestore {
       allow delete: if isDocOwner();
     }
 
+    function isValidKeyVault(data, uid) {
+      return hasRequiredFields(['ownerId', 'bundle', 'updatedAt'])
+        && hasOnlyAllowedFields(['ownerId', 'bundle', 'updatedAt'])
+        && data.ownerId == uid
+        && isNonEmptyString(data.ownerId, 128)
+        && isNonEmptyString(data.bundle, 16000)
+        && isNonEmptyString(data.updatedAt, 64);
+    }
+
+    match /keyVaults/{uid} {
+      allow get: if isAuthenticated() && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update: if isAuthenticated()
+        && request.auth.uid == uid
+        && isValidKeyVault(request.resource.data, uid);
+      allow delete: if isAuthenticated() && request.auth.uid == uid;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

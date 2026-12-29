@@ -186,14 +186,15 @@ class JarvisGeminiChatModel(GeminiChatModel):
 
         client = self._get_genai_client()
         formatted_messages = await self.formatter.format(messages)
-        if model_name.startswith(("gemini-3", "gemini-4")):
+        low_model = model_name.lower()
+        if low_model.startswith(("gemini-3", "gemini-4")):
             formatted_messages = restore_gemini_thought_signatures(formatted_messages)
         config: dict[str, Any] = {**config_kwargs}
         if self.parameters.max_tokens is not None:
             config["max_output_tokens"] = self.parameters.max_tokens
         else:
             config["max_output_tokens"] = 640
-        if not model_name.startswith(("gemini-3.5", "gemini-3.6", "gemini-3.7", "gemini-3.8", "gemini-4")):
+        if not low_model.startswith(("gemini-3.5", "gemini-3.6", "gemini-3.7", "gemini-3.8", "gemini-4")):
             if self.parameters.temperature is not None:
                 config["temperature"] = self.parameters.temperature
             if self.parameters.top_p is not None:

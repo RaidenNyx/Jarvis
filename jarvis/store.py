@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import tempfile
 import threading
@@ -16,6 +17,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
+
+_log = logging.getLogger("jarvis.store")
 
 try:
     import sqlite3
@@ -40,6 +43,8 @@ class JarvisStore:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.sessions_dir = self.data_dir / "sessions"
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
+        self.music_dir = self.data_dir / "music_library"
+        self.music_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / "jarvis.db"
         self.json_path = self.data_dir / "jarvis_store.json"
         self._lock = threading.RLock()
@@ -47,28 +52,39 @@ class JarvisStore:
         if self._use_sqlite:
             self._init_schema()
         else:
-            self._mem: dict[str, list[dict[str, Any]]] = self._load_json()
+            self._mem: dict[str, Any] = self._load_json()
 
-    def _load_json(self) -> dict[str, list[dict[str, Any]]]:
+    def _load_json(self) -> dict[str, Any]:
         if self.json_path.is_file():
             try:
                 raw = json.loads(self.json_path.read_text(encoding="utf-8"))
+                kv_raw = raw.get("kv", {})
                 return {
                     "memories": list(raw.get("memories", [])),
                     "notes": list(raw.get("notes", [])),
                     "reminders": list(raw.get("reminders", [])),
+                    "music_tracks": list(raw.get("music_tracks", [])),
+                    "push_subscriptions": list(raw.get("push_subscriptions", [])),
+                    "kv": dict(kv_raw) if isinstance(kv_raw, dict) else {},
                 }
-            except (OSError, json.JSONDecodeError):
-                pass
-        return {"memories": [], "notes": [], "reminders": []}
+            except (OSError, json.JSONDecodeError) as exc:
+                _log.warning("Failed to load JSON store %s: %s", self.json_path, exc)
+        return {
+            "memories": [],
+            "notes": [],
+            "reminders": [],
+            "music_tracks": [],
+            "push_subscriptions": [],
+            "kv": {},
+        }
 
     def _save_json(self) -> None:
         try:
             tmp = self.json_path.with_suffix(".json.tmp")
             tmp.write_text(json.dumps(self._mem, indent=2, ensure_ascii=False), encoding="utf-8")
             tmp.replace(self.json_path)
-        except OSError:
-            pass
+        except OSError as exc:
+            _log.warning("Failed to persist JSON store %s: %s", self.json_path, exc)
 
     @contextlib.contextmanager
     def _connect(self) -> Iterator[Any]:
@@ -109,6 +125,31 @@ class JarvisStore:
                     completed INTEGER NOT NULL DEFAULT 0,
                     notified INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS music_tracks (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    prompt TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    mime_type TEXT NOT NULL,
+                    ext TEXT NOT NULL,
+                    size INTEGER NOT NULL DEFAULT 0,
+                    lyrics TEXT NOT NULL DEFAULT '',
+                    interaction_id TEXT NOT NULL DEFAULT '',
+                    parent_track_id TEXT NOT NULL DEFAULT '',
+                    gcs_object TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS push_subscriptions (
+                    endpoint TEXT PRIMARY KEY,
+                    p256dh TEXT NOT NULL,
+                    auth TEXT NOT NULL,
+                    user_agent TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS kv_store (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
                 );
                 """,
             )
@@ -452,8 +493,8 @@ class JarvisStore:
                 os.replace(tmp_path, path)
                 tmp_path = None
                 self._prune_sessions(max_sessions=max_sessions)
-            except OSError:
-                pass
+            except OSError as exc:
+                _log.warning("Failed to save session %s: %s", session_id, exc)
             finally:
                 if tmp_path is not None:
                     try:
@@ -466,8 +507,8 @@ class JarvisStore:
             files = self._collect_session_files()
             for _, stale in files[max(1, max_sessions):]:
                 stale.unlink(missing_ok=True)
-        except OSError:
-            pass
+        except OSError as exc:
+            _log.warning("Failed to prune stale sessions: %s", exc)
 
     def load_session(self, session_id: str) -> dict[str, Any] | None:
         path = self._safe_session_path(session_id)
@@ -496,3 +537,278 @@ class JarvisStore:
             except (OSError, json.JSONDecodeError):
                 continue
         return results
+
+    # ------------------------------------------------------------------
+    # Key-value settings (VAPID keys, hashed companion token, etc.)
+    # ------------------------------------------------------------------
+    def get_kv(self, key: str) -> str | None:
+        clean_key = (key or "").strip()
+        if not clean_key:
+            return None
+        with self._lock:
+            if self._use_sqlite:
+                with self._connect() as conn:
+                    row = conn.execute("SELECT value FROM kv_store WHERE key = ?", (clean_key,)).fetchone()
+                return str(row["value"]) if row else None
+            val = self._mem.setdefault("kv", {}).get(clean_key)
+            return str(val) if val is not None else None
+
+    def set_kv(self, key: str, value: str) -> None:
+        clean_key = (key or "").strip()
+        if not clean_key:
+            raise ValueError("KV key cannot be empty.")
+        with self._lock:
+            if self._use_sqlite:
+                with self._connect() as conn:
+                    conn.execute(
+                        "INSERT INTO kv_store (key, value) VALUES (?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (clean_key, str(value)),
+                    )
+                return
+            self._mem.setdefault("kv", {})[clean_key] = str(value)
+            self._save_json()
+
+    def delete_kv(self, key: str) -> bool:
+        clean_key = (key or "").strip()
+        if not clean_key:
+            return False
+        with self._lock:
+            if self._use_sqlite:
+                with self._connect() as conn:
+                    cur = conn.execute("DELETE FROM kv_store WHERE key = ?", (clean_key,))
+                    return cur.rowcount > 0
+            existed = clean_key in self._mem.setdefault("kv", {})
+            if existed:
+                self._mem["kv"].pop(clean_key, None)
+                self._save_json()
+            return existed
+
+    # ------------------------------------------------------------------
+    # Web Push subscriptions
+    # ------------------------------------------------------------------
+    def add_push_subscription(
+        self,
+        endpoint: str,
+        p256dh: str,
+        auth: str,
+        user_agent: str = "",
+        *,
+        max_subs: int = 25,
+    ) -> dict[str, Any]:
+        item = {
+            "endpoint": endpoint.strip(),
+            "p256dh": p256dh.strip(),
+            "auth": auth.strip(),
+            "user_agent": (user_agent or "").strip()[:240],
+            "created_at": _utc_now_iso(),
+        }
+        if not item["endpoint"] or not item["p256dh"] or not item["auth"]:
+            raise ValueError("Push subscription requires endpoint, p256dh, and auth.")
+        with self._lock:
+            if self._use_sqlite:
+                with self._connect() as conn:
+                    conn.execute(
+                        "INSERT INTO push_subscriptions (endpoint, p256dh, auth, user_agent, created_at) "
+                        "VALUES (?, ?, ?, ?, ?) "
+                        "ON CONFLICT(endpoint) DO UPDATE SET "
+                        "p256dh = excluded.p256dh, auth = excluded.auth, "
+                        "user_agent = excluded.user_agent, created_at = excluded.created_at",
+                        (item["endpoint"], item["p256dh"], item["auth"], item["user_agent"], item["created_at"]),
+                    )
+                    rows = conn.execute(
+                        "SELECT endpoint FROM push_subscriptions ORDER BY created_at DESC, rowid DESC",
+                    ).fetchall()
+                    for stale in rows[max_subs:]:
+                        conn.execute("DELETE FROM push_subscriptions WHERE endpoint = ?", (stale["endpoint"],))
+                return item
+            subs = [s for s in self._mem.setdefault("push_subscriptions", []) if s.get("endpoint") != item["endpoint"]]
+            subs.insert(0, item)
+            self._mem["push_subscriptions"] = subs[:max_subs]
+            self._save_json()
+            return item
+
+    def list_push_subscriptions(self) -> list[dict[str, Any]]:
+        with self._lock:
+            if self._use_sqlite:
+                with self._connect() as conn:
+                    rows = conn.execute(
+                        "SELECT * FROM push_subscriptions ORDER BY created_at DESC, rowid DESC",
+                    ).fetchall()
+                return [dict(r) for r in rows]
+            return list(self._mem.setdefault("push_subscriptions", []))
+
+    def delete_push_subscription(self, endpoint: str) -> bool:
+        clean = (endpoint or "").strip()
+        if not clean:
+            return False
+        with self._lock:
+            if self._use_sqlite:
+                with self._connect() as conn:
+                    cur = conn.execute("DELETE FROM push_subscriptions WHERE endpoint = ?", (clean,))
+                    return cur.rowcount > 0
+            subs = self._mem.setdefault("push_subscriptions", [])
+            before = len(subs)
+            self._mem["push_subscriptions"] = [s for s in subs if s.get("endpoint") != clean]
+            changed = len(self._mem["push_subscriptions"]) < before
+            if changed:
+                self._save_json()
+            return changed
+
+    # ------------------------------------------------------------------
+    # Persistent generated music library (disk + optional GCS object ref)
+    # ------------------------------------------------------------------
+    def _safe_music_path(self, track_id: str, ext: str) -> Path:
+        safe_id = "".join(ch for ch in str(track_id) if ch.isalnum() or ch in ("-", "_"))
+        if not safe_id or safe_id != str(track_id):
+            raise ValueError("Invalid track id.")
+        safe_ext = "wav" if str(ext).lower() == "wav" else "mp3"
+        target = (self.music_dir / f"{safe_id}.{safe_ext}").resolve()
+        if target.parent != self.music_dir.resolve():
+            raise ValueError("Invalid track path.")
+        return target
+
+    def save_music_track(
+        self,
+        meta: dict[str, Any],
+        audio_bytes: bytes | None = None,
+        *,
+        max_tracks: int = 40,
+        max_total_bytes: int = 200 * 1024 * 1024,
+    ) -> dict[str, Any]:
+        import time as _time
+
+        track_id = str(meta.get("id") or "").strip()
+        ext = "wav" if str(meta.get("ext") or "mp3").lower() == "wav" else "mp3"
+        path = self._safe_music_path(track_id, ext)
+        size = int(meta.get("size") or (len(audio_bytes) if audio_bytes is not None else 0))
+        record = {
+            "id": track_id,
+            "title": str(meta.get("title") or "Untitled Lyria Track")[:120],
+            "prompt": str(meta.get("prompt") or "")[:1200],
+            "model": str(meta.get("model") or "lyria-4")[:60],
+            "mime_type": str(meta.get("mime_type") or ("audio/wav" if ext == "wav" else "audio/mpeg"))[:60],
+            "ext": ext,
+            "size": size,
+            "lyrics": str(meta.get("lyrics") or "")[:8000],
+            "interaction_id": str(meta.get("interaction_id") or "")[:160],
+            "parent_track_id": str(meta.get("parent_track_id") or "")[:64],
+            "gcs_object": str(meta.get("gcs_object") or "")[:240],
+            "created_at": float(meta.get("created_at") or _time.time()),
+        }
+        with self._lock:
+            if audio_bytes is not None:
+                tmp_path: str | None = None
+                try:
+                    with tempfile.NamedTemporaryFile(dir=self.music_dir, prefix=f".{track_id}.", suffix=".tmp", delete=False) as tf:
+                        tmp_path = tf.name
+                        tf.write(audio_bytes)
+                    os.replace(tmp_path, path)
+                    tmp_path = None
+                except OSError as exc:
+                    _log.warning("Failed to write music track %s: %s", track_id, exc)
+                finally:
+                    if tmp_path is not None:
+                        try:
+                            os.unlink(tmp_path)
+                        except OSError:
+                            pass
+            if self._use_sqlite:
+                with self._connect() as conn:
+                    conn.execute(
+                        "INSERT INTO music_tracks "
+                        "(id, title, prompt, model, mime_type, ext, size, lyrics, interaction_id, parent_track_id, gcs_object, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        "ON CONFLICT(id) DO UPDATE SET "
+                        "title=excluded.title, prompt=excluded.prompt, model=excluded.model, mime_type=excluded.mime_type, "
+                        "ext=excluded.ext, size=excluded.size, lyrics=excluded.lyrics, interaction_id=excluded.interaction_id, "
+                        "parent_track_id=excluded.parent_track_id, gcs_object=excluded.gcs_object, created_at=excluded.created_at",
+                        (
+                            record["id"],
+                            record["title"],
+                            record["prompt"],
+                            record["model"],
+                            record["mime_type"],
+                            record["ext"],
+                            record["size"],
+                            record["lyrics"],
+                            record["interaction_id"],
+                            record["parent_track_id"],
+                            record["gcs_object"],
+                            record["created_at"],
+                        ),
+                    )
+            else:
+                tracks = [t for t in self._mem.setdefault("music_tracks", []) if t.get("id") != track_id]
+                tracks.insert(0, record)
+                self._mem["music_tracks"] = tracks
+                self._save_json()
+            self._prune_music_tracks(max_tracks=max_tracks, max_total_bytes=max_total_bytes)
+        return record
+
+    def _prune_music_tracks(self, *, max_tracks: int = 40, max_total_bytes: int = 200 * 1024 * 1024) -> None:
+        items = self.list_music_tracks(limit=200)
+        to_remove: list[dict[str, Any]] = []
+        if len(items) > max_tracks:
+            to_remove.extend(items[max_tracks:])
+            items = items[:max_tracks]
+        total_bytes = sum(int(i.get("size") or 0) for i in items)
+        while items and total_bytes > max_total_bytes:
+            oldest = items.pop()
+            total_bytes -= int(oldest.get("size") or 0)
+            to_remove.append(oldest)
+        for stale in to_remove:
+            self.delete_music_track(str(stale.get("id") or ""))
+
+    def list_music_tracks(self, limit: int = 30) -> list[dict[str, Any]]:
+        with self._lock:
+            if self._use_sqlite:
+                with self._connect() as conn:
+                    rows = conn.execute(
+                        "SELECT * FROM music_tracks ORDER BY created_at DESC LIMIT ?",
+                        (max(1, limit),),
+                    ).fetchall()
+                return [dict(r) for r in rows]
+            tracks = list(self._mem.setdefault("music_tracks", []))
+            tracks.sort(key=lambda t: float(t.get("created_at") or 0), reverse=True)
+            return tracks[:max(1, limit)]
+
+    def get_music_track_record(self, track_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            if self._use_sqlite:
+                with self._connect() as conn:
+                    row = conn.execute("SELECT * FROM music_tracks WHERE id = ?", (track_id,)).fetchone()
+                return dict(row) if row else None
+            for t in self._mem.setdefault("music_tracks", []):
+                if t.get("id") == track_id:
+                    return dict(t)
+            return None
+
+    def read_music_audio(self, track_id: str, ext: str) -> bytes | None:
+        try:
+            path = self._safe_music_path(track_id, ext)
+            if path.is_file():
+                return path.read_bytes()
+        except (OSError, ValueError) as exc:
+            _log.warning("Failed to read music track %s: %s", track_id, exc)
+        return None
+
+    def delete_music_track(self, track_id: str) -> bool:
+        with self._lock:
+            rec = self.get_music_track_record(track_id)
+            if rec:
+                try:
+                    self._safe_music_path(track_id, str(rec.get("ext") or "mp3")).unlink(missing_ok=True)
+                except (OSError, ValueError):
+                    pass
+            if self._use_sqlite:
+                with self._connect() as conn:
+                    cur = conn.execute("DELETE FROM music_tracks WHERE id = ?", (track_id,))
+                    return cur.rowcount > 0
+            tracks = self._mem.setdefault("music_tracks", [])
+            before = len(tracks)
+            self._mem["music_tracks"] = [t for t in tracks if t.get("id") != track_id]
+            changed = len(self._mem["music_tracks"]) < before
+            if changed:
+                self._save_json()
+            return changed

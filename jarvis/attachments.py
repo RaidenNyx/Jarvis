@@ -225,9 +225,12 @@ def _extract_docx_text(data: bytes) -> tuple[str, bool]:
         if total_uncompressed > MAX_DOCX_UNCOMPRESSED_BYTES:
             raise ValueError("DOCX file exceeds the 10 MB uncompressed safety limit.")
         try:
-            xml_bytes = zf.read("word/document.xml")
+            with zf.open("word/document.xml", "r") as doc_fh:
+                xml_bytes = doc_fh.read(MAX_DOCX_UNCOMPRESSED_BYTES + 1)
         except KeyError as exc:
             raise ValueError("Invalid DOCX file: missing word/document.xml.") from exc
+        if len(xml_bytes) > MAX_DOCX_UNCOMPRESSED_BYTES:
+            raise ValueError("DOCX file exceeds the 10 MB uncompressed safety limit.")
     root = ET.fromstring(xml_bytes)
     paragraphs: list[str] = []
     for elem in root.iter():
@@ -299,7 +302,7 @@ def _extract_pdf_text(data: bytes) -> tuple[str, bool]:
     chunks: list[str] = []
     total_chars = 0
     total_inflated = 0
-    stream_re = re.compile(rb"stream\r?\n(.*?)\r?\nendstream", re.S)
+    stream_re = re.compile(rb"stream[ \t]*\r?\n(.*?)\r?\nendstream", re.S)
     text_tok_re = re.compile(rb"\(((?:\\.|[^\\()])*)\)\s*Tj|\[((?:.|\n)*?)\]\s*TJ", re.S)
     arr_str_re = re.compile(rb"\(((?:\\.|[^\\()])*)\)|<([0-9A-Fa-f\s]+)>")
 
@@ -375,7 +378,9 @@ def _is_likely_text(data: bytes) -> bool:
     if b"\x00" in sample:
         return False
     try:
-        sample.decode("utf-8")
+        import codecs
+
+        codecs.getincrementaldecoder("utf-8")().decode(sample, final=len(data) <= 4096)
         return True
     except UnicodeDecodeError:
         return False

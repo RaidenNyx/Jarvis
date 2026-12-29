@@ -17,8 +17,10 @@ from typing import Any
 from urllib.parse import urlparse
 
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect
@@ -32,18 +34,23 @@ from .attachments import (
     parse_uploaded_attachment,
     prune_attachments,
 )
+from .companion import CompanionBridge
 from .config import JarvisConfig
+from .live_voice import run_live_voice_session
 from .music_studio import (
     FLOW_MUSIC_URL,
     VALID_LYRIA_MODELS,
+    GcsMusicBackend,
     generate_lyria_track,
     prune_generated_tracks,
+    record_public_dict,
     sanitize_track_filename,
 )
 from .store import JarvisStore
 from .telemetry import TimerManager, collect_system_telemetry
 from .tools import parse_due_timestamp
 from .voice import synthesize_speech, transcribe_audio
+from .web_push import broadcast_web_push, get_or_create_vapid_keys, send_web_push
 
 WEB_DIR = Path(__file__).parent / "web"
 
@@ -62,6 +69,39 @@ _MAX_STT_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 
 class _SessionCapacityError(RuntimeError):
     """Raised when all isolated session slots are occupied by active clients."""
+
+
+_CSP_POLICY = "; ".join(
+    [
+        "default-src 'self'",
+        "script-src 'self' https://www.gstatic.com https://www.youtube.com https://s.ytimg.com https://sdk.scdn.co https://open.spotify.com https://apis.google.com",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' data: https://fonts.gstatic.com",
+        "img-src 'self' data: blob: https:",
+        "media-src 'self' data: blob: https:",
+        "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://open.spotify.com https://accounts.google.com https://*.firebaseapp.com",
+        "connect-src 'self' wss: ws: https://*.googleapis.com https://*.gstatic.com https://*.firebaseio.com https://*.firebaseapp.com https://api.spotify.com https://accounts.spotify.com https://api.github.com https://www.youtube.com https://open.spotify.com https://api.open-meteo.com https://geocoding-api.open-meteo.com",
+        "worker-src 'self' blob:",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "frame-ancestors 'none'",
+    ],
+)
+
+
+class _SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next: Any) -> Response:
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault(
+            "Permissions-Policy",
+            "microphone=(self), clipboard-write=(self), autoplay=(self), camera=(), geolocation=()",
+        )
+        if not request.url.path.startswith("/download/"):
+            response.headers.setdefault("Content-Security-Policy", _CSP_POLICY)
+        return response
 
 
 def _normalize_host_port(netloc: str, scheme: str) -> tuple[str, int] | None:
@@ -281,24 +321,37 @@ class JarvisHub:
                 await asyncio.sleep(1.0)
                 tick += 1
 
-                if not self.clients:
+                has_push = bool(tick % 5 == 0 and self.agent.store.list_push_subscriptions())
+                if not self.clients and not has_push:
                     continue
 
-                for timer in self.agent.timers.pop_completed():
-                    if not self.clients:
-                        break
-                    await self.broadcast({"type": "timer_done", "timer": timer})
+                if self.clients:
+                    for timer in self.agent.timers.pop_completed():
+                        if not self.clients:
+                            break
+                        await self.broadcast({"type": "timer_done", "timer": timer})
 
                 for reminder in self.agent.store.pop_due_reminders():
-                    if not self.clients:
-                        break
-                    await self.broadcast({"type": "reminder_due", "reminder": reminder})
-                    await self.broadcast(
-                        {
-                            "type": "data_sync",
-                            "reminders": self.agent.store.list_reminders(include_completed=True)[:30],
-                        },
-                    )
+                    if self.clients:
+                        await self.broadcast({"type": "reminder_due", "reminder": reminder})
+                        await self.broadcast(
+                            {
+                                "type": "data_sync",
+                                "reminders": self.agent.store.list_reminders(include_completed=True)[:30],
+                            },
+                        )
+                    if self.agent.store.list_push_subscriptions():
+                        asyncio.create_task(
+                            broadcast_web_push(
+                                self.agent.store,
+                                {
+                                    "title": "J.A.R.V.I.S. Reminder",
+                                    "body": str(reminder.get("text") or "Reminder due"),
+                                    "tag": f"jarvis-rem-{reminder.get('id', '')}",
+                                    "url": "/",
+                                },
+                            ),
+                        )
 
                 if self.clients and tick % 2 == 0:
                     await self.broadcast(self.build_telemetry_payload())
@@ -420,6 +473,7 @@ class _ClientSession:
     agent: JarvisAgent
     hub: JarvisHub
     last_used: float
+    companion: CompanionBridge | None = None
     attachments: dict[str, ParsedAttachment] = field(default_factory=dict)
 
 
@@ -438,11 +492,16 @@ def create_app(
         if multi_user is not None
         else (raw_mu in ("1", "true", "yes") if raw_mu else bool(os.getenv("K_SERVICE")))
     )
+    gcs_music = GcsMusicBackend()
 
     resolved_store = store or JarvisStore(base_cfg.data_dir)
     resolved_timers = timers or TimerManager()
+    default_companion = CompanionBridge(resolved_store)
     default_agent = JarvisAgent(base_cfg, store=resolved_store, timers=resolved_timers)
     default_agent.services.cloud_runtime = multi_user_enabled
+    default_agent.services.companion = default_companion
+    default_agent.services.music_gcs = gcs_music
+    default_agent.services.session_scope = "default"
     default_hub = JarvisHub(default_agent, cloud_runtime=multi_user_enabled)
     default_session = _ClientSession(
         session_id="default",
@@ -452,6 +511,7 @@ def create_app(
         agent=default_agent,
         hub=default_hub,
         last_used=time.time(),
+        companion=default_companion,
     )
     isolated_sessions: dict[str, _ClientSession] = {}
     sessions_lock = asyncio.Lock()
@@ -489,8 +549,12 @@ def create_app(
             s_cfg = base_cfg.model_copy(deep=True)
             s_store = JarvisStore(base_cfg.data_dir / "sessions" / digest)
             s_timers = TimerManager()
+            s_companion = CompanionBridge(s_store)
             s_agent = JarvisAgent(s_cfg, store=s_store, timers=s_timers)
             s_agent.services.cloud_runtime = multi_user_enabled
+            s_agent.services.companion = s_companion
+            s_agent.services.music_gcs = gcs_music
+            s_agent.services.session_scope = digest
             s_hub = JarvisHub(s_agent, cloud_runtime=multi_user_enabled)
             if reserve_ws:
                 s_hub._pending_clients += 1
@@ -502,6 +566,7 @@ def create_app(
                 agent=s_agent,
                 hub=s_hub,
                 last_used=time.time(),
+                companion=s_companion,
             )
             isolated_sessions[sid] = sess
         for old in evicted:
@@ -534,6 +599,34 @@ def create_app(
         if not _is_same_origin(request.headers, request.url.scheme):
             return JSONResponse({"error": "Cross-origin request blocked."}, status_code=403)
         return None
+
+    def _enforce_cloud_endpoint_urls(updates: dict[str, Any]) -> None:
+        if not multi_user_enabled:
+            return
+        from .tools import validate_public_url
+
+        for field_name in ("openai_base_url", "ollama_host"):
+            raw = updates.get(field_name)
+            if isinstance(raw, str) and raw.strip():
+                validate_public_url(raw.strip())
+
+    async def _read_bounded_form(request: Request, max_bytes: int) -> Any:
+        total = 0
+        chunks: list[bytes] = []
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > max_bytes:
+                raise OverflowError("Upload exceeds maximum allowed size.")
+            chunks.append(chunk)
+        body = b"".join(chunks)
+
+        async def _replay_receive() -> dict[str, Any]:
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        bounded_req = Request(request.scope, receive=_replay_receive)
+        return await bounded_req.form()
 
     async def _handle_capacity_error(_request: Request, exc: Exception) -> JSONResponse:
         return JSONResponse({"error": str(exc)}, status_code=503)
@@ -624,9 +717,20 @@ def create_app(
         import re
 
         filename = request.path_params.get("filename", "")
+        downloads_dir = (WEB_DIR / "downloads").resolve()
+        if filename == "latest.apk":
+            apks = []
+            if downloads_dir.is_dir():
+                for p in downloads_dir.glob("*.apk"):
+                    ver_m = re.search(r"(\d+)\.(\d+)\.(\d+)", p.name)
+                    ver = tuple(int(g) for g in ver_m.groups()) if ver_m else (0, 0, 0)
+                    apks.append((ver, p.stat().st_mtime, p.name))
+            if not apks:
+                return JSONResponse({"error": "No APK available."}, status_code=404)
+            apks.sort(reverse=True)
+            return RedirectResponse(url=f"/download/{apks[0][2]}", status_code=302)
         if not re.fullmatch(r"[A-Za-z0-9._-]+\.apk", filename) or ".." in filename:
             return JSONResponse({"error": "File not found."}, status_code=404)
-        downloads_dir = (WEB_DIR / "downloads").resolve()
         target = (downloads_dir / filename).resolve()
         if target.parent != downloads_dir or not target.is_file():
             return JSONResponse({"error": "APK not found."}, status_code=404)
@@ -712,6 +816,7 @@ def create_app(
             return JSONResponse({"error": "JSON body must be an object."}, status_code=400)
         persist = bool(body.pop("persist", False)) and not multi_user_enabled
         try:
+            _enforce_cloud_endpoint_urls(body)
             sess.config.apply_updates(body, persist=persist)
             sess.agent.rebuild_agent()
         except ValueError as exc:
@@ -796,7 +901,7 @@ def create_app(
             body = await request.json()
             due_raw = body.get("due_at") or body.get("due")
             due_str = str(due_raw).strip() if due_raw else ""
-            parsed_due = parse_due_timestamp(due_str) if due_str else None
+            parsed_due = parse_due_timestamp(due_str, tz_name=sess.config.user_timezone or None) if due_str else None
             if due_str and parsed_due is None:
                 raise ValueError(f"Could not understand reminder time '{due_str}'.")
             item = sess.store.add_reminder(text=str(body.get("text", "")), due_at=parsed_due)
@@ -898,7 +1003,7 @@ def create_app(
         form = None
         created: list[dict[str, Any]] = []
         try:
-            form = await request.form()
+            form = await _read_bounded_form(request, MAX_BATCH_BYTES + 2 * 1024 * 1024)
             raw_files = [item for item in form.getlist("files") if hasattr(item, "read")]
             if not raw_files:
                 single = form.get("file")
@@ -952,6 +1057,12 @@ def create_app(
                 sess.attachments[parsed.id] = parsed
                 created.append(parsed.public_dict())
             prune_attachments(sess.attachments)
+        except OverflowError:
+            return _with_sid_cookie(
+                JSONResponse({"error": "Attachment batch exceeds maximum allowed size (15 MB)."}, status_code=413),
+                request,
+                new_sid,
+            )
         except ValueError as exc:
             return _with_sid_cookie(JSONResponse({"error": str(exc)}, status_code=400), request, new_sid)
         finally:
@@ -979,10 +1090,28 @@ def create_app(
 
     async def list_generated_music(request: Request) -> Response:
         sess, new_sid = await _resolve_http_session(request)
-        store = _get_generated_store(sess)
-        prune_generated_tracks(store)
-        items = [tr.public_dict() for tr in sorted(store.values(), key=lambda t: t.created_at, reverse=True)]
-        return _with_sid_cookie(JSONResponse({"items": items, "flow_music_url": FLOW_MUSIC_URL}), request, new_sid)
+        mem_store = _get_generated_store(sess)
+        prune_generated_tracks(mem_store)
+        by_id: dict[str, dict[str, Any]] = {}
+        for rec in sess.store.list_music_tracks(limit=40):
+            tid = str(rec.get("id") or "")
+            if tid:
+                by_id[tid] = record_public_dict(rec)
+        for tid, tr in mem_store.items():
+            if tid not in by_id:
+                by_id[tid] = tr.public_dict()
+        items = sorted(by_id.values(), key=lambda t: int(t.get("created_at") or 0), reverse=True)
+        return _with_sid_cookie(
+            JSONResponse(
+                {
+                    "items": items,
+                    "flow_music_url": FLOW_MUSIC_URL,
+                    "storage_backend": "gcs" if gcs_music.enabled else "local",
+                },
+            ),
+            request,
+            new_sid,
+        )
 
     async def generate_music_api(request: Request) -> Response:
         blocked = _reject_cross_origin(request)
@@ -1013,8 +1142,19 @@ def create_app(
         prev_interaction_id = ""
         parent_track_id = ""
         if previous_track_id:
-            parent = store.get(previous_track_id)
-            if parent is None:
+            parent_obj = store.get(previous_track_id)
+            parent_meta: dict[str, Any] | None = None
+            if parent_obj is not None:
+                parent_meta = {
+                    "id": parent_obj.id,
+                    "model": parent_obj.model,
+                    "interaction_id": parent_obj.interaction_id,
+                }
+            else:
+                rec = sess.store.get_music_track_record(previous_track_id)
+                if rec is not None:
+                    parent_meta = rec
+            if parent_meta is None:
                 return _with_sid_cookie(
                     JSONResponse(
                         {"error": "Previous track not found or expired. Generate a new track first.", "flow_music_url": FLOW_MUSIC_URL},
@@ -1023,7 +1163,7 @@ def create_app(
                     request,
                     new_sid,
                 )
-            if parent.model != "lyria-4" or not parent.interaction_id:
+            if str(parent_meta.get("model") or "") != "lyria-4" or not str(parent_meta.get("interaction_id") or ""):
                 return _with_sid_cookie(
                     JSONResponse(
                         {"error": "Multi-turn editing is only supported on Lyria 4 tracks.", "flow_music_url": FLOW_MUSIC_URL},
@@ -1032,8 +1172,8 @@ def create_app(
                     request,
                     new_sid,
                 )
-            prev_interaction_id = parent.interaction_id
-            parent_track_id = parent.id
+            prev_interaction_id = str(parent_meta["interaction_id"])
+            parent_track_id = str(parent_meta["id"])
             requested_model = "lyria-4"
 
         reference_blocks: list[dict[str, Any]] = []
@@ -1068,11 +1208,19 @@ def create_app(
                 new_sid,
             )
 
+        gcs_object = ""
+        if gcs_music.enabled:
+            obj_name = gcs_music.object_name(track.id, track.ext, sess.agent.services.session_scope)
+            if await gcs_music.upload(obj_name, track.audio_bytes, track.mime_type):
+                gcs_object = obj_name
+        meta = track.public_dict()
+        sess.store.save_music_track({**meta, "gcs_object": gcs_object, "created_at": track.created_at}, track.audio_bytes)
+        meta["persisted"] = True
         store[track.id] = track
         sess.agent.services.last_generated_track_id = track.id
         prune_generated_tracks(store)
         return _with_sid_cookie(
-            JSONResponse({"ok": True, "track": track.public_dict(), "flow_music_url": FLOW_MUSIC_URL}),
+            JSONResponse({"ok": True, "track": meta, "flow_music_url": FLOW_MUSIC_URL}),
             request,
             new_sid,
         )
@@ -1083,16 +1231,30 @@ def create_app(
         prune_generated_tracks(store)
         track_id = str(request.path_params.get("track_id") or "")
         track = store.get(track_id)
-        if track is None:
+        data: bytes | None = track.audio_bytes if track is not None else None
+        title = track.title if track is not None else ""
+        ext = track.ext if track is not None else "mp3"
+        mime_type = track.mime_type if track is not None else "audio/mpeg"
+
+        if data is None:
+            rec = sess.store.get_music_track_record(track_id)
+            if rec is not None:
+                title = str(rec.get("title") or "jarvis-track")
+                ext = "wav" if str(rec.get("ext") or "mp3").lower() == "wav" else "mp3"
+                mime_type = str(rec.get("mime_type") or ("audio/wav" if ext == "wav" else "audio/mpeg"))
+                data = sess.store.read_music_audio(track_id, ext)
+                if data is None and gcs_music.enabled and rec.get("gcs_object"):
+                    data = await gcs_music.download(str(rec["gcs_object"]))
+
+        if data is None:
             return _with_sid_cookie(
                 JSONResponse({"error": "Generated track not found or expired."}, status_code=404),
                 request,
                 new_sid,
             )
 
-        data = track.audio_bytes
         total = len(data)
-        filename = sanitize_track_filename(track.title, track.ext)
+        filename = sanitize_track_filename(title, ext)
         download_flag = str(request.query_params.get("download") or "").lower() in ("1", "true", "yes")
         disposition = f'attachment; filename="{filename}"' if download_flag else f'inline; filename="{filename}"'
         base_headers = {
@@ -1136,7 +1298,7 @@ def create_app(
                 Response(
                     content=chunk,
                     status_code=206,
-                    media_type=track.mime_type,
+                    media_type=mime_type,
                     headers={
                         **base_headers,
                         "Content-Range": f"bytes {start}-{end}/{total}",
@@ -1151,7 +1313,7 @@ def create_app(
             Response(
                 content=data,
                 status_code=200,
-                media_type=track.mime_type,
+                media_type=mime_type,
                 headers={**base_headers, "Content-Length": str(total)},
             ),
             request,
@@ -1165,7 +1327,12 @@ def create_app(
         sess, new_sid = await _resolve_http_session(request)
         store = _get_generated_store(sess)
         track_id = str(request.path_params.get("track_id") or "")
-        removed = store.pop(track_id, None) is not None
+        removed_mem = store.pop(track_id, None) is not None
+        rec = sess.store.get_music_track_record(track_id)
+        if rec and gcs_music.enabled and rec.get("gcs_object"):
+            await gcs_music.delete(str(rec["gcs_object"]))
+        removed_db = sess.store.delete_music_track(track_id)
+        removed = removed_mem or removed_db
         if removed and getattr(sess.agent.services, "last_generated_track_id", "") == track_id:
             newest = max(store.values(), key=lambda t: t.created_at, default=None)
             sess.agent.services.last_generated_track_id = newest.id if newest is not None else ""
@@ -1260,11 +1427,15 @@ def create_app(
                     )
         form = None
         try:
-            form = await request.form()
+            form = await _read_bounded_form(request, _MAX_STT_UPLOAD_BYTES + 1024 * 1024)
             upload = form.get("file")
             language = str(form.get("language", "")).strip() or None
             if upload is None or not hasattr(upload, "read"):
-                return JSONResponse({"error": "Missing audio file upload."}, status_code=400)
+                return _with_sid_cookie(
+                    JSONResponse({"error": "Missing audio file upload."}, status_code=400),
+                    request,
+                    new_sid,
+                )
             buf = bytearray()
             while True:
                 chunk = await upload.read(min(1024 * 1024, (_MAX_STT_UPLOAD_BYTES + 1) - len(buf)))
@@ -1272,9 +1443,13 @@ def create_app(
                     break
                 buf.extend(chunk)
                 if len(buf) > _MAX_STT_UPLOAD_BYTES:
-                    return JSONResponse(
-                        {"error": "Audio upload exceeds maximum allowed size (10 MB)."},
-                        status_code=413,
+                    return _with_sid_cookie(
+                        JSONResponse(
+                            {"error": "Audio upload exceeds maximum allowed size (10 MB)."},
+                            status_code=413,
+                        ),
+                        request,
+                        new_sid,
                     )
             audio_bytes = bytes(buf)
             result = await transcribe_audio(
@@ -1284,10 +1459,20 @@ def create_app(
                 config=sess.config,
                 language=language,
             )
+        except OverflowError:
+            return _with_sid_cookie(
+                JSONResponse({"error": "Audio upload exceeds maximum allowed size (10 MB)."}, status_code=413),
+                request,
+                new_sid,
+            )
         except ValueError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
+            return _with_sid_cookie(JSONResponse({"error": str(exc)}, status_code=400), request, new_sid)
         except Exception as exc:
-            return JSONResponse({"error": f"Transcription failed: {exc}"}, status_code=502)
+            return _with_sid_cookie(
+                JSONResponse({"error": f"Transcription failed: {exc}"}, status_code=502),
+                request,
+                new_sid,
+            )
         finally:
             if form is not None:
                 with contextlib.suppress(Exception):
@@ -1409,7 +1594,7 @@ def create_app(
                     try:
                         due_raw = msg.get("due_at") or msg.get("due")
                         due_str = str(due_raw).strip() if due_raw else ""
-                        parsed_due = parse_due_timestamp(due_str) if due_str else None
+                        parsed_due = parse_due_timestamp(due_str, tz_name=sess.config.user_timezone or None) if due_str else None
                         if due_str and parsed_due is None:
                             raise ValueError(f"Could not understand reminder time '{due_str}'.")
                         sess.store.add_reminder(text=str(msg.get("text", "")), due_at=parsed_due)
@@ -1465,6 +1650,7 @@ def create_app(
                             raise ValueError("Configuration payload must be a JSON object.")
                         updates = dict(raw_payload)
                         persist = bool(updates.pop("persist", False)) and not multi_user_enabled
+                        _enforce_cloud_endpoint_urls(updates)
                         sess.config.apply_updates(updates, persist=persist)
                         sess.agent.rebuild_agent()
                         pub = sess.config.public_dict()
@@ -1484,6 +1670,150 @@ def create_app(
             if reserved:
                 sess.hub._pending_clients = max(0, sess.hub._pending_clients - 1)
             sess.hub.clients.discard(websocket)
+
+    # --- Web Push (VAPID) ---
+    async def push_vapid_public_key(request: Request) -> Response:
+        sess, new_sid = await _resolve_http_session(request)
+        _, pub_b64u = get_or_create_vapid_keys(sess.store)
+        subs = sess.store.list_push_subscriptions()
+        return _with_sid_cookie(
+            JSONResponse({"public_key": pub_b64u, "subscription_count": len(subs)}),
+            request,
+            new_sid,
+        )
+
+    async def push_subscribe(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
+        try:
+            body = await request.json()
+            endpoint = str(body.get("endpoint") or "").strip()
+            keys = body.get("keys") if isinstance(body.get("keys"), dict) else {}
+            p256dh = str(keys.get("p256dh") or "").strip()
+            auth = str(keys.get("auth") or "").strip()
+            if not endpoint.startswith("https://"):
+                raise ValueError("Push endpoint must be an https:// URL.")
+            from .tools import validate_public_url
+
+            validate_public_url(endpoint)
+            sess.store.add_push_subscription(
+                endpoint=endpoint,
+                p256dh=p256dh,
+                auth=auth,
+                user_agent=request.headers.get("user-agent", ""),
+            )
+            return _with_sid_cookie(JSONResponse({"ok": True}), request, new_sid)
+        except Exception as exc:
+            return _with_sid_cookie(JSONResponse({"error": str(exc)}, status_code=400), request, new_sid)
+
+    async def push_unsubscribe(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
+        try:
+            body = await request.json()
+            endpoint = str(body.get("endpoint") or "").strip()
+            removed = sess.store.delete_push_subscription(endpoint)
+            return _with_sid_cookie(JSONResponse({"ok": removed}), request, new_sid)
+        except Exception as exc:
+            return _with_sid_cookie(JSONResponse({"error": str(exc)}, status_code=400), request, new_sid)
+
+    async def push_test(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
+        subs = sess.store.list_push_subscriptions()
+        if not subs:
+            return _with_sid_cookie(JSONResponse({"error": "No push subscriptions registered."}, status_code=400), request, new_sid)
+        ok, code = await send_web_push(
+            sess.store,
+            subs[0],
+            {
+                "title": "J.A.R.V.I.S. Push Active",
+                "body": "Background reminder notifications are working.",
+                "tag": "jarvis-push-test",
+                "url": "/",
+            },
+        )
+        return _with_sid_cookie(JSONResponse({"ok": ok, "status_code": code}, status_code=200 if ok else 502), request, new_sid)
+
+    # --- Desktop Companion Agent ---
+    async def companion_status(request: Request) -> Response:
+        sess, new_sid = await _resolve_http_session(request)
+        bridge = sess.companion
+        info = bridge.status_dict() if bridge is not None else {"paired": False, "connected": False}
+        return _with_sid_cookie(JSONResponse(info), request, new_sid)
+
+    async def companion_pair(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
+        if sess.companion is None:
+            return _with_sid_cookie(JSONResponse({"error": "Companion bridge unavailable."}, status_code=500), request, new_sid)
+        token = sess.companion.generate_pairing_token()
+        host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+        scheme = request.headers.get("x-forwarded-proto") or request.url.scheme or "https"
+        server_url = f"{scheme}://{host}"
+        cmd = f"python -m jarvis.companion --server {server_url} --token {token}"
+        return _with_sid_cookie(
+            JSONResponse({"ok": True, "token": token, "command": cmd, "status": sess.companion.status_dict()}),
+            request,
+            new_sid,
+        )
+
+    async def companion_revoke(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
+        if sess.companion is not None:
+            sess.companion.revoke_pairing_token()
+        return _with_sid_cookie(JSONResponse({"ok": True}), request, new_sid)
+
+    async def ws_companion_endpoint(websocket: WebSocket) -> None:
+        token = (websocket.query_params.get("token") or "").strip()
+        if not token:
+            await websocket.close(code=4001, reason="Missing token")
+            return
+        matched: CompanionBridge | None = None
+        if default_session.companion and default_session.companion.verify_token(token):
+            matched = default_session.companion
+        else:
+            async with sessions_lock:
+                candidates = list(isolated_sessions.values())
+            for sess in candidates:
+                if sess.companion and sess.companion.verify_token(token):
+                    matched = sess.companion
+                    break
+        if matched is None:
+            await websocket.close(code=4001, reason="Invalid companion token")
+            return
+        await websocket.accept()
+        await matched.handle_ws(websocket)
+
+    # --- Gemini Live Bidirectional Voice ---
+    async def ws_live_endpoint(websocket: WebSocket) -> None:
+        if not _is_same_origin(websocket.headers, websocket.url.scheme):
+            await websocket.close(code=1008, reason="Cross-origin WebSocket rejected")
+            return
+        await websocket.accept()
+        try:
+            if multi_user_enabled:
+                raw_sid = (websocket.cookies.get(_SID_COOKIE) or "").strip()
+                sid = raw_sid if _SID_RE.match(raw_sid) else secrets.token_urlsafe(24)
+                sess = await _get_session_by_id(sid)
+            else:
+                sess = default_session
+            await run_live_voice_session(websocket, sess.config)
+        except Exception as exc:
+            with contextlib.suppress(Exception):
+                await websocket.send_text(json.dumps({"type": "error", "message": str(exc)[:200]}))
+                await websocket.close(code=1011)
 
     routes = [
         Route("/", index, methods=["GET"]),
@@ -1519,15 +1849,25 @@ def create_app(
         Route("/api/music/generate", generate_music_api, methods=["POST"]),
         Route("/api/music/generated/{track_id}", stream_generated_music, methods=["GET"]),
         Route("/api/music/generated/{track_id}", delete_generated_music, methods=["DELETE"]),
+        Route("/api/push/vapid-public-key", push_vapid_public_key, methods=["GET"]),
+        Route("/api/push/subscribe", push_subscribe, methods=["POST"]),
+        Route("/api/push/subscribe", push_unsubscribe, methods=["DELETE"]),
+        Route("/api/push/test", push_test, methods=["POST"]),
+        Route("/api/companion/status", companion_status, methods=["GET"]),
+        Route("/api/companion/pair", companion_pair, methods=["POST"]),
+        Route("/api/companion/pair", companion_revoke, methods=["DELETE"]),
         Route("/api/voice/tts", voice_tts, methods=["POST"]),
         Route("/api/voice/stt", voice_stt, methods=["POST"]),
         WebSocketRoute("/ws", ws_endpoint),
+        WebSocketRoute("/ws/live", ws_live_endpoint),
+        WebSocketRoute("/ws/companion", ws_companion_endpoint),
         Mount("/static", app=_RevalidatingStaticFiles(directory=str(WEB_DIR)), name="static"),
     ]
 
     app = Starlette(
         debug=False,
         routes=routes,
+        middleware=[Middleware(_SecurityHeadersMiddleware)],
         lifespan=lifespan,
         exception_handlers={_SessionCapacityError: _handle_capacity_error},
     )

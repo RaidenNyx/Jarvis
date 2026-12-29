@@ -168,12 +168,25 @@ def test_generate_lyria_track_request_contract_and_errors(monkeypatch: pytest.Mo
     with pytest.raises(ValueError, match="flowmusic.google"):
         asyncio.run(generate_lyria_track(api_key="", prompt="test beat"))
 
-    # Edit request forces lyria-4, omits Api-Revision / system_instruction / thinking_config, includes WAV format
+    # Explicit non-lyria-4 model on edit request is rejected clearly
+    with pytest.raises(ValueError, match="lyria-4"):
+        asyncio.run(
+            generate_lyria_track(
+                api_key="AIza-fake-key",
+                prompt="Add electric guitar solo",
+                model="lyria-3.5",
+                output_format="wav",
+                previous_interaction_id="inter_parent",
+                parent_track_id="trk-parent",
+            ),
+        )
+
+    # Empty/default model on edit request uses lyria-4, omits Api-Revision / system_instruction / thinking_config, includes WAV format
     tr = asyncio.run(
         generate_lyria_track(
             api_key="AIza-fake-key",
             prompt="Add electric guitar solo",
-            model="lyria-3.5",
+            model="",
             output_format="wav",
             previous_interaction_id="inter_parent",
             parent_track_id="trk-parent",
@@ -250,6 +263,11 @@ def test_tools_and_local_fallback_flow_music(tmp_path: Path) -> None:
     assert r4 is not None
     assert r4.tool_name == "open_flow_music"
     assert "bossa nova" in r4.tool_output["prompt"]
+
+    r5 = asyncio.run(handle_local_command("open flow music app", services, "Sir"))
+    assert r5 is not None
+    assert r5.tool_name == "open_flow_music"
+    assert r5.tool_output["url"] == FLOW_MUSIC_URL
 
     r_question = asyncio.run(handle_local_command("why doesn't it open in flow music", services, "Sir"))
     assert r_question.tool_name is None

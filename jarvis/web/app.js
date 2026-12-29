@@ -57,15 +57,19 @@
     pendingConfigReqs: new Map(),
     silentKeySyncInFlight: false,
     lastKeySyncAt: 0,
-    failedSilentSyncLlm: "",
+    failedSilentSyncLlmMap: {},
     failedSilentSyncTavily: "",
+    hasSyncedSavedTts: false,
     hasSyncedLocalVoicePrefs: false,
     wakeWord: "jarvis",
     wakeArmed: false,
     wakeArmTimer: null,
     interimWakeTimer: null,
     recActiveLang: "",
+    recRunning: false,
     recRestartingForLang: false,
+    lastWakeTriggerText: "",
+    lastWakeTriggerAt: 0,
 
     // Recognition / Audio
     recognition: null,
@@ -76,12 +80,14 @@
     currentAudio: null,
     currentAudioUrl: null,
     isSpeaking: false,
+    replySpeechMuted: false,
     activeSpokenText: "",
     speakingToken: 0,
     speechTimer: null,
     alertSpeechQueue: [],
     waveRaf: null,
     deferredInstallPrompt: null,
+    lastFocusedBeforeDrawer: null,
 
     // Active reply streaming state
     activeReplyId: null,
@@ -99,13 +105,14 @@
     speechQueueActive: false,
     activeTools: new Map(), // tool_call_id -> { details, summary, body, name, input, output }
     turnInitiatedHere: false,
+    awaitingQueueReply: false,
     syncedToolIds: new Set(),
     pendingClearCloudMemories: false,
 
     // Draft file/image attachments
     pendingAttachments: [],
     uploadingAttachments: 0,
-    sentAttachmentPreviews: new Map(), // name+size -> object/data url for current tab thumbnails
+    sentAttachmentPreviews: new Map(), // attachment_id -> object url for current tab thumbnails
   };
 
   const $ = (id) => document.getElementById(id);
@@ -1073,7 +1080,7 @@
     const prevLang = state.recActiveLang || state.recognition.lang || "";
     state.recognition.lang = nextLang;
     state.recActiveLang = nextLang;
-    if (prevLang && prevLang.toLowerCase() !== nextLang.toLowerCase() && (state.micActive || state.wakeWordEnabled)) {
+    if (prevLang && prevLang.toLowerCase() !== nextLang.toLowerCase() && state.recRunning && (state.micActive || state.wakeWordEnabled)) {
       // Chrome/Android ignore rec.lang changes while a recognition session is running; restart cleanly.
       clearInterimWakeTimer();
       state.recRestartingForLang = true;
@@ -1092,10 +1099,22 @@
     const heard = String(candidate || "").toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, " ").replace(/\s+/g, " ").trim();
     if (!active || heard.length < 3) return false;
     if (active.includes(heard)) return true;
+    const activeCompact = active.replace(/\s+/g, "");
+    const heardCompact = heard.replace(/\s+/g, "");
+    if (heardCompact.length >= 3 && activeCompact.includes(heardCompact)) return true;
     const words = heard.split(" ").filter((w) => w.length >= 2);
     if (words.length >= 2) {
       const hits = words.filter((w) => active.includes(w)).length;
       if (hits / words.length >= 0.75) return true;
+    }
+    // Character 2-gram overlap catches unspaced Japanese/CJK speaker bleed
+    if (heardCompact.length >= 4 && /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(heardCompact)) {
+      const total = heardCompact.length - 1;
+      let hits = 0;
+      for (let i = 0; i < total; i++) {
+        if (activeCompact.includes(heardCompact.slice(i, i + 2))) hits += 1;
+      }
+      if (hits / total >= 0.7) return true;
     }
     return false;
   }
@@ -1159,6 +1178,7 @@
     }
 
     rec.onstart = () => {
+      state.recRunning = true;
       state.gotFinalInTurn = false;
       state.lastInterim = "";
       state.recRestartingForLang = false;
@@ -1178,16 +1198,20 @@
         else interim += t;
       }
 
-      if (interim.trim()) {
-        state.lastInterim = interim.trim();
+      const trimmedInterim = interim.trim();
+      if (trimmedInterim) {
+        if (state.isSpeaking && isEchoOfActiveSpeech(trimmedInterim)) {
+          return;
+        }
+        state.lastInterim = trimmedInterim;
         // Echo-safe barge-in: ignore speaker bleed matching Jarvis's active utterance
-        if (state.isSpeaking && state.lastInterim.length > 2 && !isEchoOfActiveSpeech(state.lastInterim)) {
+        if (state.isSpeaking && state.lastInterim.length > 2) {
           stopSpeaking();
         }
         if (state.micActive || state.wakeArmed) {
           elInterim.classList.remove("is-wake-preview");
           elInterim.textContent = `“${state.lastInterim}”`;
-        } else if (state.wakeWordEnabled && !state.isSpeaking) {
+        } else if (state.wakeWordEnabled && !state.isSpeaking && !state.pendingConfirm) {
           elInterim.classList.add("is-wake-preview");
           elInterim.textContent = `${rec.lang}: “${state.lastInterim}”`;
           // On ja-JP Chrome/Android, standalone wake words sometimes linger in interim without isFinal.
@@ -1197,7 +1221,7 @@
             const snap = state.lastInterim;
             state.interimWakeTimer = setTimeout(() => {
               state.interimWakeTimer = null;
-              if (!state.wakeWordEnabled || state.micActive || state.wakeArmed || state.gotFinalInTurn) return;
+              if (!state.wakeWordEnabled || state.micActive || state.wakeArmed || state.gotFinalInTurn || state.isSpeaking || state.pendingConfirm) return;
               if (state.lastInterim !== snap) return;
               state.gotFinalInTurn = true;
               state.lastInterim = "";
@@ -1207,12 +1231,17 @@
         }
       }
 
-      if (finalChunk.trim()) {
+      const trimmedFinal = finalChunk.trim();
+      if (trimmedFinal) {
         clearInterimWakeTimer();
         elInterim.classList.remove("is-wake-preview");
+        if (state.isSpeaking && isEchoOfActiveSpeech(trimmedFinal)) {
+          state.lastInterim = "";
+          return;
+        }
         state.gotFinalInTurn = true;
         state.lastInterim = "";
-        handleRecognizedPhrase(finalChunk.trim());
+        handleRecognizedPhrase(trimmedFinal);
       }
     };
 
@@ -1278,6 +1307,7 @@
     };
 
     rec.onend = () => {
+      state.recRunning = false;
       clearInterimWakeTimer();
       elInterim.classList.remove("is-wake-preview");
       if (state.recRestartingForLang) {
@@ -1290,7 +1320,13 @@
         return;
       }
       // Mobile (and sometimes desktop ja-JP) browsers end recognition before emitting isFinal.
-      if ((state.micActive || state.wakeWordEnabled || state.wakeArmed) && !state.gotFinalInTurn && state.lastInterim) {
+      if (
+        (state.micActive || state.wakeWordEnabled || state.wakeArmed) &&
+        !state.gotFinalInTurn &&
+        state.lastInterim &&
+        !state.isSpeaking &&
+        !isEchoOfActiveSpeech(state.lastInterim)
+      ) {
         const captured = state.lastInterim;
         state.lastInterim = "";
         state.gotFinalInTurn = true;
@@ -1300,6 +1336,7 @@
         }
         return;
       }
+      state.lastInterim = "";
       if (state.micActive && isMobile && !state.wakeWordEnabled) {
         state.micActive = false;
         elInterim.textContent = "";
@@ -1360,7 +1397,7 @@
     const nonAsciiTargets = [...jpAliases, ...(customHasNonAscii ? [wake] : [])];
     if (nonAsciiTargets.length) {
       const jpPattern = new RegExp(
-        `(?:(?:ヘイ|へい|ねえねえ|ねぇねぇ|ねえ|ねぇ|おーい|おい|あの|もしもし|すみません|すいません|ハロー|はろー|オーケー|オッケー|はい|よし|hey|ok|okay|hi)[\\s、,，!！。]*)?(?:${nonAsciiTargets.map(esc).join("|")})(?:さん|くん|ちゃん|君|様)?[\\s、,，。!！?？:：]*(.*)$`,
+        `^(?:(?:ヘイ|へい|ねえねえ|ねぇねぇ|ねえ|ねぇ|おーい|おい|あの|ちょっと|もしもし|すみません|すいません|ハロー|はろー|オーケー|オッケー|はい|よし|hey|ok|okay|hi)[\\s、,，!！。]*)?(?:${nonAsciiTargets.map(esc).join("|")})(?:さん|くん|ちゃん|君|様)?[\\s、,，。!！?？:：]*(.*)$`,
         "i",
       );
       const jm = jpCompact.match(jpPattern);
@@ -1369,9 +1406,9 @@
       }
     }
 
-    // 2. Standard ASCII wake word (English & romaji)
+    // 2. Standard ASCII wake word (English & romaji; punctuation-safe boundaries)
     const asciiRegex = new RegExp(
-      `(?:(?:hey|ok|okay|hi)[\\s,、，!！]+)?\\b${esc(wake)}\\b[\\s,、，。!！?？:：]*(.*)$`,
+      `^(?:(?:hey|ok|okay|hi)[\\s,、，!！]+)?${esc(wake)}(?=$|[\\s,、，。!！?？:：])[\\s,、，。!！?？:：]*(.*)$`,
       "i",
     );
     const am = raw.match(asciiRegex);
@@ -1404,7 +1441,7 @@
         // Check negation/deny BEFORE approve so phrases like "don't approve" or "承認しないで" never approve.
         const isDeny =
           /\b(deny|disallow|disapprove|cancel|no|nope|reject|stop|never|don'?t|do\s+not|won'?t|can'?t|cannot)\b|\bnot\s+(?:now|approve|allow|confirm|proceed|ok|okay)\b/.test(confirmLow) ||
-          /(いいえ|キャンセル|中止|拒否|やめて|止めて|取り消し|取消|だめ|ダメ|駄目|しないで|しない|進めない|いらない)/.test(confirmText);
+          /(いいえ|キャンセル|中止|拒否|やめて|止めて|取り消し|取消|だめ|ダメ|駄目|しないで|しない|しません|できません|できない|じゃない|ではない|無理|不可|不要|結構|進めない|いらない)/.test(confirmText);
         const isApprove =
           /\b(approve|confirm|yes|allow|go ahead|proceed)\b/.test(confirmLow) ||
           /(はい|承認|許可|オッケー|進めて|お願いします)/.test(confirmText);
@@ -1442,6 +1479,12 @@
     if (state.wakeWordEnabled) {
       const m = matchWakePhrase(phrase, state.wakeWord);
       if (m) {
+        const wakeNorm = `${low}|${m.remainder.toLowerCase()}`;
+        if (state.lastWakeTriggerText === wakeNorm && (Date.now() - state.lastWakeTriggerAt) < 2500) {
+          return;
+        }
+        state.lastWakeTriggerText = wakeNorm;
+        state.lastWakeTriggerAt = Date.now();
         if (!isMobile) playChime("wake");
         const remainder = m.remainder;
         if (remainder.length > 0) {
@@ -1581,16 +1624,13 @@
     let s = String(expr || "");
     s = s.replace(/\\(?:begin|end)\{[^{}]+\}/g, " ");
     // Unwrap formatting macros (\text{...}, \mathrm{...}, \boxed{...}, \overline{...}, etc.)
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       s = s.replace(/\\(?:text|mathrm|mathbf|mathit|operatorname|textbf|textit|boxed|overline)\{([^{}]*)\}/g, "$1");
-    }
-    // Convert fractions \frac{a}{b} and unbraced \frac12 -> a / b (repeat once for shallow nesting)
-    for (let i = 0; i < 2; i++) {
+      s = s.replace(/\\sqrt\{([^{}]+)\}/g, "√($1)");
+      s = s.replace(/\\sqrt\s*(\d+(?:\.\d+)?|[a-zA-Z])/g, "√($1)");
       s = s.replace(/\\d?frac\{([^{}]+)\}\{([^{}]+)\}/g, "$1 / $2");
     }
     s = s.replace(/\\d?frac\s*([0-9a-zA-Z])\s*([0-9a-zA-Z])/g, "$1 / $2");
-    s = s.replace(/\\sqrt\{([^{}]+)\}/g, "√($1)");
-    s = s.replace(/\\sqrt\s*(\d+(?:\.\d+)?|[a-zA-Z])/g, "√($1)");
     s = s.replace(/\^\\circ|\\degree/g, "°");
     s = s.replace(/\\(?:left|right)(?![a-zA-Z])/g, "");
     const symbolMap = [
@@ -1632,12 +1672,12 @@
     out = out.replace(/\\\[([\s\S]+?)\\\]/g, (_, inner) => convertLatexBody(inner));
     // Inline math: \(...\)
     out = out.replace(/\\\(([\s\S]+?)\\\)/g, (_, inner) => convertLatexBody(inner));
-    // Balanced inline $...$ math — closing $(?!\d) avoids eating currency pairs like "$5+$10" or "$20/$4"
-    out = out.replace(/(?<!\\)\$(?!\s)([^$\n]{1,120}?)(?<!\s)\$(?!\d)/g, (full, inner) => {
+    // Balanced inline $...$ math — closing $(?!\w) avoids eating pairs like "$5+$10" or "$a+$b"
+    out = out.replace(/(?<!\\)\$(?!\s)([^$\n]{1,120}?)(?<!\s)\$(?!\w)/g, (full, inner) => {
       const trimmed = inner.trim();
       const hasLatexOrOp = /\\[a-zA-Z%]|[=+*^_×÷≤≥≠≈±√π∞°(){}]/.test(trimmed);
       const isSingleMathToken = !/\s/.test(trimmed) && /[0-9a-zA-Z]/.test(trimmed);
-      if (hasLatexOrOp || isSingleMathToken) {
+      if ((hasLatexOrOp || isSingleMathToken) && !/[+\-*/]\s*$/.test(trimmed)) {
         return convertLatexBody(trimmed);
       }
       return full;
@@ -1711,7 +1751,10 @@
     return out.replace(/[#*_`>]/g, "").replace(/\s+/g, " ").trim();
   }
 
-  function stopSpeaking() {
+  function stopSpeaking({ muteActiveReply = true } = {}) {
+    if (muteActiveReply && state.activeReplyId !== null) {
+      state.replySpeechMuted = true;
+    }
     state.speakingToken += 1;
     if (state.speechTimer) {
       clearTimeout(state.speechTimer);
@@ -1810,7 +1853,17 @@
   }
 
   function enqueueBrowserSpeech(chunk, { preserveToken = false } = {}) {
-    if (!state.ttsEnabled || !("speechSynthesis" in window)) return;
+    if (!state.ttsEnabled) return;
+    if (!("speechSynthesis" in window)) {
+      if (!state.cloudAudioPlaying && !state.cloudAudioQueue.length && !state.speechQueueActive && !state.speechQueue.length) {
+        state.isSpeaking = false;
+        state.activeSpokenText = "";
+        if (state.hudState === "speaking") {
+          setHudState("idle", state.wakeWordEnabled ? idleWakeHint() : "Click orb or press Space to speak");
+        }
+      }
+      return;
+    }
     const clean = cleanForSpeech(chunk);
     if (!clean) return;
     const needReset = !state.speechQueueActive && !state.speechQueue.length;
@@ -2000,7 +2053,10 @@
               next.promise = fetchCloudAudio(next.text, next.backend, next.voiceId || "").catch(() => null);
             }
           };
+          let audioHandled = false;
           audio.onended = () => {
+            if (audioHandled) return;
+            audioHandled = true;
             URL.revokeObjectURL(url);
             if (state.currentAudioUrl === url) state.currentAudioUrl = null;
             if (myToken !== state.speakingToken) return;
@@ -2010,6 +2066,8 @@
             pumpCloudSpeechQueue(myToken);
           };
           audio.onerror = () => {
+            if (audioHandled) return;
+            audioHandled = true;
             URL.revokeObjectURL(url);
             if (state.currentAudioUrl === url) state.currentAudioUrl = null;
             if (myToken !== state.speakingToken) return;
@@ -2023,6 +2081,8 @@
           try {
             await audio.play();
           } catch (playErr) {
+            if (audioHandled) return;
+            audioHandled = true;
             URL.revokeObjectURL(url);
             if (state.currentAudioUrl === url) state.currentAudioUrl = null;
             throw playErr;
@@ -2179,7 +2239,7 @@
       else if (!suppressFinish) onFinishSpeaking();
       return;
     }
-    stopSpeaking();
+    stopSpeaking({ muteActiveReply: false });
     if (state.speechTimer) {
       clearTimeout(state.speechTimer);
       state.speechTimer = null;
@@ -2473,10 +2533,7 @@
       state.wsConnected = false;
       state.silentKeySyncInFlight = false;
       state.lastKeySyncAt = 0;
-      if (offlineFlushTimer) {
-        clearTimeout(offlineFlushTimer);
-        offlineFlushTimer = null;
-      }
+      state.awaitingQueueReply = false;
       state.pendingConfigReqs.clear();
       elConnDot.className = "status-led offline";
       elModeLabel.textContent = "RECONNECTING";
@@ -2551,21 +2608,23 @@
         break;
 
       case "reminder_due":
+        if (window.JarvisCloud?.isSignedIn?.()) {
+          // Firestore owns reminder lifecycle & due alerts when signed in
+          break;
+        }
         playChime("alert");
         toast(`Reminder due: ${msg.reminder?.text || ""}`, "warn");
         addActivity(`Reminder due: ${msg.reminder?.text || ""}`, "evt-warn");
         queueAlertSpeech(`Reminder: ${msg.reminder?.text || ""}.`);
-        if (!window.JarvisCloud?.isSignedIn?.()) {
-          fetch("/api/reminders")
-            .then((r) => (r.ok ? r.json() : null))
-            .then((d) => {
-              if (d && !window.JarvisCloud?.isSignedIn?.()) {
-                state.reminders = d.items || [];
-                renderReminders();
-              }
-            })
-            .catch(() => {});
-        }
+        fetch("/api/reminders")
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d && !window.JarvisCloud?.isSignedIn?.()) {
+              state.reminders = d.items || [];
+              renderReminders();
+            }
+          })
+          .catch(() => {});
         break;
 
       case "error_toast":
@@ -2584,13 +2643,19 @@
           state.silentKeySyncInFlight = false;
           if (msg.ok) {
             state.ttsQuotaCooldownUntil = {};
-            state.failedSilentSyncLlm = "";
-            state.failedSilentSyncTavily = "";
-            addActivity("Restored saved API key on server.", "evt-ok");
+            if (meta?.syncLlmProv && state.failedSilentSyncLlmMap) {
+              delete state.failedSilentSyncLlmMap[meta.syncLlmProv];
+            }
+            if (meta?.syncTavilySig) state.failedSilentSyncTavily = "";
+            state.lastKeySyncAt = 0;
+            addActivity(`Restored saved ${meta?.syncLlmProv ? `${meta.syncLlmProv} ` : ""}API key on server.`, "evt-ok");
             applyConfigUI(msg.config);
           } else {
             state.lastKeySyncAt = Date.now();
-            if (meta?.syncLlmSig) state.failedSilentSyncLlm = meta.syncLlmSig;
+            if (meta?.syncLlmProv && meta?.syncLlmSig) {
+              state.failedSilentSyncLlmMap = state.failedSilentSyncLlmMap || {};
+              state.failedSilentSyncLlmMap[meta.syncLlmProv] = meta.syncLlmSig;
+            }
             if (meta?.syncTavilySig) state.failedSilentSyncTavily = meta.syncTavilySig;
             addActivity(`Saved API key restore skipped: ${msg.error || "invalid config"}`, "evt-warn");
             updateKeyStatusHints(state.config);
@@ -2617,7 +2682,7 @@
             saveAcceptedDeviceKeys(pendingKeys, msg.config);
             if (pendingKeys.api_key) {
               state.ttsQuotaCooldownUntil = {};
-              state.failedSilentSyncLlm = "";
+              state.failedSilentSyncLlmMap = {};
             }
             if (pendingKeys.tavily_api_key) {
               state.failedSilentSyncTavily = "";
@@ -2689,7 +2754,7 @@
         const link = document.createElement("a");
         link.className = `toast-action-link${act.secondary ? " secondary" : ""}`;
         link.href = act.url;
-        if (act.url.startsWith("https:")) {
+        if (/^https:/i.test(act.url)) {
           link.target = "_blank";
           link.rel = "noopener noreferrer";
         }
@@ -2827,6 +2892,7 @@
         state.cloudAudioQueue = [];
         state.cloudAudioPlaying = false;
         state.cloudFirstChunkSent = false;
+        state.replySpeechMuted = false;
         state.replyForcedBrowserTts = -1;
         state.speakingToken += 1;
         if (state.speechTimer) {
@@ -2964,6 +3030,11 @@
               const parsed = JSON.parse(tc.output);
               if (parsed?.action === "play_generated_music" && parsed?.track) {
                 state.activeGenTrack = parsed.track;
+                const trackPrompt = String(parsed.track.prompt || "").trim().slice(0, 800);
+                if (trackPrompt) {
+                  state.lastFlowPrompt = trackPrompt;
+                  try { localStorage.setItem("jarvis_last_flow_prompt", trackPrompt); } catch {}
+                }
                 if (window.JarvisMusic) {
                   if (state.ttsEnabled && !state.pendingConfirm) {
                     window.JarvisMusic.queuePlay(parsed);
@@ -2975,8 +3046,8 @@
                 const flowCard = {
                   url: String(parsed.url || "https://flowmusic.google/").trim(),
                   label: String(parsed.label || "Google Flow Music").trim(),
-                  prompt: String(parsed.prompt || "").trim(),
-                  error: String(parsed.error || "").trim(),
+                  prompt: String(parsed.prompt || "").trim().slice(0, 800),
+                  error: String(parsed.error || "").trim().slice(0, 400),
                 };
                 state.activeFlowCard = flowCard;
                 if (flowCard.prompt) {
@@ -3128,7 +3199,7 @@
         const finalImgs = extractMarkdownImages(finalSpeech);
         if (finalImgs.length) showReplyMedia(finalImgs);
         const alreadyStarted = state.spokenLen > 0;
-        if (!state.pendingConfirm && state.ttsEnabled && finalSpeech) {
+        if (!state.pendingConfirm && state.ttsEnabled && !state.replySpeechMuted && finalSpeech) {
           flushSpeechChunks(true);
         }
         state.activeReplyId = null;
@@ -3148,9 +3219,13 @@
             state.speechQueueActive ||
             state.speechQueue.length
           );
-          if (!state.ttsEnabled || (!finalSpeech && !alreadyStarted) || !anySpeechActive) {
+          if (!state.ttsEnabled || state.replySpeechMuted || (!finalSpeech && !alreadyStarted) || !anySpeechActive) {
             onFinishSpeaking();
           }
+        }
+        if (state.awaitingQueueReply) {
+          state.awaitingQueueReply = false;
+          flushNextOfflineQueued();
         }
         break;
       }
@@ -3163,6 +3238,10 @@
         playChime("stop");
         addActivity("Reply interrupted by user", "evt-warn");
         setHudState("idle", "Interrupted — ready");
+        if (state.awaitingQueueReply) {
+          state.awaitingQueueReply = false;
+          flushNextOfflineQueued();
+        }
         break;
 
       case "ERROR": {
@@ -3176,6 +3255,10 @@
         addActivity(`Error: ${evt.message || "Unknown error"}`, "evt-err");
         appendSystemNote(`Error: ${evt.message || "Unknown error"}`);
         setHudState("error", "An error occurred — check telemetry log");
+        if (state.awaitingQueueReply) {
+          state.awaitingQueueReply = false;
+          flushNextOfflineQueued();
+        }
         break;
       }
     }
@@ -3267,10 +3350,13 @@
     if (row.children.length) container.appendChild(row);
   }
 
+  const GENERATED_AUDIO_URL_RE = /^\/api\/music\/generated\/[A-Za-z0-9_-]+(?:\?download=1)?$/;
   function compactGeneratedTrack(track) {
     if (!track || typeof track !== "object") return null;
     const streamUrl = String(track.stream_url || "").trim();
-    if (!streamUrl.startsWith("/api/music/generated/")) return null;
+    if (!GENERATED_AUDIO_URL_RE.test(streamUrl) || streamUrl.includes("?")) return null;
+    const rawDl = String(track.download_url || "").trim();
+    const downloadUrl = GENERATED_AUDIO_URL_RE.test(rawDl) ? rawDl : `${streamUrl}?download=1`;
     const ext = String(track.ext || "mp3").toLowerCase() === "wav" ? "wav" : "mp3";
     return {
       id: String(track.id || ""),
@@ -3282,7 +3368,7 @@
       lyrics: String(track.lyrics || "").slice(0, 2000),
       can_edit: Boolean(track.can_edit),
       stream_url: streamUrl,
-      download_url: String(track.download_url || `${streamUrl}?download=1`).trim(),
+      download_url: downloadUrl,
       flow_music_url: /^https:\/\//i.test(String(track.flow_music_url || "")) ? String(track.flow_music_url) : "https://flowmusic.google/",
     };
   }
@@ -3372,7 +3458,7 @@
     container.appendChild(card);
   }
 
-  function copyTextReliable(text) {
+  function copyTextReliable(text, { onAsyncDone = null } = {}) {
     const clean = String(text || "").trim();
     if (!clean) return false;
     let copied = false;
@@ -3393,10 +3479,19 @@
     } catch {
       copied = false;
     }
-    if (!copied && navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(clean).catch(() => {});
+    if (copied) return true;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(clean).then(
+        () => {
+          if (typeof onAsyncDone === "function") onAsyncDone(true);
+        },
+        () => {
+          if (typeof onAsyncDone === "function") onAsyncDone(false);
+        }
+      );
+      return null;
     }
-    return copied;
+    return false;
   }
 
   function clearLiveStudioCard() {
@@ -3471,13 +3566,21 @@
       copyBtn.type = "button";
       copyBtn.className = "gen-card-btn";
       copyBtn.textContent = "Copy Prompt";
+      const markCopied = () => {
+        copyBtn.textContent = "Copied ✓";
+        setTimeout(() => { copyBtn.textContent = "Copy Prompt"; }, 2200);
+        toast("Prompt copied — paste it inside Google Flow Music.");
+      };
       copyBtn.addEventListener("click", () => {
-        const ok = copyTextReliable(promptText);
-        if (ok) {
-          copyBtn.textContent = "Copied ✓";
-          setTimeout(() => { copyBtn.textContent = "Copy Prompt"; }, 2200);
-          toast("Prompt copied — paste it inside Google Flow Music.");
-        } else {
+        const ok = copyTextReliable(promptText, {
+          onAsyncDone: (asyncOk) => {
+            if (asyncOk) markCopied();
+            else toast("Tap and hold the prompt above to copy manually.", "warn");
+          },
+        });
+        if (ok === true) {
+          markCopied();
+        } else if (ok === false) {
           toast("Tap and hold the prompt above to copy manually.", "warn");
         }
       });
@@ -3490,15 +3593,22 @@
     openBtn.textContent = promptText ? "Copy & Open Flow ↗" : "Open Flow Music ↗";
     openBtn.addEventListener("click", () => {
       if (promptText) {
-        const ok = copyTextReliable(promptText);
-        toast(
-          ok
-            ? "Prompt copied — paste it inside Google Flow Music!"
-            : "Opening Flow Music — copy the prompt above if paste is empty.",
-          ok ? "info" : "warn",
-        );
+        const ok = copyTextReliable(promptText, {
+          onAsyncDone: (asyncOk) => {
+            if (asyncOk) toast("Prompt copied — paste it inside Google Flow Music!");
+            else toast("Opening Flow Music — copy the prompt above if paste is empty.", "warn");
+          },
+        });
+        if (ok === true) {
+          toast("Prompt copied — paste it inside Google Flow Music!");
+        } else if (ok === false) {
+          toast("Opening Flow Music — copy the prompt above if paste is empty.", "warn");
+        }
       }
-      window.open(url, "_blank", "noopener,noreferrer");
+      const win = window.open(url, "_blank", "noopener,noreferrer");
+      if (!win) {
+        toast("Popup blocked — allow popups or visit flowmusic.google manually.", "warn");
+      }
     });
     actions.appendChild(openBtn);
 
@@ -3514,8 +3624,7 @@
       if (!att || !att.name) continue;
       const pill = document.createElement("div");
       pill.className = "msg-att-pill";
-      const key = `${att.name}:${att.size || 0}`;
-      const thumbUrl = att.previewUrl || state.sentAttachmentPreviews.get(key) || "";
+      const thumbUrl = att.previewUrl || (att.id ? state.sentAttachmentPreviews.get(att.id) : "") || "";
       if (att.kind === "image" && thumbUrl) {
         const img = document.createElement("img");
         img.src = thumbUrl;
@@ -3587,7 +3696,7 @@
     if (removed?.id) {
       fetch(`/api/attachments/${encodeURIComponent(removed.id)}`, { method: "DELETE" }).catch(() => {});
     }
-    if (removed?.previewUrl && !state.sentAttachmentPreviews.has(`${removed.name}:${removed.size || 0}`)) {
+    if (removed?.previewUrl && (!removed.id || !state.sentAttachmentPreviews.has(removed.id))) {
       URL.revokeObjectURL(removed.previewUrl);
     }
     renderAttachmentStrip();
@@ -3615,8 +3724,6 @@
       return;
     }
     const maxBytes = 8 * 1024 * 1024;
-    const placeholders = [];
-    const form = new FormData();
     for (const f of files) {
       if (f.size > maxBytes) {
         toast(`'${f.name}' exceeds the 8 MB per-file limit.`, "warn");
@@ -3626,6 +3733,10 @@
         toast(`'${f.name}' is empty.`, "warn");
         return;
       }
+    }
+    const placeholders = [];
+    const form = new FormData();
+    for (const f of files) {
       form.append("files", f, f.name);
       const isImg = (f.type || "").startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(f.name || "");
       const localId = `tmp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -3741,8 +3852,18 @@
     state.spokenLen = 0;
     state.cloudFirstChunkSent = false;
     state.turnInitiatedHere = false;
+    state.awaitingQueueReply = false;
+    state.replySpeechMuted = false;
     state.activeTools.clear();
     clearPendingAttachments({ deleteRemote: true });
+    for (const url of state.sentAttachmentPreviews.values()) {
+      if (typeof url === "string" && url.startsWith("blob:")) {
+        URL.revokeObjectURL(url);
+      }
+    }
+    state.sentAttachmentPreviews.clear();
+    state.lastFlowPrompt = "";
+    try { localStorage.removeItem("jarvis_last_flow_prompt"); } catch {}
     hideConfirmation();
     clearPendingMedia();
     stopSpeaking();
@@ -3797,8 +3918,12 @@
       return;
     }
     for (const a of readyAtts) {
-      if (a.kind === "image" && a.previewUrl) {
-        state.sentAttachmentPreviews.set(`${a.name}:${a.size || 0}`, a.previewUrl);
+      if (a.kind === "image" && a.previewUrl && a.id) {
+        const oldUrl = state.sentAttachmentPreviews.get(a.id);
+        if (oldUrl && oldUrl !== a.previewUrl && oldUrl.startsWith("blob:")) {
+          URL.revokeObjectURL(oldUrl);
+        }
+        state.sentAttachmentPreviews.set(a.id, a.previewUrl);
       }
     }
     const attachmentIds = readyAtts.map((a) => a.id);
@@ -4142,7 +4267,7 @@
     if ($("cfg-lyria-model")) {
       const savedLyria = localStorage.getItem("jarvis_lyria_model");
       const validLyria = ["lyria-4", "lyria-3.5", "lyria-3-clip-preview"];
-      const picked = (!state.configLoadedOnce && savedLyria && validLyria.includes(savedLyria))
+      const picked = (!state.configLoadedOnce && cfg.lyria_model === "lyria-4" && savedLyria && validLyria.includes(savedLyria))
         ? savedLyria
         : (validLyria.includes(cfg.lyria_model) ? cfg.lyria_model : "lyria-4");
       $("cfg-lyria-model").value = picked;
@@ -4221,6 +4346,7 @@
   // Slide-over Drawer Manager
   // ------------------------------------------------------------------
   function closeAllDrawers() {
+    const wasOpen = !elDrawerBackdrop.hidden;
     elSystemsDrawer.hidden = true;
     elConsoleDrawer.hidden = true;
     elSettingsDrawer.hidden = true;
@@ -4228,23 +4354,43 @@
     $("btn-drawer-systems").setAttribute("aria-expanded", "false");
     $("btn-drawer-console").setAttribute("aria-expanded", "false");
     $("btn-settings").setAttribute("aria-expanded", "false");
+    if (wasOpen && state.lastFocusedBeforeDrawer && typeof state.lastFocusedBeforeDrawer.focus === "function") {
+      try {
+        state.lastFocusedBeforeDrawer.focus();
+      } catch {
+        // ignore detached element
+      }
+    }
+    state.lastFocusedBeforeDrawer = null;
   }
 
   function openDrawer(kind) {
-    closeAllDrawers();
+    const prevFocus = elDrawerBackdrop.hidden ? document.activeElement : state.lastFocusedBeforeDrawer;
+    elSystemsDrawer.hidden = true;
+    elConsoleDrawer.hidden = true;
+    elSettingsDrawer.hidden = true;
+    $("btn-drawer-systems").setAttribute("aria-expanded", "false");
+    $("btn-drawer-console").setAttribute("aria-expanded", "false");
+    $("btn-settings").setAttribute("aria-expanded", "false");
+    state.lastFocusedBeforeDrawer = prevFocus;
     elDrawerBackdrop.hidden = false;
     if (kind === "systems") {
       elSystemsDrawer.hidden = false;
       $("btn-drawer-systems").setAttribute("aria-expanded", "true");
+      $("btn-close-systems")?.focus();
     } else if (kind === "console") {
       elConsoleDrawer.hidden = false;
       $("btn-drawer-console").setAttribute("aria-expanded", "true");
+      $("btn-close-console")?.focus();
     } else if (kind === "settings") {
       elSettingsDrawer.hidden = false;
       $("btn-settings").setAttribute("aria-expanded", "true");
       elCfgFeedback.textContent = "";
       $("cfg-api-key").value = "";
+      if ($("cfg-tavily-key")) $("cfg-tavily-key").value = "";
+      syncLinkedButtons();
       window.JarvisMusic?.updateSettingsUI?.();
+      $("btn-close-settings")?.focus();
     }
   }
 
@@ -4323,20 +4469,28 @@
     });
   }
 
-  if (elInputCmd) {
-    elInputCmd.addEventListener("paste", (e) => {
-      const files = Array.from(e.clipboardData?.items || [])
-        .filter((item) => item.kind === "file")
-        .map((item) => item.getAsFile())
-        .filter(Boolean);
-      if (files.length) {
-        e.preventDefault();
-        uploadDraftFiles(files);
-      }
-    });
-  }
+  document.addEventListener("paste", (e) => {
+    const target = e.target;
+    const isOtherInput = target && target !== elInputCmd && (
+      target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable
+    );
+    if (isOtherInput && !elDrawerBackdrop?.hidden) return;
+    const files = Array.from(e.clipboardData?.items || [])
+      .filter((item) => item.kind === "file")
+      .map((item) => item.getAsFile())
+      .filter(Boolean);
+    if (files.length) {
+      const hasPlainText = Boolean(e.clipboardData?.getData?.("text/plain"));
+      if (!hasPlainText) e.preventDefault();
+      uploadDraftFiles(files);
+    }
+  });
 
   let dragDepth = 0;
+  const resetDropOverlay = () => {
+    dragDepth = 0;
+    if (elDropOverlay) elDropOverlay.hidden = true;
+  };
   const hasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes("Files");
   document.addEventListener("dragenter", (e) => {
     if (!hasFiles(e)) return;
@@ -4350,14 +4504,22 @@
   });
   document.addEventListener("dragleave", (e) => {
     if (!hasFiles(e)) return;
+    if (!e.relatedTarget) {
+      resetDropOverlay();
+      return;
+    }
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0 && elDropOverlay) elDropOverlay.hidden = true;
+  });
+  document.addEventListener("dragend", resetDropOverlay);
+  window.addEventListener("blur", resetDropOverlay);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && dragDepth > 0) resetDropOverlay();
   });
   document.addEventListener("drop", (e) => {
     if (!hasFiles(e)) return;
     e.preventDefault();
-    dragDepth = 0;
-    if (elDropOverlay) elDropOverlay.hidden = true;
+    resetDropOverlay();
     if (e.dataTransfer?.files?.length) {
       uploadDraftFiles(e.dataTransfer.files);
     }
@@ -4597,19 +4759,27 @@
     const savedPrompt = String(state.lastFlowPrompt || "").trim();
     if (!savedPrompt) return;
     e.preventDefault();
-    const ok = copyTextReliable(savedPrompt);
-    toast(
-      ok
-        ? "Last prompt copied — paste it inside Google Flow Music!"
-        : "Opening Flow Music — copy your prompt from the card if paste is empty.",
-      ok ? "info" : "warn",
-    );
-    window.open("https://flowmusic.google/", "_blank", "noopener,noreferrer");
+    const ok = copyTextReliable(savedPrompt, {
+      onAsyncDone: (asyncOk) => {
+        if (asyncOk) toast("Last prompt copied — paste it inside Google Flow Music!");
+        else toast("Opening Flow Music — copy your prompt from the card if paste is empty.", "warn");
+      },
+    });
+    if (ok === true) {
+      toast("Last prompt copied — paste it inside Google Flow Music!");
+    } else if (ok === false) {
+      toast("Opening Flow Music — copy your prompt from the card if paste is empty.", "warn");
+    }
+    const win = window.open("https://flowmusic.google/", "_blank", "noopener,noreferrer");
+    if (!win) {
+      toast("Popup blocked — allow popups or tap 'Open in Flow Music' on the card.", "warn");
+    }
   });
   window.addEventListener("jarvis-remix-track", (e) => {
     const tr = e?.detail?.track;
     const title = String(tr?.title || "my last song").trim();
     if (!elInputCmd) return;
+    closeAllDrawers();
     elInputCmd.value = `Edit "${title}": `;
     elInputCmd.focus();
     elInputCmd.setSelectionRange(elInputCmd.value.length, elInputCmd.value.length);
@@ -4782,7 +4952,7 @@
       saveAcceptedDeviceKeys(pendingKeys, data);
       if (pendingKeys.api_key) {
         state.ttsQuotaCooldownUntil = {};
-        state.failedSilentSyncLlm = "";
+        state.failedSilentSyncLlmMap = {};
       }
       if (pendingKeys.tavily_api_key) {
         state.failedSilentSyncTavily = "";
@@ -4845,13 +5015,23 @@
   }
 
   function syncLinkedButtons() {
-    if (elBtnYtLink && !window.JarvisCloud?.getYouTubeAccessToken?.()) {
-      elBtnYtLink.textContent = "LINK YOUTUBE";
-      if (elYtStatus) elYtStatus.textContent = "Embedded YouTube player works immediately; link Google/YouTube to grant playlist scope.";
+    const hasYt = Boolean(window.JarvisCloud?.getYouTubeAccessToken?.());
+    if (elBtnYtLink) {
+      elBtnYtLink.textContent = hasYt ? "LINKED" : "LINK YOUTUBE";
+      if (elYtStatus) {
+        elYtStatus.textContent = hasYt
+          ? "YouTube linked for this session (playlist read scope active)."
+          : "Embedded YouTube player works immediately; link Google/YouTube to grant playlist scope.";
+      }
     }
-    if (elBtnWorkspaceLink && !window.JarvisCloud?.getGoogleWorkspaceToken?.()) {
-      elBtnWorkspaceLink.textContent = "LINK WORKSPACE";
-      if (elWorkspaceStatus) elWorkspaceStatus.textContent = "Optional: ask \"what's on my schedule?\" or \"check my email\" after linking.";
+    const hasWs = Boolean(window.JarvisCloud?.getGoogleWorkspaceToken?.());
+    if (elBtnWorkspaceLink) {
+      elBtnWorkspaceLink.textContent = hasWs ? "LINKED" : "LINK WORKSPACE";
+      if (elWorkspaceStatus) {
+        elWorkspaceStatus.textContent = hasWs
+          ? "Workspace linked for this session (Calendar & Gmail read-only active)."
+          : "Optional: ask \"what's on my schedule?\" or \"check my email\" after linking.";
+      }
     }
   }
 
@@ -5210,19 +5390,27 @@
   }
 
   function llmKeySig(provider, key) {
-    return provider && key ? `${provider}:${key.slice(-6)}` : "";
+    return provider && typeof key === "string" && key ? `${provider}:${key.slice(-6)}` : "";
   }
 
   function tavilyKeySig(key) {
-    return key ? `tavily:${key.slice(-6)}` : "";
+    return typeof key === "string" && key ? `tavily:${key.slice(-6)}` : "";
   }
 
   function sanitizeDeviceKeys(raw) {
     if (!raw || typeof raw !== "object") return { provider_keys: {} };
-    const providerKeys = raw.provider_keys && typeof raw.provider_keys === "object"
-      ? { ...raw.provider_keys }
-      : {};
+    const providerKeys = {};
+    if (raw.provider_keys && typeof raw.provider_keys === "object") {
+      for (const [k, v] of Object.entries(raw.provider_keys)) {
+        if (typeof v === "string" && v.trim()) {
+          providerKeys[k] = v;
+        }
+      }
+    }
     const out = { ...raw, provider_keys: providerKeys };
+    if (typeof out.tavily_api_key !== "string" || !out.tavily_api_key.trim()) {
+      delete out.tavily_api_key;
+    }
     delete out.elevenlabs_api_key;
     delete out.elevenlabs_tts_model;
     if (out.tts_provider === "elevenlabs") out.tts_provider = "auto";
@@ -5284,7 +5472,7 @@
   }
 
   function clearSavedDeviceKeys() {
-    state.failedSilentSyncLlm = "";
+    state.failedSilentSyncLlmMap = {};
     state.failedSilentSyncTavily = "";
     try {
       localStorage.removeItem(DEVICE_KEYS_STORAGE_KEY);
@@ -5307,8 +5495,8 @@
       : savedProvList[0];
     const llmFailed = Boolean(
       preferredProv &&
-      state.failedSilentSyncLlm &&
-      state.failedSilentSyncLlm === llmKeySig(preferredProv, providerKeys[preferredProv])
+      state.failedSilentSyncLlmMap?.[preferredProv] &&
+      state.failedSilentSyncLlmMap[preferredProv] === llmKeySig(preferredProv, providerKeys[preferredProv])
     );
 
     const elKeyStatus = $("cfg-key-status");
@@ -5379,57 +5567,81 @@
 
   function syncSavedDeviceKeysIfMissing(cfg, extraUpdates = {}) {
     if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
-    const updates = { ...(extraUpdates || {}) };
+    if (extraUpdates && Object.keys(extraUpdates).length) {
+      sendConfigUpdate({ ...extraUpdates }, { kind: "prefs" }, { silentOffline: true });
+    }
+    if (!state.rememberKeys || state.silentKeySyncInFlight) return;
+    if ((Date.now() - state.lastKeySyncAt) <= 15000) return;
+
+    const saved = loadSavedDeviceKeys();
+    const providerKeys = saved.provider_keys || {};
+    const failedMap = state.failedSilentSyncLlmMap || (state.failedSilentSyncLlmMap = {});
+    const candidateProvs = [];
+    if (saved.last_provider && typeof providerKeys[saved.last_provider] === "string" && providerKeys[saved.last_provider]) {
+      candidateProvs.push(saved.last_provider);
+    }
+    for (const [p, k] of Object.entries(providerKeys)) {
+      if (typeof k === "string" && k && !candidateProvs.includes(p)) {
+        candidateProvs.push(p);
+      }
+    }
+    const targetProv = candidateProvs.find((p) => {
+      const sig = llmKeySig(p, providerKeys[p]);
+      return Boolean(sig) && !cfg?.configured_providers?.[p] && failedMap[p] !== sig;
+    }) || "";
+    const rawLlmSig = targetProv ? llmKeySig(targetProv, providerKeys[targetProv]) : "";
+    const rawTavilySig = tavilyKeySig(saved.tavily_api_key);
+
+    const needTavilyKey = Boolean(
+      typeof saved.tavily_api_key === "string" &&
+      saved.tavily_api_key &&
+      !cfg?.configured_search_providers?.tavily &&
+      rawTavilySig &&
+      state.failedSilentSyncTavily !== rawTavilySig
+    );
+
+    const updates = {};
     let syncingKeys = false;
+    let syncLlmProv = "";
     let syncLlmSig = "";
     let syncTavilySig = "";
 
-    if (state.rememberKeys && !state.silentKeySyncInFlight && (Date.now() - state.lastKeySyncAt) > 15000) {
-      const saved = loadSavedDeviceKeys();
-      const providerKeys = saved.provider_keys || {};
-      const preferredProv = saved.last_provider && providerKeys[saved.last_provider]
-        ? saved.last_provider
-        : Object.keys(providerKeys).find((p) => Boolean(providerKeys[p]));
-      const rawLlmSig = preferredProv ? llmKeySig(preferredProv, providerKeys[preferredProv]) : "";
-      const rawTavilySig = tavilyKeySig(saved.tavily_api_key);
-
-      const needLlmKey = Boolean(
-        preferredProv &&
-        !cfg?.configured_providers?.[preferredProv] &&
-        rawLlmSig &&
-        state.failedSilentSyncLlm !== rawLlmSig
-      );
-      const needTavilyKey = Boolean(
-        saved.tavily_api_key &&
-        !cfg?.configured_search_providers?.tavily &&
-        rawTavilySig &&
-        state.failedSilentSyncTavily !== rawTavilySig
-      );
-
-      if (needLlmKey) {
-        updates.api_key = providerKeys[preferredProv];
-        updates.api_key_provider = preferredProv;
-        syncLlmSig = rawLlmSig;
-        if (cfg?.mode === "local") {
-          const safeProv = (saved.provider === "auto" || saved.provider === preferredProv) ? saved.provider : preferredProv;
-          updates.provider = safeProv;
-          if (saved.model) updates.model = saved.model;
-          if (saved.openai_base_url) updates.openai_base_url = saved.openai_base_url;
-          if (saved.ollama_host) updates.ollama_host = saved.ollama_host;
-        }
-        syncingKeys = true;
+    if (targetProv) {
+      updates.api_key = providerKeys[targetProv];
+      updates.api_key_provider = targetProv;
+      syncLlmProv = targetProv;
+      syncLlmSig = rawLlmSig;
+      if (cfg?.mode === "local") {
+        const safeProv = (saved.provider === "auto" || saved.provider === targetProv) ? saved.provider : targetProv;
+        updates.provider = safeProv;
+        if (saved.model) updates.model = saved.model;
+        if (saved.openai_base_url) updates.openai_base_url = saved.openai_base_url;
+        if (saved.ollama_host) updates.ollama_host = saved.ollama_host;
       }
-      if (needLlmKey && cfg?.tts_provider === "auto" && saved.tts_provider && saved.tts_provider !== "auto" && saved.tts_provider !== "elevenlabs") {
+      syncingKeys = true;
+    }
+    if (
+      !state.hasSyncedSavedTts &&
+      cfg?.tts_provider === "auto" &&
+      saved.tts_provider &&
+      saved.tts_provider !== "auto" &&
+      saved.tts_provider !== "elevenlabs"
+    ) {
+      const ttsReady = saved.tts_provider === "edge" || saved.tts_provider === "browser" ||
+        Boolean(cfg?.configured_tts_providers?.[saved.tts_provider]) ||
+        targetProv === saved.tts_provider;
+      if (ttsReady) {
+        state.hasSyncedSavedTts = true;
         updates.tts_provider = saved.tts_provider;
       }
-      if (needTavilyKey) {
-        updates.tavily_api_key = saved.tavily_api_key;
-        syncTavilySig = rawTavilySig;
-        syncingKeys = true;
-      }
-      if (saved.user_city && cfg?.user_city === "Bengaluru" && saved.user_city !== "Bengaluru") {
-        updates.user_city = saved.user_city;
-      }
+    }
+    if (needTavilyKey) {
+      updates.tavily_api_key = saved.tavily_api_key;
+      syncTavilySig = rawTavilySig;
+      syncingKeys = true;
+    }
+    if (saved.user_city && cfg?.user_city === "Bengaluru" && saved.user_city !== "Bengaluru") {
+      updates.user_city = saved.user_city;
     }
 
     if (!Object.keys(updates).length) return;
@@ -5440,7 +5652,7 @@
     const ok = sendConfigUpdate(
       updates,
       syncingKeys
-        ? { kind: "silent_sync", syncLlmSig, syncTavilySig }
+        ? { kind: "silent_sync", syncLlmProv, syncLlmSig, syncTavilySig }
         : { kind: "prefs" },
       { silentOffline: true }
     );
@@ -5678,7 +5890,12 @@
     const qs = params.toString();
     window.history.replaceState({}, document.title, window.location.pathname + (qs ? `?${qs}` : "") + window.location.hash);
     if (cmd) {
-      sendUserMessage(cmd, "text");
+      if (elInputCmd) {
+        elInputCmd.value = cmd.slice(0, 1000);
+        elInputCmd.focus();
+        elInputCmd.setSelectionRange(elInputCmd.value.length, elInputCmd.value.length);
+      }
+      toast("Command loaded from link — press Enter to run.");
     } else if (listen) {
       setHudState("idle", "Tap the orb to start speaking");
       toast("Ready — tap the orb to speak.");
@@ -5805,37 +6022,33 @@
     saveOfflineQueue(q);
   }
 
-  let offlineFlushTimer = null;
-  function flushOfflineQueue() {
-    if (offlineFlushTimer) {
-      clearTimeout(offlineFlushTimer);
-      offlineFlushTimer = null;
+  function flushNextOfflineQueued() {
+    if (!state.wsConnected || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
+    if (state.activeReplyId !== null || state.awaitingQueueReply) return;
+    const current = loadOfflineQueue();
+    if (!current.length) return;
+    const item = current.shift();
+    saveOfflineQueue(current);
+    if (!item?.text) {
+      flushNextOfflineQueued();
+      return;
     }
+    state.awaitingQueueReply = true;
+    if (wsSend({ type: "message", text: item.text, source: item.source || "text" })) {
+      state.turnInitiatedHere = true;
+    } else {
+      state.awaitingQueueReply = false;
+      const retry = loadOfflineQueue();
+      retry.unshift(item);
+      saveOfflineQueue(retry);
+    }
+  }
+
+  function flushOfflineQueue() {
     const q = loadOfflineQueue();
     if (!q.length || !state.wsConnected || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
     toast(`Reconnected — sending ${q.length} queued message(s).`);
-    const sendNext = () => {
-      offlineFlushTimer = null;
-      if (!state.wsConnected || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
-      const current = loadOfflineQueue();
-      if (!current.length) return;
-      const item = current.shift();
-      saveOfflineQueue(current);
-      if (item?.text) {
-        if (wsSend({ type: "message", text: item.text, source: item.source || "text" })) {
-          state.turnInitiatedHere = true;
-        } else {
-          const retry = loadOfflineQueue();
-          retry.unshift(item);
-          saveOfflineQueue(retry);
-          return;
-        }
-      }
-      if (loadOfflineQueue().length) {
-        offlineFlushTimer = setTimeout(sendNext, 650);
-      }
-    };
-    sendNext();
+    flushNextOfflineQueued();
   }
 
   // ------------------------------------------------------------------
@@ -5850,7 +6063,7 @@
       queueAlertSpeech(text);
       return;
     }
-    speakText(text);
+    speakText(text, { suppressFinishSideEffects: true });
   }
 
   async function extractGoogleApiError(res, fallback) {
@@ -5957,6 +6170,7 @@
         speakAfterReply(msg);
         return;
       }
+      let sawAuthExpired = false;
       const details = await Promise.all(
         refs.slice(0, 5).map(async (m) => {
           const r = await fetch(
@@ -5964,6 +6178,7 @@
             { headers: { Authorization: `Bearer ${token}` } }
           );
           if (r.status === 401) {
+            sawAuthExpired = true;
             window.JarvisCloud?.clearWorkspaceToken?.();
             syncLinkedButtons();
             return null;
@@ -5977,6 +6192,9 @@
         })
       );
       const valid = details.filter(Boolean);
+      if (!valid.length && sawAuthExpired) {
+        throw new Error("Gmail token expired — click LINK WORKSPACE in Settings again.");
+      }
       const summary = valid.length ? `Latest inbox messages:\n${valid.map((x) => x.line).join("\n")}` : "Could not load email details.";
       appendSystemNote(summary);
       if (valid.length) {
@@ -6077,7 +6295,7 @@
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
     return out;
   }
-  async function deriveAesKey(passphrase, saltBytes) {
+  async function deriveAesKey(passphrase, saltBytes, iterations = 100000) {
     const enc = new TextEncoder();
     const baseKey = await crypto.subtle.importKey(
       "raw",
@@ -6087,7 +6305,7 @@
       ["deriveKey"]
     );
     return crypto.subtle.deriveKey(
-      { name: "PBKDF2", salt: saltBytes, iterations: 100000, hash: "SHA-256" },
+      { name: "PBKDF2", salt: saltBytes, iterations, hash: "SHA-256" },
       baseKey,
       { name: "AES-GCM", length: 256 },
       false,
@@ -6106,20 +6324,21 @@
       toast("No saved device API keys to back up yet.", "warn");
       return;
     }
-    const passphrase = window.prompt("Enter a passphrase (at least 6 characters) to encrypt your API key backup:");
-    if (!passphrase || passphrase.length < 6) {
-      if (passphrase !== null) toast("Backup cancelled — passphrase must be at least 6 characters.", "warn");
+    const passphrase = window.prompt("Enter a passphrase (at least 8 characters) to encrypt your API key backup:");
+    if (!passphrase || passphrase.length < 8) {
+      if (passphrase !== null) toast("Backup cancelled — passphrase must be at least 8 characters.", "warn");
       return;
     }
     try {
       const salt = crypto.getRandomValues(new Uint8Array(16));
       const iv = crypto.getRandomValues(new Uint8Array(12));
-      const key = await deriveAesKey(passphrase, salt);
+      const iterations = 210000;
+      const key = await deriveAesKey(passphrase, salt, iterations);
       const plaintext = new TextEncoder().encode(JSON.stringify(saved));
       const cipherBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plaintext);
       const bundle = {
         format: "jarvis-encrypted-keys-v1",
-        kdf: "PBKDF2-SHA256-100000",
+        kdf: `PBKDF2-SHA256-${iterations}`,
         cipher: "AES-GCM-256",
         salt: bytesToBase64(salt),
         iv: bytesToBase64(iv),
@@ -6163,7 +6382,10 @@
       if (bundle?.format !== "jarvis-encrypted-keys-v1" || !bundle.salt || !bundle.iv || !bundle.ciphertext) {
         throw new Error("Unsupported encrypted backup format.");
       }
-      const key = await deriveAesKey(passphrase, base64ToBytes(bundle.salt));
+      const kdfMatch = String(bundle.kdf || "").match(/PBKDF2-SHA256-(\d+)$/i);
+      const parsedIter = kdfMatch ? Number(kdfMatch[1]) : 100000;
+      const safeIter = Math.max(100000, Math.min(1000000, Number.isFinite(parsedIter) ? parsedIter : 100000));
+      const key = await deriveAesKey(passphrase, base64ToBytes(bundle.salt), safeIter);
       const plainBuf = await crypto.subtle.decrypt(
         { name: "AES-GCM", iv: base64ToBytes(bundle.iv) },
         key,
@@ -6176,7 +6398,7 @@
       localStorage.setItem("jarvis_remember_keys", "true");
       if ($("cfg-remember-keys")) $("cfg-remember-keys").checked = true;
       localStorage.setItem(DEVICE_KEYS_STORAGE_KEY, JSON.stringify(cleanedRestored));
-      state.failedSilentSyncLlm = "";
+      state.failedSilentSyncLlmMap = {};
       state.failedSilentSyncTavily = "";
       state.lastKeySyncAt = 0;
       syncSavedDeviceKeysIfMissing(state.config);
@@ -6204,16 +6426,21 @@
 
   $("btn-export-settings")?.addEventListener("click", () => {
     const data = {
-      version: 1,
+      version: 2,
       ui_mode: state.uiMode || "jarvis",
       voice_language: state.voiceLanguage || "auto",
       voice_preset: state.voicePreset || "jarvis",
+      voice_name: state.selectedVoiceName || "",
       speech_rate: state.speechRate,
       speech_pitch: state.speechPitch,
       tts_provider: $("cfg-tts")?.value || state.config?.tts_provider || "auto",
       cloud_tts_voice: ($("cfg-cloud-voice")?.value || state.cloudTtsVoice || "").trim(),
+      lyria_model: $("cfg-lyria-model")?.value || state.config?.lyria_model || "lyria-4",
+      music_source: $("cfg-music-source")?.value || localStorage.getItem("jarvis_music_source") || "youtube",
       provider: $("cfg-provider")?.value || state.config?.provider || "auto",
       model: $("cfg-model")?.value.trim() || "",
+      openai_base_url: $("cfg-openai-base")?.value.trim() || "",
+      ollama_host: $("cfg-ollama-host")?.value.trim() || "",
       wake_word: $("cfg-wake-word")?.value.trim() || "jarvis",
       user_name: $("cfg-user-name")?.value.trim() || "Sir",
       user_city: $("cfg-user-city")?.value.trim() || "Bengaluru",
@@ -6246,9 +6473,21 @@
       const updates = {};
       const importedDirtyIds = [];
       const skipped = [];
+      const hasExplicitVoice =
+        (typeof parsed.voice_language === "string" && parsed.voice_language.trim()) ||
+        (typeof parsed.voice_preset === "string" && parsed.voice_preset.trim()) ||
+        typeof parsed.cloud_tts_voice === "string";
       if (parsed.ui_mode === "anime" || parsed.ui_mode === "jarvis") {
         updates.ui_mode = parsed.ui_mode;
-        setUiMode(parsed.ui_mode, { speakSample: false, persistToServer: false, announce: false });
+        if (!hasExplicitVoice) {
+          setUiMode(parsed.ui_mode, { speakSample: false, persistToServer: false, announce: false });
+        } else {
+          state.uiMode = parsed.ui_mode;
+          localStorage.setItem("jarvis_ui_mode", parsed.ui_mode);
+          document.documentElement.dataset.theme = parsed.ui_mode === "anime" ? "anime" : "jarvis";
+          if ($("cfg-ui-mode")) $("cfg-ui-mode").value = parsed.ui_mode;
+          updateThemeToggleButton();
+        }
       }
       if (typeof parsed.voice_language === "string" && parsed.voice_language.trim()) {
         const cleanLang = parsed.voice_language.trim();
@@ -6272,6 +6511,10 @@
           skipped.push("voice_preset");
         }
       }
+      if (typeof parsed.voice_name === "string") {
+        state.selectedVoiceName = parsed.voice_name.trim();
+        localStorage.setItem("jarvis_voice_name", state.selectedVoiceName);
+      }
       if (typeof parsed.tts_provider === "string" && parsed.tts_provider.trim()) {
         const rawTts = parsed.tts_provider.trim().toLowerCase();
         const cleanTts = rawTts === "elevenlabs" ? "auto" : rawTts;
@@ -6281,6 +6524,23 @@
           if ($("cfg-tts")) $("cfg-tts").value = cleanTts;
         } else {
           skipped.push("tts_provider");
+        }
+      }
+      if (typeof parsed.lyria_model === "string" && parsed.lyria_model.trim()) {
+        const cleanLyria = parsed.lyria_model.trim().toLowerCase();
+        if (["lyria-4", "lyria-3.5", "lyria-3-clip-preview"].includes(cleanLyria)) {
+          updates.lyria_model = cleanLyria;
+          localStorage.setItem("jarvis_lyria_model", cleanLyria);
+          if ($("cfg-lyria-model")) $("cfg-lyria-model").value = cleanLyria;
+        } else {
+          skipped.push("lyria_model");
+        }
+      }
+      if (typeof parsed.music_source === "string" && (parsed.music_source === "youtube" || parsed.music_source === "spotify")) {
+        localStorage.setItem("jarvis_music_source", parsed.music_source);
+        if ($("cfg-music-source")) {
+          $("cfg-music-source").value = parsed.music_source;
+          $("cfg-music-source").dispatchEvent(new Event("change"));
         }
       }
       // Restore cloud_tts_voice AFTER setUiMode() so mode switching does not clear it.
@@ -6304,6 +6564,16 @@
         updates.model = parsed.model.trim();
         importedDirtyIds.push("cfg-model");
         if ($("cfg-model")) $("cfg-model").value = updates.model;
+      }
+      if (typeof parsed.openai_base_url === "string") {
+        updates.openai_base_url = parsed.openai_base_url.trim();
+        importedDirtyIds.push("cfg-openai-base");
+        if ($("cfg-openai-base")) $("cfg-openai-base").value = updates.openai_base_url;
+      }
+      if (typeof parsed.ollama_host === "string") {
+        updates.ollama_host = parsed.ollama_host.trim();
+        importedDirtyIds.push("cfg-ollama-host");
+        if ($("cfg-ollama-host")) $("cfg-ollama-host").value = updates.ollama_host;
       }
       if (typeof parsed.wake_word === "string" && parsed.wake_word.trim()) {
         updates.wake_word = parsed.wake_word.trim();
@@ -6348,13 +6618,14 @@
         state.rememberKeys = parsed.remember_keys;
         localStorage.setItem("jarvis_remember_keys", parsed.remember_keys ? "true" : "false");
         if ($("cfg-remember-keys")) $("cfg-remember-keys").checked = parsed.remember_keys;
-        if (!parsed.remember_keys) {
+        if (!parsed.remember_keys && window.confirm("Imported settings disable 'Remember API keys'. Delete saved device keys on this browser too?")) {
           clearSavedDeviceKeys();
           updateKeyStatusHints(state.config);
         }
       }
       const skipNote = skipped.length ? ` (skipped invalid: ${skipped.join(", ")})` : "";
       const doneMsg = `Imported settings (API keys are never exported/overwritten)${skipNote}.`;
+      syncRecognitionLanguage();
       populateCloudVoices();
       loadVoices();
       if (Object.keys(updates).length) {
@@ -6380,6 +6651,414 @@
     }
   });
 
+  // ------------------------------------------------------------------
+  // Persistent Studio Library (Lyria tracks)
+  // ------------------------------------------------------------------
+  const elStudioLibList = $("studio-library-list");
+  async function refreshStudioLibrary() {
+    if (!elStudioLibList) return;
+    try {
+      const res = await fetch("/api/music/generated", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      const items = Array.isArray(data?.items) ? data.items : [];
+      if (!items.length) {
+        elStudioLibList.innerHTML = '<p class="empty-hint">Generated Lyria tracks are saved here.</p>';
+        return;
+      }
+      elStudioLibList.innerHTML = "";
+      for (const raw of items) {
+        const tr = compactGeneratedTrack(raw);
+        if (!tr) continue;
+        const row = document.createElement("div");
+        row.className = "data-row studio-lib-row";
+        const top = document.createElement("div");
+        top.className = "data-row-top";
+        const title = document.createElement("span");
+        title.className = "data-row-text";
+        title.textContent = tr.title;
+        const meta = document.createElement("span");
+        meta.className = "panel-meta";
+        meta.textContent = `${tr.model} · ${tr.ext.toUpperCase()}`;
+        top.append(title, meta);
+
+        const acts = document.createElement("div");
+        acts.className = "studio-lib-actions";
+        const playBtn = document.createElement("button");
+        playBtn.type = "button";
+        playBtn.className = "mini-chip";
+        playBtn.textContent = "PLAY";
+        playBtn.addEventListener("click", () => window.JarvisMusic?.playGenerated?.(tr));
+        const dl = document.createElement("a");
+        dl.className = "mini-chip";
+        dl.href = tr.download_url;
+        dl.setAttribute("download", `${tr.title.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").slice(0, 48) || "track"}.${tr.ext}`);
+        dl.textContent = "DL";
+        acts.append(playBtn, dl);
+        if (tr.can_edit) {
+          const remix = document.createElement("button");
+          remix.type = "button";
+          remix.className = "mini-chip";
+          remix.textContent = "REMIX";
+          remix.addEventListener("click", () => {
+            window.dispatchEvent(new CustomEvent("jarvis-remix-track", { detail: { track: tr } }));
+          });
+          acts.appendChild(remix);
+        }
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "mini-chip danger";
+        del.textContent = "DEL";
+        del.addEventListener("click", async () => {
+          const r = await fetch(`/api/music/generated/${encodeURIComponent(tr.id)}`, { method: "DELETE" });
+          if (r.ok) refreshStudioLibrary();
+        });
+        acts.appendChild(del);
+        row.append(top, acts);
+        elStudioLibList.appendChild(row);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  $("btn-refresh-studio-library")?.addEventListener("click", refreshStudioLibrary);
+  $("btn-drawer-systems")?.addEventListener("click", refreshStudioLibrary);
+
+  // ------------------------------------------------------------------
+  // Gemini Live Bidirectional Voice Toggle
+  // ------------------------------------------------------------------
+  const elBtnLiveVoice = $("btn-live-voice");
+  function setLiveButtonActive(isOn) {
+    if (!elBtnLiveVoice) return;
+    elBtnLiveVoice.classList.toggle("is-active", Boolean(isOn));
+    elBtnLiveVoice.setAttribute("aria-pressed", String(Boolean(isOn)));
+  }
+  elBtnLiveVoice?.addEventListener("click", async () => {
+    if (!window.JarvisLiveVoice) {
+      toast("Live voice module not loaded.", "warn");
+      return;
+    }
+    if (window.JarvisLiveVoice.isActive()) {
+      window.JarvisLiveVoice.stop();
+      setLiveButtonActive(false);
+      setHudState("idle", state.wakeWordEnabled ? idleWakeHint() : "Tap core or press Space to speak");
+      return;
+    }
+    stopSpeaking();
+    if (state.micActive || state.wakeWordEnabled) {
+      state.micActive = false;
+      state.wakeWordEnabled = false;
+      stopRecognition();
+      syncVoiceButtons();
+    }
+    let liveUserEl = null;
+    let liveAsstEl = null;
+    const started = await window.JarvisLiveVoice.start({
+      onState: (mode, note) => {
+        if (mode === "idle") {
+          setLiveButtonActive(false);
+          setHudState("idle", note || (state.wakeWordEnabled ? idleWakeHint() : "Tap core or press Space to speak"));
+        } else {
+          setLiveButtonActive(true);
+          setHudState(mode, note || "Live voice active");
+        }
+      },
+      onTranscript: (role, text) => {
+        if (role === "user") {
+          if (elInterim) elInterim.textContent = `“${text}”`;
+          if (!liveUserEl) {
+            appendUserMessage(text, "voice", { persist: true });
+            liveUserEl = elTranscript?.lastElementChild?.querySelector(".msg-text") || null;
+            liveAsstEl = null;
+          } else {
+            liveUserEl.textContent += ` ${text}`;
+          }
+        } else {
+          if (!liveAsstEl) {
+            const node = createAssistantNode();
+            liveAsstEl = node.querySelector(".msg-text");
+            liveUserEl = null;
+          }
+          if (liveAsstEl) liveAsstEl.textContent += text;
+          scrollTranscript();
+        }
+      },
+      onError: (msg) => {
+        setLiveButtonActive(false);
+        toast(msg || "Gemini Live voice unavailable.", "warn");
+        addActivity(`Live voice: ${msg}`, "evt-warn");
+      },
+    });
+    if (!started) setLiveButtonActive(false);
+  });
+
+  // ------------------------------------------------------------------
+  // Background Web Push Notifications (VAPID)
+  // ------------------------------------------------------------------
+  const elBtnPushToggle = $("btn-push-toggle");
+  const elBtnPushTest = $("btn-push-test");
+  const elPushStatus = $("cfg-push-status");
+
+  function urlBase64ToUint8Array(base64String) {
+    const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    const b64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+    const raw = atob(b64);
+    const out = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+
+  async function refreshPushStatus() {
+    if (!elBtnPushToggle || !elPushStatus) return;
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+      elBtnPushToggle.disabled = true;
+      elPushStatus.textContent = "Web Push is not supported in this browser.";
+      return;
+    }
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      elBtnPushToggle.textContent = sub ? "DISABLE PUSH" : "ENABLE PUSH";
+      if (elBtnPushTest) elBtnPushTest.hidden = !sub;
+      elPushStatus.textContent = sub
+        ? "Push alerts enabled on this device for due reminders."
+        : "Get due reminder notifications even when the HUD tab is closed (VAPID Web Push).";
+    } catch {
+      // ignore
+    }
+  }
+
+  elBtnPushToggle?.addEventListener("click", async () => {
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const existing = await reg.pushManager.getSubscription();
+      if (existing) {
+        const endpoint = existing.endpoint;
+        await existing.unsubscribe();
+        await fetch("/api/push/subscribe", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ endpoint }),
+        });
+        toast("Background push notifications disabled.");
+        refreshPushStatus();
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") {
+        toast("Notification permission denied in browser settings.", "warn");
+        return;
+      }
+      const keyRes = await fetch("/api/push/vapid-public-key", { cache: "no-store" });
+      const keyData = await keyRes.json();
+      if (!keyRes.ok || !keyData?.public_key) {
+        throw new Error("Could not fetch VAPID public key.");
+      }
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(keyData.public_key),
+      });
+      const subRes = await fetch("/api/push/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(sub.toJSON()),
+      });
+      if (!subRes.ok) throw new Error("Server rejected push subscription.");
+      toast("Background push notifications enabled!");
+      refreshPushStatus();
+    } catch (err) {
+      toast(`Push setup failed: ${err?.message || err}`, "warn");
+    }
+  });
+
+  elBtnPushTest?.addEventListener("click", async () => {
+    try {
+      const res = await fetch("/api/push/test", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) toast("Test push sent — check your notifications!");
+      else toast(data.error || `Push test failed (HTTP ${res.status}).`, "warn");
+    } catch (err) {
+      toast(`Push test failed: ${err?.message || err}`, "warn");
+    }
+  });
+
+  // ------------------------------------------------------------------
+  // Local Desktop Companion Agent Pairing UI
+  // ------------------------------------------------------------------
+  const elBtnCompPair = $("btn-companion-pair");
+  const elBtnCompRevoke = $("btn-companion-revoke");
+  const elCompStatus = $("cfg-companion-status");
+  const elCompCmdWrap = $("companion-cmd-wrap");
+  const elCompCmdCode = $("companion-cmd-code");
+
+  async function refreshCompanionStatus() {
+    if (!elCompStatus) return;
+    try {
+      const res = await fetch("/api/companion/status", { cache: "no-store" });
+      if (!res.ok) return;
+      const st = await res.json();
+      if (elBtnCompRevoke) elBtnCompRevoke.hidden = !st.paired;
+      if (st.connected) {
+        elCompStatus.textContent = `Connected: ${st.hostname || "PC"} (${st.os || "desktop"}) — ready for app, media, clipboard, and file tools.`;
+      } else if (st.paired) {
+        elCompStatus.textContent = "Pairing token active — waiting for companion daemon connection.";
+      } else {
+        elCompStatus.textContent = "Run the lightweight companion daemon on your computer to launch apps, control media, read clipboard, or inspect files safely.";
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  elBtnCompPair?.addEventListener("click", async () => {
+    try {
+      const res = await fetch("/api/companion/pair", { method: "POST" });
+      const data = await res.json();
+      if (!res.ok || !data.command) throw new Error(data.error || "Could not create pairing token.");
+      if (elCompCmdCode) elCompCmdCode.textContent = data.command;
+      if (elCompCmdWrap) elCompCmdWrap.hidden = false;
+      if (elBtnCompRevoke) elBtnCompRevoke.hidden = false;
+      if (elCompStatus) elCompStatus.textContent = "Token generated (shown once) — run the command below on your computer.";
+      toast("Companion pairing command generated.");
+    } catch (err) {
+      toast(`Pairing failed: ${err?.message || err}`, "warn");
+    }
+  });
+
+  $("btn-copy-companion-cmd")?.addEventListener("click", () => {
+    const cmd = elCompCmdCode?.textContent || "";
+    if (!cmd) return;
+    const ok = copyTextReliable(cmd, {
+      onAsyncDone: (asyncOk) => {
+        if (asyncOk) toast("Companion command copied!");
+        else toast("Select the command above and copy manually.", "warn");
+      },
+    });
+    if (ok === true) toast("Companion command copied!");
+    else if (ok === false) toast("Select the command above and copy manually.", "warn");
+  });
+
+  elBtnCompRevoke?.addEventListener("click", async () => {
+    const res = await fetch("/api/companion/pair", { method: "DELETE" });
+    if (res.ok) {
+      if (elCompCmdWrap) elCompCmdWrap.hidden = true;
+      if (elCompCmdCode) elCompCmdCode.textContent = "";
+      toast("Companion pairing token revoked.");
+      refreshCompanionStatus();
+    }
+  });
+
+  // ------------------------------------------------------------------
+  // Zero-Knowledge Encrypted Cloud Key Vault (Firestore)
+  // ------------------------------------------------------------------
+  const elVaultStatus = $("cfg-vault-status");
+  $("btn-vault-save")?.addEventListener("click", async () => {
+    if (!window.JarvisCloud?.saveKeyVault) {
+      toast("Sign in with Google to use the encrypted cloud vault.", "warn");
+      return;
+    }
+    if (!window.crypto?.subtle) {
+      toast("Encrypted vault requires HTTPS (or localhost).", "warn");
+      return;
+    }
+    const saved = loadSavedDeviceKeys();
+    const hasAny = Object.values(saved.provider_keys || {}).some(Boolean) || Boolean(saved.tavily_api_key);
+    if (!hasAny) {
+      toast("No saved device API keys to upload yet.", "warn");
+      return;
+    }
+    const passphrase = window.prompt("Create a vault passphrase (at least 8 chars) to encrypt your keys before saving to Firestore:");
+    if (!passphrase || passphrase.length < 8) {
+      if (passphrase !== null) toast("Cancelled — passphrase must be at least 8 characters.", "warn");
+      return;
+    }
+    try {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const iterations = 210000;
+      const key = await deriveAesKey(passphrase, salt, iterations);
+      const plaintext = new TextEncoder().encode(JSON.stringify(saved));
+      const cipherBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plaintext);
+      const bundle = JSON.stringify({
+        format: "jarvis-encrypted-keys-v1",
+        kdf: `PBKDF2-SHA256-${iterations}`,
+        cipher: "AES-GCM-256",
+        salt: bytesToBase64(salt),
+        iv: bytesToBase64(iv),
+        ciphertext: bytesToBase64(new Uint8Array(cipherBuf)),
+      });
+      await window.JarvisCloud.saveKeyVault(bundle);
+      if ($("btn-vault-delete")) $("btn-vault-delete").hidden = false;
+      if (elVaultStatus) elVaultStatus.textContent = "Encrypted vault saved to Firestore (passphrase never leaves this browser).";
+      toast("Encrypted API key vault synced to Firestore.");
+    } catch (err) {
+      toast(`Vault save failed: ${err?.message || err}`, "warn");
+    }
+  });
+
+  $("btn-vault-load")?.addEventListener("click", async () => {
+    if (!window.JarvisCloud?.loadKeyVault) {
+      toast("Sign in with Google to unlock your cloud vault.", "warn");
+      return;
+    }
+    if (!window.crypto?.subtle) {
+      toast("Encrypted vault requires HTTPS (or localhost).", "warn");
+      return;
+    }
+    try {
+      const docData = await window.JarvisCloud.loadKeyVault();
+      if (!docData?.bundle) {
+        toast("No encrypted key vault found for this Google account.", "warn");
+        return;
+      }
+      const passphrase = window.prompt("Enter your vault passphrase to decrypt and restore keys on this device:");
+      if (!passphrase) return;
+      const bundle = JSON.parse(docData.bundle);
+      const kdfMatch = String(bundle.kdf || "").match(/PBKDF2-SHA256-(\d+)$/i);
+      const safeIter = Math.max(100000, Math.min(1000000, kdfMatch ? Number(kdfMatch[1]) : 100000));
+      const key = await deriveAesKey(passphrase, base64ToBytes(bundle.salt), safeIter);
+      const plainBuf = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: base64ToBytes(bundle.iv) },
+        key,
+        base64ToBytes(bundle.ciphertext),
+      );
+      const restored = JSON.parse(new TextDecoder().decode(plainBuf));
+      const cleaned = sanitizeDeviceKeys(restored);
+      state.rememberKeys = true;
+      localStorage.setItem("jarvis_remember_keys", "true");
+      if ($("cfg-remember-keys")) $("cfg-remember-keys").checked = true;
+      localStorage.setItem(DEVICE_KEYS_STORAGE_KEY, JSON.stringify(cleaned));
+      state.failedSilentSyncLlmMap = {};
+      state.failedSilentSyncTavily = "";
+      state.lastKeySyncAt = 0;
+      syncSavedDeviceKeysIfMissing(state.config);
+      updateKeyStatusHints(state.config);
+      if ($("btn-vault-delete")) $("btn-vault-delete").hidden = false;
+      if (elVaultStatus) elVaultStatus.textContent = "Cloud vault unlocked and keys restored on this device.";
+      toast("Cloud key vault decrypted and restored!");
+    } catch {
+      toast("Could not unlock vault — check your passphrase or Firestore rules.", "warn");
+    }
+  });
+
+  $("btn-vault-delete")?.addEventListener("click", async () => {
+    if (!window.JarvisCloud?.deleteKeyVault) return;
+    if (!window.confirm("Delete your encrypted API key vault from Firestore?")) return;
+    try {
+      await window.JarvisCloud.deleteKeyVault();
+      if ($("btn-vault-delete")) $("btn-vault-delete").hidden = true;
+      if (elVaultStatus) elVaultStatus.textContent = "Encrypted vault deleted from Firestore.";
+      toast("Encrypted key vault deleted.");
+    } catch (err) {
+      toast(`Could not delete vault: ${err?.message || err}`, "warn");
+    }
+  });
+
+  $("btn-settings")?.addEventListener("click", () => {
+    refreshPushStatus();
+    refreshCompanionStatus();
+  });
+
   // Boot — scrub any legacy ElevenLabs storage key and poisoned Classic Mode Japanese/auto language
   try {
     localStorage.removeItem("jarvis_elevenlabs_model");
@@ -6398,6 +7077,11 @@
     state.voiceLanguage = "en-GB";
     localStorage.setItem("jarvis_voice_language", "en-GB");
     localStorage.setItem("jarvis_jarvis_lang", "en-GB");
+  }
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+    });
   }
   updateThemeToggleButton();
   syncVoiceButtons();
