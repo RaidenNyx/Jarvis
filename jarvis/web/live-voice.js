@@ -151,6 +151,7 @@
     active = true;
 
     let ready = false;
+    let receivedError = false;
     socket.onmessage = (evt) => {
       let msg;
       try {
@@ -160,7 +161,7 @@
       }
       if (msg.type === "ready") {
         ready = true;
-        callbacks.onState("listening", `Gemini Live active (${msg.voice || "audio"}) — speak anytime`);
+        callbacks.onState("listening", `Live active (${msg.voice || "audio"}) — speak anytime`);
         beginMicCapture(socket);
       } else if (msg.type === "audio" && msg.data) {
         queuePcm24Base64(msg.data, Number(msg.sample_rate) || OUTPUT_RATE);
@@ -171,23 +172,34 @@
         callbacks.onTranscript("user", msg.text);
       } else if (msg.type === "output_transcript" && msg.text) {
         callbacks.onTranscript("assistant", msg.text);
+      } else if (msg.type === "status" && msg.message) {
+        callbacks.onState("listening", String(msg.message));
       } else if (msg.type === "turn_complete") {
-        if (!playingSources.length && active) {
-          callbacks.onState("listening", "Live voice active — speak anytime");
+        if (msg.interaction_status === "IN_PROGRESS") {
+          callbacks.onState("thinking", "Thinking…");
+        } else if (!playingSources.length && active) {
+          callbacks.onState("listening", "Live active — speak anytime");
         }
       } else if (msg.type === "error") {
+        receivedError = true;
         callbacks.onError(msg.message || "Gemini Live voice error.");
         stop();
       }
     };
 
     socket.onerror = () => {
-      callbacks.onError("Could not connect to Gemini Live voice socket.");
+      if (!receivedError) {
+        receivedError = true;
+        callbacks.onError("Could not connect to Gemini Live voice socket.");
+      }
     };
 
-    socket.onclose = () => {
+    socket.onclose = (evt) => {
       if (active) {
         cleanupAudioAndSocket();
+        if (!ready && !receivedError && evt?.reason) {
+          callbacks.onError(`Live session closed: ${evt.reason}`);
+        }
         callbacks.onState("idle", ready ? "Live voice ended" : "");
       }
     };

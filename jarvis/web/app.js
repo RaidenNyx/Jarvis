@@ -187,12 +187,30 @@
     return `${m}m`;
   }
 
-  function toast(message, kind = "info") {
+  function toast(message, kind = "info", { dedupeKey = "", durationMs = 3800 } = {}) {
+    if (!elToastStack) return;
+    if (dedupeKey) {
+      const existing = elToastStack.querySelector(`[data-dedupe="${dedupeKey}"]`);
+      if (existing) existing.remove();
+    }
+    const maxVisible = window.innerWidth <= 680 ? 2 : 3;
+    while (elToastStack.children.length >= maxVisible) {
+      elToastStack.firstElementChild?.remove();
+    }
     const el = document.createElement("div");
     el.className = `toast ${kind === "warn" ? "warn" : ""}`;
+    if (dedupeKey) el.dataset.dedupe = dedupeKey;
     el.textContent = message;
+    el.title = "Tap to dismiss";
+    const dismiss = () => {
+      if (el.dataset.dismissing === "1") return;
+      el.dataset.dismissing = "1";
+      el.classList.add("is-leaving");
+      setTimeout(() => el.remove(), 220);
+    };
+    el.addEventListener("click", dismiss);
     elToastStack.appendChild(el);
-    setTimeout(() => el.remove(), 4800);
+    setTimeout(dismiss, durationMs);
   }
 
   function restFallback(url, options, actionLabel) {
@@ -5227,12 +5245,18 @@
   function updateThemeToggleButton() {
     const isAnime = state.uiMode === "anime";
     document.documentElement.dataset.theme = state.uiMode;
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute("content", isAnime ? "#f6f5fc" : "#070b12");
     if (elBtnThemeMode) {
       elBtnThemeMode.setAttribute("aria-pressed", String(isAnime));
+      elBtnThemeMode.setAttribute(
+        "aria-label",
+        isAnime ? "Switch to Classic Mode" : "Switch to Anime Mode"
+      );
       const ico = elBtnThemeMode.querySelector(".theme-pill-icon");
       if (ico) ico.textContent = isAnime ? "🌸" : "✦";
       const lbl = elBtnThemeMode.querySelector(".theme-pill-label");
-      if (lbl) lbl.textContent = isAnime ? "ANIME ON" : "ANIME";
+      if (lbl) lbl.textContent = isAnime ? "Classic" : "Anime";
       elBtnThemeMode.title = isAnime
         ? "Switch back to Classic J.A.R.V.I.S. HUD & English voice"
         : "Switch to Anime Mode (Sakura OS + Japanese anime voice)";
@@ -5241,14 +5265,14 @@
     if ($("vitals-kicker")) $("vitals-kicker").textContent = isAnime ? "SYSTEM MONITOR" : "TELEMETRY";
     if (elInputCmd) {
       elInputCmd.placeholder = isAnime
-        ? "コマンドや質問を入力… (日本語 / English)"
-        : "Ask J.A.R.V.I.S. anything or issue a command…";
+        ? "話しかけるか入力…"
+        : "Ask J.A.R.V.I.S. anything";
     }
     if ($("cfg-ui-mode")) $("cfg-ui-mode").value = state.uiMode;
     if (!state.micActive && !state.isSpeaking && state.hudState === "idle") {
       setHudState(
         "idle",
-        isAnime ? "日本語ボイス待機中 — コアをタップして話す" : "Tap core or press Space to speak"
+        isAnime ? "タップして話す · 日本語ボイス" : "Tap orb to speak or type below"
       );
     }
   }
@@ -5363,8 +5387,10 @@
     if (announce) {
       toast(
         nextMode === "anime"
-          ? "Anime Mode active — switched to Japanese voice & Sakura OS."
-          : "Classic J.A.R.V.I.S. restored — switched back to English voice."
+          ? "Anime Mode · Japanese voice"
+          : "Classic Mode · English voice",
+        "info",
+        { dedupeKey: "ui-mode", durationMs: 2600 }
       );
     }
     if (speakSample && state.ttsEnabled) {
@@ -6785,7 +6811,7 @@
       },
       onError: (msg) => {
         setLiveButtonActive(false);
-        toast(msg || "Gemini Live voice unavailable.", "warn");
+        toast(msg || "Gemini Live voice unavailable.", "warn", { dedupeKey: "live-voice", durationMs: 5500 });
         addActivity(`Live voice: ${msg}`, "evt-warn");
       },
     });

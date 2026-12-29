@@ -233,3 +233,81 @@ def test_live_voice_ws_missing_key_and_origin_guard(tmp_path: Path) -> None:
         with pytest.raises(Exception):
             with client.websocket_connect("/ws/live", headers={"Origin": "https://evil.example"}):
                 pass
+
+
+def test_live_voice_uses_v1beta_and_fallbacks_on_404(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import contextlib
+    from types import SimpleNamespace
+    import jarvis.live_voice as lv
+
+    cfg = JarvisConfig(workspace_dir=tmp_path, data_dir=tmp_path / "data", env_file_path=tmp_path / ".env")
+    cfg.gemini_api_key = __import__("pydantic").SecretStr("AIza-fake-test-key-123")
+    cfg.voice_language = "en-GB"
+
+    # Clear env override to verify default ordering
+    monkeypatch.delenv("JARVIS_LIVE_MODEL", raising=False)
+    models = lv.resolve_live_models()
+    assert models[0] == "gemini-live-1"
+    assert "gemini-4-live" in models
+    assert "gemini-2.5-flash-native-audio-preview-12-2025" in models
+
+    captured_api_versions: list[str | None] = []
+    attempted_models: list[str] = []
+
+    class _FakeSession:
+        async def send_realtime_input(self, **_kwargs: Any) -> None:
+            return None
+
+        async def receive(self):
+            yield SimpleNamespace(
+                go_away=None,
+                server_content=SimpleNamespace(
+                    interrupted=False,
+                    input_transcription=None,
+                    output_transcription=SimpleNamespace(text="Hello!"),
+                    model_turn=None,
+                    turn_complete=True,
+                    interaction_status="IDLE",
+                ),
+            )
+
+    class _FakeLive:
+        @contextlib.asynccontextmanager
+        async def connect(self, *, model: str, config: Any):
+            attempted_models.append(model)
+            if model == "gemini-live-1":
+                raise RuntimeError("server rejected WebSocket connection: HTTP 404")
+            yield _FakeSession()
+
+    class _FakeClient:
+        def __init__(self, *, api_key: str, http_options: Any) -> None:
+            captured_api_versions.append(getattr(http_options, "api_version", None))
+            self.aio = SimpleNamespace(live=_FakeLive())
+
+    monkeypatch.setattr("google.genai.Client", _FakeClient)
+
+    # Verify legacy 2.5 omits language_code while gemini-live-1 keeps it
+    from google.genai import types
+    profile = {"language_code": "en-GB", "language_label": "English (UK)"}
+    c_new = lv._build_live_config(types, "gemini-live-1", cfg, profile, "Charon", "sys")
+    c_old = lv._build_live_config(types, "gemini-2.5-flash-native-audio-preview-12-2025", cfg, profile, "Charon", "sys")
+    assert c_new.speech_config.language_code == "en-GB"
+    assert c_old.speech_config.language_code is None
+
+    app = create_app(cfg)
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/live") as ws:
+            ready = json.loads(ws.receive_text())
+            assert ready["type"] == "ready"
+            assert ready["model"] == "gemini-4-live"
+            tr = json.loads(ws.receive_text())
+            assert tr == {"type": "output_transcript", "text": "Hello!"}
+            tc = json.loads(ws.receive_text())
+            assert tc == {"type": "turn_complete", "interaction_status": "IDLE"}
+            ws.send_text(json.dumps({"type": "stop"}))
+
+    assert captured_api_versions == ["v1beta"]
+    assert attempted_models == ["gemini-live-1", "gemini-4-live"]
+    assert "API key" in lv._format_live_error(RuntimeError("HTTP 403 permission denied"))
+    assert "reachable" in lv._format_live_error(RuntimeError("HTTP 404 not found"))
+

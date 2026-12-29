@@ -7,7 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%2303070b' stroke='%2329d3f5' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%2329d3f5'/%3E%3C/svg%3E" />
   <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/apple-touch-icon.png" />
   <link rel="manifest" href="/manifest.webmanifest" />
-  <meta name="theme-color" content="#04080f" />
+  <meta name="theme-color" content="#070b12" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -15,21 +15,15 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+JP:wght@400;500;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=32" />
+  <link rel="stylesheet" href="/static/styles.css?v=33" />
 </head>
 <body>
   <div class="hud-backdrop" aria-hidden="true"></div>
   <div class="hud-grain" aria-hidden="true"></div>
+  <canvas id="anime-petals" class="anime-petals" aria-hidden="true"></canvas>
 
   <div class="hud-viewport">
-    <div class="hud-frame" aria-hidden="true">
-      <i class="frame-corner corner-tl"></i>
-      <i class="frame-corner corner-tr"></i>
-      <i class="frame-corner corner-bl"></i>
-      <i class="frame-corner corner-br"></i>
-    </div>
-    <canvas id="anime-petals" class="anime-petals" aria-hidden="true"></canvas>
-    <!-- Precision Floating Top Bar -->
+    <!-- Minimal Glass Top Bar -->
     <header class="hud-topbar" role="banner">
       <div class="brand-cluster">
         <span class="brand-ring" aria-hidden="true"><span class="brand-core"></span></span>
@@ -51,27 +45,39 @@
       </div>
 
       <nav class="topbar-actions" aria-label="HUD panels">
-        <button id="btn-drawer-systems" class="ghost-btn" type="button" title="Open system vitals, timers, and reminders" aria-expanded="false" aria-controls="drawer-systems">
-          <span>SYSTEMS</span>
+        <button id="btn-drawer-systems" class="ghost-btn nav-icon-collapse" type="button" title="System vitals, timers, reminders &amp; studio library" aria-label="Open systems panel" aria-expanded="false" aria-controls="drawer-systems">
+          <svg class="nav-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="21" x2="4" y2="14" /><line x1="4" y1="10" x2="4" y2="3" />
+            <line x1="12" y1="21" x2="12" y2="12" /><line x1="12" y1="8" x2="12" y2="3" />
+            <line x1="20" y1="21" x2="20" y2="16" /><line x1="20" y1="12" x2="20" y2="3" />
+            <line x1="1" y1="14" x2="7" y2="14" /><line x1="9" y1="8" x2="15" y2="8" /><line x1="17" y1="16" x2="23" y2="16" />
+          </svg>
+          <span class="btn-label">Systems</span>
           <span id="badge-systems" class="tiny-badge" hidden>0</span>
         </button>
 
-        <button id="btn-drawer-console" class="ghost-btn" type="button" title="Open transcript, tasks, memory, notes, and logs" aria-expanded="false" aria-controls="drawer-console">
-          <span>ARCHIVE</span>
+        <button id="btn-drawer-console" class="ghost-btn nav-icon-collapse" type="button" title="Transcript, tasks, memory, notes &amp; logs" aria-label="Open archive panel" aria-expanded="false" aria-controls="drawer-console">
+          <svg class="nav-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+          </svg>
+          <span class="btn-label">Archive</span>
           <span id="badge-console" class="tiny-badge" hidden>0</span>
         </button>
 
-        <button id="btn-pwa-install" class="ghost-btn pwa-install-btn" type="button" title="Install Jarvis app on this device" hidden>
-          <span>INSTALL</span>
+        <button id="btn-pwa-install" class="ghost-btn pwa-install-btn nav-icon-collapse" type="button" title="Install Jarvis app on this device" aria-label="Install app" hidden>
+          <svg class="nav-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+          <span class="btn-label">Install</span>
         </button>
 
-        <button id="btn-theme-mode" class="theme-pill-btn" type="button" title="Toggle Anime Mode (sakura theme + anime voice)" aria-pressed="false">
+        <button id="btn-theme-mode" class="theme-pill-btn" type="button" title="Toggle Anime Mode (sakura theme + anime voice)" aria-label="Toggle Anime Mode" aria-pressed="false">
           <span class="theme-pill-icon" aria-hidden="true">✦</span>
-          <span class="theme-pill-label">ANIME</span>
+          <span class="theme-pill-label">Anime</span>
         </button>
 
         <div id="auth-wrap" class="auth-wrap" hidden>
-          <button id="btn-auth" class="hud-auth-btn" type="button" title="Sign in with Google to sync personal data to Firestore">SIGN IN</button>
+          <button id="btn-auth" class="hud-auth-btn" type="button" title="Sign in with Google to sync personal data to Firestore">Sign in</button>
           <button id="btn-account" class="account-chip" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="account-popover" title="Account" hidden>
             <span class="account-avatar-wrap">
               <img id="account-avatar-img" class="account-avatar-img" alt="" referrerpolicy="no-referrer" hidden />
@@ -82,8 +88,8 @@
           </button>
         </div>
 
-        <button id="btn-settings" class="icon-btn" type="button" title="System configuration" aria-label="Open settings" aria-expanded="false" aria-controls="settings-drawer">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7">
+        <button id="btn-settings" class="icon-btn" type="button" title="Settings" aria-label="Open settings" aria-expanded="false" aria-controls="settings-drawer">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="3" />
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01A1.65 1.65 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
           </svg>
@@ -267,11 +273,11 @@
               </button>
               <input id="input-file-attach" type="file" multiple accept="image/*,audio/*,.pdf,.docx,.txt,.md,.csv,.tsv,.json,.xml,.yaml,.yml,.toml,.ini,.log,.py,.js,.mjs,.ts,.tsx,.jsx,.html,.css,.scss,.java,.kt,.go,.rs,.c,.cpp,.h,.cs,.php,.rb,.sh,.sql,.r,.swift,.lua" hidden />
               <span class="capsule-prefix" aria-hidden="true">›</span>
-              <input id="input-command" class="command-input" type="text" placeholder="Ask J.A.R.V.I.S. anything or drop files here…" aria-label="Command input" />
+              <input id="input-command" class="command-input" type="text" placeholder="Ask J.A.R.V.I.S. anything" aria-label="Command input" />
               <button id="btn-send" class="send-arrow" type="submit" aria-label="Send command">
-                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1">
-                  <line x1="5" y1="12" x2="19" y2="12" />
-                  <polyline points="12 5 19 12 12 19" />
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="12" y1="19" x2="12" y2="5" />
+                  <polyline points="5 12 12 5 19 12" />
                 </svg>
               </button>
             </form>
@@ -285,17 +291,10 @@
                 <span id="label-wake">WAKE</span>
               </button>
 
-              <button id="btn-mic" class="mic-primary" type="button" title="Tap to speak (Space)" aria-pressed="false" aria-label="Toggle microphone">
-                <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9">
-                  <rect x="9" y="2" width="6" height="12" rx="3" />
-                  <path d="M5 10a7 7 0 0 0 14 0" />
-                  <line x1="12" y1="17" x2="12" y2="22" />
-                  <line x1="8" y1="22" x2="16" y2="22" />
-                </svg>
-                <span id="label-mic" class="sr-only">LISTEN</span>
-              </button>
-
               <button id="btn-tts" class="dock-pill is-active" type="button" title="Toggle spoken replies" aria-pressed="true">
+                <svg class="dock-ico" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" /><path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                </svg>
                 <span>VOICE</span>
               </button>
 
@@ -306,6 +305,16 @@
 
               <button id="btn-interrupt" class="dock-pill dock-danger" type="button" title="Interrupt speech or active task (Esc)" hidden disabled>
                 <span>STOP</span>
+              </button>
+
+              <button id="btn-mic" class="mic-primary" type="button" title="Tap to speak (Space)" aria-pressed="false" aria-label="Toggle microphone">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="2" width="6" height="12" rx="3" />
+                  <path d="M5 10a7 7 0 0 0 14 0" />
+                  <line x1="12" y1="17" x2="12" y2="22" />
+                  <line x1="8" y1="22" x2="16" y2="22" />
+                </svg>
+                <span id="label-mic" class="sr-only">LISTEN</span>
               </button>
             </div>
           </div>
@@ -888,7 +897,7 @@
   <script type="module" src="/static/firebase-client.js?v=24"></script>
   <script src="/static/music-player.js?v=22"></script>
   <script src="/static/video-player.js?v=24"></script>
-  <script src="/static/live-voice.js?v=1"></script>
-  <script src="/static/app.js?v=41"></script>
+  <script src="/static/live-voice.js?v=2"></script>
+  <script src="/static/app.js?v=42"></script>
 </body>
 </html>

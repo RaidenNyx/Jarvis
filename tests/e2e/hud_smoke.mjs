@@ -1,9 +1,57 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { chromium } from "playwright";
 
 const baseUrl = (process.argv[2] || "http://127.0.0.1:8765").replace(/\/$/, "");
+const captureDir = process.env.CAPTURE_DIR || "";
+
+async function assertNoHeaderOrDockOverflow(page, label) {
+  const report = await page.evaluate(() => {
+    const vw = document.documentElement.clientWidth;
+    const sw = document.documentElement.scrollWidth;
+    const header = document.querySelector(".hud-topbar");
+    const hRect = header ? header.getBoundingClientRect() : { left: 0, right: vw, top: 0, bottom: 60 };
+    const topBtns = Array.from(document.querySelectorAll(".hud-topbar nav button, .hud-topbar nav a"))
+      .filter((el) => el.offsetParent !== null && getComputedStyle(el).visibility !== "hidden")
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return { id: el.id || el.className, left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width };
+      });
+    const clipped = [];
+    for (const b of topBtns) {
+      if (b.left < -0.5 || b.right > vw + 0.5 || b.top < -0.5 || b.bottom > hRect.bottom + 2) {
+        clipped.push({ ...b, vw, hBottom: hRect.bottom });
+      }
+    }
+    const overlaps = [];
+    for (let i = 0; i < topBtns.length; i++) {
+      for (let j = i + 1; j < topBtns.length; j++) {
+        const a = topBtns[i];
+        const b = topBtns[j];
+        const ix = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        const iy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        if (ix > 1 && iy > 1) overlaps.push({ a: a.id, b: b.id, ix, iy });
+      }
+    }
+    const dockBtns = Array.from(document.querySelectorAll(".voice-dock button, .command-capsule"))
+      .filter((el) => el.offsetParent !== null)
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return { id: el.id || el.className, left: r.left, right: r.right };
+      });
+    const dockClipped = dockBtns.filter((b) => b.left < -0.5 || b.right > vw + 0.5);
+    return { vw, sw, clipped, overlaps, dockClipped, count: topBtns.length };
+  });
+
+  assert.ok(report.sw <= report.vw + 2, `[${label}] Horizontal overflow: scrollWidth=${report.sw} > clientWidth=${report.vw}`);
+  assert.equal(report.clipped.length, 0, `[${label}] Clipped topbar buttons: ${JSON.stringify(report.clipped)}`);
+  assert.equal(report.overlaps.length, 0, `[${label}] Overlapping topbar buttons: ${JSON.stringify(report.overlaps)}`);
+  assert.equal(report.dockClipped.length, 0, `[${label}] Clipped dock/composer controls: ${JSON.stringify(report.dockClipped)}`);
+}
 
 async function main() {
+  if (captureDir) fs.mkdirSync(captureDir, { recursive: true });
   const browser = await chromium.launch({ headless: true });
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -21,12 +69,20 @@ async function main() {
     assert.equal(headers["x-content-type-options"], "nosniff");
     assert.equal(headers["x-frame-options"], "DENY");
 
-    // Verify Classic <-> Anime toggle
+    // Verify desktop Classic layout
+    await assertNoHeaderOrDockOverflow(page, "desktop-1280-classic");
+    if (captureDir) await page.screenshot({ path: path.join(captureDir, "classic_desktop.png") });
+
+    // Verify Classic <-> Anime toggle + desktop Anime layout
     const initialTheme = await page.getAttribute("html", "data-theme");
     await page.click("#btn-theme-mode");
+    await page.waitForTimeout(350);
     const toggledTheme = await page.getAttribute("html", "data-theme");
     assert.notEqual(toggledTheme, initialTheme, "Theme toggle did not switch data-theme");
+    await assertNoHeaderOrDockOverflow(page, "desktop-1280-anime");
+    if (captureDir) await page.screenshot({ path: path.join(captureDir, "anime_desktop.png") });
     await page.click("#btn-theme-mode");
+    await page.waitForTimeout(250);
 
     // Verify Settings drawer controls exist
     await page.click("#btn-settings");
@@ -55,11 +111,51 @@ async function main() {
     // Verify Live voice pill exists
     assert.ok(await page.locator("#btn-live-voice").count(), "Missing #btn-live-voice");
 
-    // Check mobile viewport horizontal overflow
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.waitForTimeout(200);
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-    assert.ok(overflow <= 2, `Mobile horizontal overflow detected: ${overflow}px`);
+    // Multi-viewport Classic & Anime header/dock non-overflow regression suite
+    for (const vp of [
+      { width: 412, height: 915 },
+      { width: 390, height: 844 },
+      { width: 360, height: 780 },
+    ]) {
+      await page.setViewportSize(vp);
+      await page.waitForTimeout(200);
+      await assertNoHeaderOrDockOverflow(page, `mobile-${vp.width}-classic`);
+      if (captureDir && vp.width === 390) {
+        await page.screenshot({ path: path.join(captureDir, "classic_mobile.png") });
+      }
+      await page.click("#btn-theme-mode");
+      await page.waitForTimeout(350);
+      await assertNoHeaderOrDockOverflow(page, `mobile-${vp.width}-anime`);
+      if (captureDir && vp.width === 390) {
+        await page.screenshot({ path: path.join(captureDir, "anime_mobile.png") });
+      }
+      await page.click("#btn-theme-mode");
+      await page.waitForTimeout(200);
+    }
+
+    // Worst-case mobile density: signed-in avatar + archive badge + install btn + STOP pill visible at 360px
+    await page.setViewportSize({ width: 360, height: 780 });
+    await page.evaluate(() => {
+      document.getElementById("auth-wrap")?.removeAttribute("hidden");
+      document.getElementById("btn-auth")?.setAttribute("hidden", "");
+      document.getElementById("btn-account")?.removeAttribute("hidden");
+      document.getElementById("btn-pwa-install")?.removeAttribute("hidden");
+      const badge = document.getElementById("badge-console");
+      if (badge) {
+        badge.textContent = "7";
+        badge.removeAttribute("hidden");
+      }
+      const stop = document.getElementById("btn-interrupt");
+      if (stop) {
+        stop.disabled = false;
+        stop.removeAttribute("hidden");
+      }
+    });
+    await page.waitForTimeout(150);
+    await assertNoHeaderOrDockOverflow(page, "mobile-360-worst-case-classic");
+    await page.click("#btn-theme-mode");
+    await page.waitForTimeout(300);
+    await assertNoHeaderOrDockOverflow(page, "mobile-360-worst-case-anime");
 
     assert.equal(pageErrors.length, 0, `Uncaught page errors: ${pageErrors.join("; ")}`);
     console.log("Playwright HUD smoke tests passed.");
