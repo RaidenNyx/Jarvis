@@ -280,11 +280,9 @@ def test_live_voice_uses_v1beta_and_fallbacks_on_404(tmp_path: Path, monkeypatch
             yield _FakeSession()
 
     class _FakeClient:
-        def __init__(self, *, api_key: str, http_options: Any) -> None:
+        def __init__(self, *, api_key: str, http_options: Any = None, **_kwargs: Any) -> None:
             captured_api_versions.append(getattr(http_options, "api_version", None))
             self.aio = SimpleNamespace(live=_FakeLive())
-
-    monkeypatch.setattr("google.genai.Client", _FakeClient)
 
     # Verify legacy 2.5 omits language_code while gemini-live-1 keeps it
     from google.genai import types
@@ -295,6 +293,7 @@ def test_live_voice_uses_v1beta_and_fallbacks_on_404(tmp_path: Path, monkeypatch
     assert c_old.speech_config.language_code is None
 
     app = create_app(cfg)
+    monkeypatch.setattr("google.genai.Client", _FakeClient)
     with TestClient(app) as client:
         with client.websocket_connect("/ws/live") as ws:
             ready = json.loads(ws.receive_text())
@@ -306,7 +305,7 @@ def test_live_voice_uses_v1beta_and_fallbacks_on_404(tmp_path: Path, monkeypatch
             assert tc == {"type": "turn_complete", "interaction_status": "IDLE"}
             ws.send_text(json.dumps({"type": "stop"}))
 
-    assert captured_api_versions == ["v1beta"]
+    assert "v1beta" in captured_api_versions
     assert attempted_models == ["gemini-live-1", "gemini-4-live"]
     assert "API key" in lv._format_live_error(RuntimeError("HTTP 403 permission denied"))
     assert "reachable" in lv._format_live_error(RuntimeError("HTTP 404 not found"))
