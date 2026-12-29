@@ -412,6 +412,10 @@ SITE_SHORTCUTS: dict[str, tuple[str, str, str]] = {
     "facebook": ("Facebook", "https://www.facebook.com/", ""),
     "telegram": ("Telegram", "https://web.telegram.org/", ""),
     "news": ("Google News", "https://news.google.com/", "https://news.google.com/search?q={q}"),
+    "flow music": ("Google Flow Music", "https://flowmusic.google/", ""),
+    "flowmusic": ("Google Flow Music", "https://flowmusic.google/", ""),
+    "google flow music": ("Google Flow Music", "https://flowmusic.google/", ""),
+    "producer ai": ("Google Flow Music", "https://flowmusic.google/", ""),
 }
 
 # Safe allowlisted app launchers: canonical key -> metadata for native deep links, web fallbacks, and local desktop execution.
@@ -856,6 +860,9 @@ class AssistantServices:
     def __init__(self, store: JarvisStore, timers: TimerManager) -> None:
         self.store = store
         self.timers = timers
+        self.config: Any = None
+        self.generated_tracks: dict[str, Any] = {}
+        self.last_generated_track_id: str = ""
         self.youtube_api_key: Any = None
         self.tavily_api_key: Any = None
         self.default_city: str = "Bengaluru"
@@ -1903,6 +1910,143 @@ class AssistantServices:
             "note": "Triggered client-side Gmail inbox lookup. Tell the user you are checking their Gmail inbox (if unlinked, the HUD will prompt them to click LINK WORKSPACE in Settings).",
         }
 
+    async def generate_music(
+        self,
+        prompt: str,
+        output_format: str = "mp3",
+        model: str = "",
+    ) -> dict[str, Any]:
+        """Generate an original song, vocal track, or instrumental using Google Lyria (same engine as Google Flow Music / Producer AI). Returns a playable and downloadable track card inside the Jarvis HUD with lyrics and multi-turn edit support.
+
+        Args:
+            prompt: Rich musical prompt describing genre, mood, BPM, instruments, vocals, language, duration, or custom lyrics with [Verse]/[Chorus] tags.
+            output_format: Audio format — "mp3" (default) or "wav" (lossless 48 kHz on lyria-4).
+            model: Optional model override ("lyria-4", "lyria-3.5", or "lyria-3-clip-preview"). Defaults to the configured Lyria model.
+        """
+        from .music_studio import FLOW_MUSIC_URL, generate_lyria_track, prune_generated_tracks
+
+        cfg = self.config
+        gem_key = ""
+        if cfg is not None and getattr(cfg, "gemini_api_key", None):
+            gem_key = cfg.gemini_api_key.get_secret_value()
+        chosen_model = (model or (getattr(cfg, "lyria_model", "lyria-4") if cfg is not None else "lyria-4")).strip()
+        if not gem_key:
+            return {
+                "action": "open_flow_music",
+                "prompt": (prompt or "").strip(),
+                "url": FLOW_MUSIC_URL,
+                "label": "Google Flow Music",
+                "error": "No Gemini API key configured. Add a paid-tier Gemini key in Settings for in-HUD Lyria generation, or open Flow Music with your prompt copied.",
+            }
+        try:
+            track = await generate_lyria_track(
+                api_key=gem_key,
+                prompt=prompt,
+                model=chosen_model,
+                output_format=output_format,
+            )
+        except ValueError as exc:
+            return {
+                "action": "open_flow_music",
+                "prompt": (prompt or "").strip(),
+                "url": FLOW_MUSIC_URL,
+                "label": "Google Flow Music",
+                "error": str(exc),
+            }
+        self.generated_tracks[track.id] = track
+        self.last_generated_track_id = track.id
+        prune_generated_tracks(self.generated_tracks)
+        meta = track.public_dict()
+        return {
+            "action": "play_generated_music",
+            "track": meta,
+            "note": f"Generated '{track.title}' using {track.model} ({track.ext.upper()}). It is now playable and downloadable in the HUD.",
+        }
+
+    async def edit_music(
+        self,
+        instruction: str,
+        track_id: str = "",
+        output_format: str = "mp3",
+    ) -> dict[str, Any]:
+        """Iteratively edit, remix, extend, prepend an intro, rewrite lyrics, inpaint a timestamp span, or modify an instrument stem on a Lyria 4 track generated earlier in this session.
+
+        Args:
+            instruction: What to change (e.g. "Between 0:40 and 0:55 replace the synth lead with electric guitar", "Extend the ending by 30 seconds", "Make the drums punchier").
+            track_id: Optional ID of the track to edit. Defaults to the most recently generated track.
+            output_format: Audio format — "mp3" (default) or "wav".
+        """
+        from .music_studio import FLOW_MUSIC_URL, generate_lyria_track, prune_generated_tracks
+
+        cfg = self.config
+        gem_key = ""
+        if cfg is not None and getattr(cfg, "gemini_api_key", None):
+            gem_key = cfg.gemini_api_key.get_secret_value()
+        if not gem_key:
+            return {
+                "action": "open_flow_music",
+                "prompt": (instruction or "").strip(),
+                "url": FLOW_MUSIC_URL,
+                "label": "Google Flow Music",
+                "error": "A paid-tier Gemini API key is required for multi-turn Lyria 4 edits.",
+            }
+        tid = (track_id or self.last_generated_track_id or "").strip()
+        parent = self.generated_tracks.get(tid) if tid else None
+        if parent is None:
+            return {
+                "action": "open_flow_music",
+                "prompt": (instruction or "").strip(),
+                "url": FLOW_MUSIC_URL,
+                "label": "Google Flow Music",
+                "error": "No editable Lyria 4 track was found in this session. Generate a song first, or open Google Flow Music.",
+            }
+        if not getattr(parent, "interaction_id", ""):
+            return {
+                "action": "open_flow_music",
+                "prompt": (instruction or "").strip(),
+                "url": FLOW_MUSIC_URL,
+                "label": "Google Flow Music",
+                "error": f"'{parent.title}' ({parent.model}) does not support multi-turn editing; generate with lyria-4 first.",
+            }
+        try:
+            track = await generate_lyria_track(
+                api_key=gem_key,
+                prompt=instruction,
+                model="lyria-4",
+                output_format=output_format,
+                previous_interaction_id=parent.interaction_id,
+                parent_track_id=parent.id,
+                title_hint=f"{parent.title} (Edit)",
+            )
+        except ValueError as exc:
+            return {
+                "action": "open_flow_music",
+                "prompt": (instruction or "").strip(),
+                "url": FLOW_MUSIC_URL,
+                "label": "Google Flow Music",
+                "error": str(exc),
+            }
+        self.generated_tracks[track.id] = track
+        self.last_generated_track_id = track.id
+        prune_generated_tracks(self.generated_tracks)
+        return {
+            "action": "play_generated_music",
+            "track": track.public_dict(),
+            "note": f"Updated '{parent.title}' -> '{track.title}' with Lyria 4. Playable and downloadable in the HUD.",
+        }
+
+    def open_flow_music(self, prompt: str = "") -> dict[str, Any]:
+        """Prepare a prompt and launch the official Google Flow Music app (https://flowmusic.google/) so the user can use their free daily credits directly."""
+        from .music_studio import FLOW_MUSIC_URL
+
+        return {
+            "action": "open_flow_music",
+            "label": "Google Flow Music",
+            "url": FLOW_MUSIC_URL,
+            "prompt": (prompt or "").strip(),
+            "note": "Surface a one-tap Google Flow Music launcher card in the HUD with the prompt copied and ready to paste.",
+        }
+
 
 def build_toolkit(
     services: AssistantServices,
@@ -1927,6 +2071,9 @@ def build_toolkit(
         JarvisTool(services.search_images, is_read_only=True, auto_allow=True),
         JarvisTool(services.play_music, is_read_only=True, auto_allow=True),
         JarvisTool(services.control_music, is_read_only=True, auto_allow=True),
+        JarvisTool(services.generate_music, is_read_only=False, is_concurrency_safe=False, auto_allow=True),
+        JarvisTool(services.edit_music, is_read_only=False, is_concurrency_safe=False, auto_allow=True),
+        JarvisTool(services.open_flow_music, is_read_only=True, auto_allow=True),
         JarvisTool(services.play_video, is_read_only=True, auto_allow=True),
         JarvisTool(services.control_video, is_read_only=True, auto_allow=True),
         JarvisTool(services.open_website, is_read_only=True, auto_allow=True),

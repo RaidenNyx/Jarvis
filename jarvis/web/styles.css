@@ -2950,6 +2950,274 @@ html[data-theme="anime"] .msg-link {
   .att-chip { max-width: 170px; }
 }
 
+/* ------------------------------------------------------------------ */
+/* Lyria Music Studio & Open in Flow Music                            */
+/* ------------------------------------------------------------------ */
+.music-badge.is-lyria {
+  color: #fde68a;
+  border-color: rgba(245, 158, 11, 0.42);
+  background: rgba(245, 158, 11, 0.14);
+}
+.music-gen-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(155, 218, 240, 0.08);
+}
+.music-gen-actions[hidden] { display: none; }
+.mp-gen-btn {
+  text-decoration: none;
+  padding: 3px 8px;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  min-width: 44px;
+}
+.music-lyrics-box {
+  margin: 2px 0 0;
+  padding: 8px 10px;
+  max-height: 150px;
+  overflow-y: auto;
+  border-radius: 9px;
+  border: 1px solid rgba(155, 218, 240, 0.14);
+  background: rgba(5, 12, 22, 0.58);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 1.48;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.music-lyrics-box[hidden] { display: none; }
+
+.studio-link-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+.studio-btn-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.gen-track-card,
+.flow-launcher-card {
+  margin-top: 10px;
+  padding: 11px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(245, 158, 11, 0.28);
+  background: linear-gradient(145deg, rgba(245, 158, 11, 0.09), rgba(8, 18, 30, 0.72));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.flow-launcher-card {
+  border-color: rgba(56, 218, 248, 0.28);
+  background: linear-gradient(145deg, rgba(56, 218, 248, 0.08), rgba(8, 18, 30, 0.72));
+}
+.gen-track-head,
+.flow-launcher-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gen-track-title,
+.flow-launcher-title {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gen-track-badge {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fde68a;
+  flex-shrink: 0;
+}
+.flow-launcher-card .gen-track-badge {
+  border-color: rgba(56, 218, 248, 0.4);
+  background: rgba(56, 218, 248, 0.14);
+  color: var(--cyan-ice);
+}
+.gen-track-prompt,
+.flow-launcher-note {
+  font-size: 11.5px;
+  line-height: 1.42;
+  color: var(--text-secondary);
+  margin: 0;
+  word-break: break-word;
+}
+.flow-launcher-prompt {
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline);
+  background: rgba(4, 10, 18, 0.55);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.gen-track-actions,
+.flow-launcher-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.gen-card-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline-active);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.gen-card-btn:hover {
+  background: rgba(56, 218, 248, 0.16);
+  border-color: var(--cyan);
+  color: #fff;
+}
+.gen-card-btn.is-primary {
+  border-color: rgba(245, 158, 11, 0.52);
+  background: rgba(245, 158, 11, 0.18);
+  color: #fef3c7;
+}
+.gen-card-btn.is-primary:hover {
+  background: rgba(245, 158, 11, 0.30);
+  color: #fff;
+}
+.flow-launcher-card .gen-card-btn.is-primary {
+  border-color: rgba(56, 218, 248, 0.52);
+  background: rgba(56, 218, 248, 0.18);
+  color: var(--cyan-ice);
+}
+.gen-track-lyrics {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.gen-track-lyrics summary {
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--cyan);
+  user-select: none;
+}
+.gen-track-lyrics pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  max-height: 180px;
+  overflow-y: auto;
+  border-radius: 8px;
+  background: rgba(4, 10, 18, 0.58);
+  border: 1px solid var(--hairline);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 1.48;
+}
+
+/* Anime Sakura OS Theme overrides for Lyria / Flow Music */
+html[data-theme="anime"] .music-badge.is-lyria {
+  color: #92400e;
+  border-color: rgba(217, 119, 6, 0.42);
+  background: rgba(254, 243, 199, 0.85);
+}
+html[data-theme="anime"] .music-gen-actions {
+  border-top-color: rgba(26, 38, 72, 0.1);
+}
+html[data-theme="anime"] .music-lyrics-box {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(230, 72, 122, 0.22);
+  color: #263356;
+}
+html[data-theme="anime"] .gen-track-card {
+  border-color: rgba(217, 119, 6, 0.34);
+  background: linear-gradient(145deg, rgba(254, 243, 199, 0.72), rgba(255, 255, 255, 0.9));
+}
+html[data-theme="anime"] .flow-launcher-card {
+  border-color: rgba(230, 72, 122, 0.3);
+  background: linear-gradient(145deg, rgba(255, 232, 241, 0.78), rgba(255, 255, 255, 0.92));
+}
+html[data-theme="anime"] .gen-track-title,
+html[data-theme="anime"] .flow-launcher-title {
+  color: #1a2648;
+}
+html[data-theme="anime"] .gen-track-badge {
+  color: #92400e;
+  border-color: rgba(217, 119, 6, 0.38);
+  background: rgba(254, 243, 199, 0.92);
+}
+html[data-theme="anime"] .flow-launcher-card .gen-track-badge {
+  color: #b81d52;
+  border-color: rgba(230, 72, 122, 0.35);
+  background: rgba(230, 72, 122, 0.12);
+}
+html[data-theme="anime"] .gen-track-prompt,
+html[data-theme="anime"] .flow-launcher-note {
+  color: #364366;
+}
+html[data-theme="anime"] .flow-launcher-prompt,
+html[data-theme="anime"] .gen-track-lyrics pre {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(26, 38, 72, 0.14);
+  color: #1a2648;
+}
+html[data-theme="anime"] .gen-card-btn {
+  background: rgba(255, 255, 255, 0.85);
+  border-color: rgba(26, 38, 72, 0.18);
+  color: #1a2648;
+}
+html[data-theme="anime"] .gen-card-btn:hover {
+  background: rgba(230, 72, 122, 0.12);
+  border-color: #e6487a;
+  color: #b81d52;
+}
+html[data-theme="anime"] .gen-card-btn.is-primary {
+  border-color: rgba(217, 119, 6, 0.45);
+  background: rgba(245, 158, 11, 0.2);
+  color: #78350f;
+}
+html[data-theme="anime"] .flow-launcher-card .gen-card-btn.is-primary {
+  border-color: rgba(230, 72, 122, 0.45);
+  background: linear-gradient(135deg, #f25587, #dd356b);
+  color: #fff;
+}
+html[data-theme="anime"] .gen-track-lyrics summary {
+  color: #c0265c;
+}
+
+
 
 
 

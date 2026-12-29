@@ -89,6 +89,8 @@
     activeTextEl: null,
     activeTextBuffer: "",
     activeSources: [],
+    activeGenTrack: null,
+    activeFlowCard: null,
     spokenLen: 0,
     speechQueue: [],
     speechQueueActive: false,
@@ -2813,6 +2815,8 @@
         state.activeReplyId = evt.reply_id;
         state.activeTextBuffer = "";
         state.activeSources = [];
+        state.activeGenTrack = null;
+        state.activeFlowCard = null;
         state.spokenLen = 0;
         state.speechQueue = [];
         state.speechQueueActive = false;
@@ -2951,6 +2955,29 @@
             } catch {
               // ignore non-JSON tool output
             }
+          } else if (ok && (tc.name === "generate_music" || tc.name === "edit_music" || tc.name === "open_flow_music") && tc.output) {
+            try {
+              const parsed = JSON.parse(tc.output);
+              if (parsed?.action === "play_generated_music" && parsed?.track) {
+                state.activeGenTrack = parsed.track;
+                if (window.JarvisMusic) {
+                  if (state.ttsEnabled && !state.pendingConfirm) {
+                    window.JarvisMusic.queuePlay(parsed);
+                  } else {
+                    window.JarvisMusic.playNow(parsed);
+                  }
+                }
+              } else if (parsed?.action === "open_flow_music") {
+                state.activeFlowCard = {
+                  url: String(parsed.url || "https://flowmusic.google/").trim(),
+                  label: String(parsed.label || "Google Flow Music").trim(),
+                  prompt: String(parsed.prompt || "").trim(),
+                  error: String(parsed.error || "").trim(),
+                };
+              }
+            } catch {
+              // ignore non-JSON tool output
+            }
           } else if (ok && tc.name === "play_video" && tc.output) {
             try {
               const parsed = JSON.parse(tc.output);
@@ -3068,12 +3095,22 @@
       case "REPLY_END": {
         const finalSpeech = state.activeTextBuffer.trim();
         const turnSources = Array.isArray(state.activeSources) ? state.activeSources.slice(0, 6) : [];
+        const turnGenTrack = state.activeGenTrack ? compactGeneratedTrack(state.activeGenTrack) : null;
+        const turnFlowCard = state.activeFlowCard ? { ...state.activeFlowCard } : null;
         if (state.activeAssistantNode && turnSources.length) {
           appendSourceChips(state.activeAssistantNode, turnSources);
         }
-        if (finalSpeech) {
+        if (state.activeAssistantNode && turnGenTrack) {
+          appendGeneratedTrackCard(state.activeAssistantNode, turnGenTrack);
+        }
+        if (state.activeAssistantNode && turnFlowCard) {
+          appendFlowLauncherCard(state.activeAssistantNode, turnFlowCard);
+        }
+        if (finalSpeech || turnGenTrack || turnFlowCard) {
           saveChatTurn("assistant", stripLatexMath(stripMarkdownImages(finalSpeech)), "text", {
             sources: turnSources,
+            gen_track: turnGenTrack,
+            flow_card: turnFlowCard,
           });
         }
         const finalImgs = extractMarkdownImages(finalSpeech);
@@ -3087,6 +3124,8 @@
         state.activeTextEl = null;
         state.activeTextBuffer = "";
         state.activeSources = [];
+        state.activeGenTrack = null;
+        state.activeFlowCard = null;
         state.spokenLen = 0;
         state.cloudFirstChunkSent = false;
         state.turnInitiatedHere = false;
@@ -3214,6 +3253,182 @@
       row.appendChild(a);
     }
     if (row.children.length) container.appendChild(row);
+  }
+
+  function compactGeneratedTrack(track) {
+    if (!track || typeof track !== "object") return null;
+    const streamUrl = String(track.stream_url || "").trim();
+    if (!streamUrl.startsWith("/api/music/generated/")) return null;
+    const ext = String(track.ext || "mp3").toLowerCase() === "wav" ? "wav" : "mp3";
+    return {
+      id: String(track.id || ""),
+      title: String(track.title || "Untitled Lyria Track").slice(0, 90),
+      prompt: String(track.prompt || "").slice(0, 800),
+      model: String(track.model || "lyria-4"),
+      ext,
+      size: Number(track.size) || 0,
+      lyrics: String(track.lyrics || "").slice(0, 2000),
+      can_edit: Boolean(track.can_edit),
+      stream_url: streamUrl,
+      download_url: String(track.download_url || `${streamUrl}?download=1`).trim(),
+      flow_music_url: /^https:\/\//i.test(String(track.flow_music_url || "")) ? String(track.flow_music_url) : "https://flowmusic.google/",
+    };
+  }
+
+  function appendGeneratedTrackCard(container, track) {
+    if (!container || !track) return;
+    const safeTrack = compactGeneratedTrack(track);
+    if (!safeTrack) return;
+    const old = container.querySelector(".gen-track-card");
+    if (old) old.remove();
+
+    const card = document.createElement("div");
+    card.className = "gen-track-card";
+
+    const head = document.createElement("div");
+    head.className = "gen-track-head";
+    const titleEl = document.createElement("div");
+    titleEl.className = "gen-track-title";
+    titleEl.textContent = safeTrack.title;
+    const badge = document.createElement("span");
+    badge.className = "gen-track-badge";
+    badge.textContent = `${safeTrack.model} · ${safeTrack.ext.toUpperCase()}`;
+    head.append(titleEl, badge);
+    card.appendChild(head);
+
+    if (safeTrack.prompt) {
+      const p = document.createElement("p");
+      p.className = "gen-track-prompt";
+      p.textContent = safeTrack.prompt;
+      card.appendChild(p);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "gen-track-actions";
+
+    const playBtn = document.createElement("button");
+    playBtn.type = "button";
+    playBtn.className = "gen-card-btn is-primary";
+    playBtn.textContent = "▶ Play";
+    playBtn.addEventListener("click", () => {
+      window.JarvisMusic?.playGenerated?.(safeTrack);
+    });
+    actions.appendChild(playBtn);
+
+    const dlLink = document.createElement("a");
+    dlLink.className = "gen-card-btn";
+    dlLink.href = safeTrack.download_url;
+    const slug = safeTrack.title.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64) || "jarvis-track";
+    dlLink.setAttribute("download", `${slug}.${safeTrack.ext}`);
+    dlLink.textContent = `↓ ${safeTrack.ext.toUpperCase()}`;
+    actions.appendChild(dlLink);
+
+    if (safeTrack.can_edit) {
+      const remixBtn = document.createElement("button");
+      remixBtn.type = "button";
+      remixBtn.className = "gen-card-btn";
+      remixBtn.textContent = "Remix";
+      remixBtn.addEventListener("click", () => {
+        window.dispatchEvent(new CustomEvent("jarvis-remix-track", { detail: { track: safeTrack } }));
+      });
+      actions.appendChild(remixBtn);
+    }
+
+    const flowBtn = document.createElement("button");
+    flowBtn.type = "button";
+    flowBtn.className = "gen-card-btn";
+    flowBtn.textContent = "Open in Flow Music ↗";
+    flowBtn.addEventListener("click", () => {
+      if (window.JarvisMusic?.openFlowMusic) window.JarvisMusic.openFlowMusic(safeTrack.prompt);
+      else window.open(safeTrack.flow_music_url, "_blank", "noopener,noreferrer");
+    });
+    actions.appendChild(flowBtn);
+
+    card.appendChild(actions);
+
+    if (safeTrack.lyrics) {
+      const details = document.createElement("details");
+      details.className = "gen-track-lyrics";
+      const summary = document.createElement("summary");
+      summary.textContent = "View lyrics";
+      const pre = document.createElement("pre");
+      pre.textContent = safeTrack.lyrics;
+      details.append(summary, pre);
+      card.appendChild(details);
+    }
+
+    container.appendChild(card);
+  }
+
+  function appendFlowLauncherCard(container, cardData) {
+    if (!container || !cardData) return;
+    const url = /^https:\/\//i.test(String(cardData.url || "")) ? String(cardData.url) : "https://flowmusic.google/";
+    const promptText = String(cardData.prompt || "").trim();
+    const errorText = String(cardData.error || "").trim();
+    const old = container.querySelector(".flow-launcher-card");
+    if (old) old.remove();
+
+    const card = document.createElement("div");
+    card.className = "flow-launcher-card";
+
+    const head = document.createElement("div");
+    head.className = "flow-launcher-head";
+    const titleEl = document.createElement("div");
+    titleEl.className = "flow-launcher-title";
+    titleEl.textContent = String(cardData.label || "Google Flow Music");
+    const badge = document.createElement("span");
+    badge.className = "gen-track-badge";
+    badge.textContent = "Free Daily Credits";
+    head.append(titleEl, badge);
+    card.appendChild(head);
+
+    if (errorText) {
+      const note = document.createElement("p");
+      note.className = "flow-launcher-note";
+      note.textContent = errorText;
+      card.appendChild(note);
+    }
+
+    if (promptText) {
+      const pre = document.createElement("div");
+      pre.className = "flow-launcher-prompt";
+      pre.textContent = promptText;
+      card.appendChild(pre);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "flow-launcher-actions";
+
+    if (promptText) {
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "gen-card-btn";
+      copyBtn.textContent = "Copy Prompt";
+      copyBtn.addEventListener("click", () => {
+        navigator.clipboard?.writeText(promptText).then(() => {
+          toast("Prompt copied for Google Flow Music.");
+        }).catch(() => toast("Could not copy prompt automatically.", "warn"));
+      });
+      actions.appendChild(copyBtn);
+    }
+
+    const openLink = document.createElement("a");
+    openLink.className = "gen-card-btn is-primary";
+    openLink.href = url;
+    openLink.target = "_blank";
+    openLink.rel = "noopener noreferrer";
+    openLink.textContent = "Open in Flow Music ↗";
+    openLink.addEventListener("click", () => {
+      if (promptText && navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(promptText).then(() => {
+          toast("Prompt copied — paste it into Flow Music.");
+        }).catch(() => {});
+      }
+    });
+    actions.appendChild(openLink);
+
+    card.appendChild(actions);
+    container.appendChild(card);
   }
 
   function appendAttachmentPills(container, attachments) {
@@ -3446,6 +3661,8 @@
     state.activeTextEl = null;
     state.activeTextBuffer = "";
     state.activeSources = [];
+    state.activeGenTrack = null;
+    state.activeFlowCard = null;
     state.spokenLen = 0;
     state.cloudFirstChunkSent = false;
     state.turnInitiatedHere = false;
@@ -3846,6 +4063,14 @@
     setConfigFieldIfClean("cfg-ollama-host", ollamaHost.replace(/\/$/, "") === "http://127.0.0.1:11434" ? "" : ollamaHost);
     state.ttsBackendOverride = "";
     $("cfg-tts").value = cfg.tts_provider === "elevenlabs" ? "auto" : (cfg.tts_provider || "auto");
+    if ($("cfg-lyria-model")) {
+      const savedLyria = localStorage.getItem("jarvis_lyria_model");
+      const validLyria = ["lyria-4", "lyria-3.5", "lyria-3-clip-preview"];
+      const picked = (!state.configLoadedOnce && savedLyria && validLyria.includes(savedLyria))
+        ? savedLyria
+        : (validLyria.includes(cfg.lyria_model) ? cfg.lyria_model : "lyria-4");
+      $("cfg-lyria-model").value = picked;
+    }
     if ($("cfg-remember-keys")) {
       $("cfg-remember-keys").checked = state.rememberKeys;
     }
@@ -4287,6 +4512,20 @@
     localStorage.setItem("jarvis_cloud_tts_voice", state.cloudTtsVoice);
     syncVoicePrefToServer({ cloud_tts_voice: state.cloudTtsVoice });
   });
+  $("cfg-lyria-model")?.addEventListener("change", (e) => {
+    const val = (e.target.value || "lyria-4").trim();
+    localStorage.setItem("jarvis_lyria_model", val);
+    syncVoicePrefToServer({ lyria_model: val });
+  });
+  window.addEventListener("jarvis-remix-track", (e) => {
+    const tr = e?.detail?.track;
+    const title = String(tr?.title || "my last song").trim();
+    if (!elInputCmd) return;
+    elInputCmd.value = `Edit "${title}": `;
+    elInputCmd.focus();
+    elInputCmd.setSelectionRange(elInputCmd.value.length, elInputCmd.value.length);
+    toast("Describe your remix or edit (e.g., 'switch lead synth to electric guitar').");
+  });
   $("btn-test-voice").addEventListener("click", () => {
     unlockSpeechSynthesis();
     const phrase = VOICE_TEST_PHRASES[state.voiceLanguage]
@@ -4414,6 +4653,7 @@
       ui_mode: $("cfg-ui-mode")?.value || state.uiMode || "jarvis",
       tts_provider: $("cfg-tts").value,
       cloud_tts_voice: chosenCloudVoice,
+      lyria_model: $("cfg-lyria-model")?.value || "lyria-4",
       voice_language: $("cfg-voice-language")?.value || "auto",
       voice_preset: $("cfg-voice-preset")?.value || "jarvis",
       wake_word: $("cfg-wake-word").value.trim() || "jarvis",
@@ -5041,6 +5281,10 @@
     if (savedCloudVoice && !cfg.cloud_tts_voice) {
       updates.cloud_tts_voice = savedCloudVoice;
     }
+    const savedLyria = localStorage.getItem("jarvis_lyria_model");
+    if (savedLyria && ["lyria-4", "lyria-3.5", "lyria-3-clip-preview"].includes(savedLyria) && cfg.lyria_model === "lyria-4" && savedLyria !== "lyria-4") {
+      updates.lyria_model = savedLyria;
+    }
     return updates;
   }
 
@@ -5371,7 +5615,16 @@
     const clean = String(text || "").trim();
     const atts = Array.isArray(meta?.attachments) ? meta.attachments.slice(0, 5) : [];
     const sources = Array.isArray(meta?.sources) ? meta.sources.slice(0, 6) : [];
-    if (!clean && !atts.length) return;
+    const genTrack = meta?.gen_track ? compactGeneratedTrack(meta.gen_track) : null;
+    const flowCard = meta?.flow_card && typeof meta.flow_card === "object"
+      ? {
+          url: /^https:\/\//i.test(String(meta.flow_card.url || "")) ? String(meta.flow_card.url) : "https://flowmusic.google/",
+          label: String(meta.flow_card.label || "Google Flow Music").slice(0, 60),
+          prompt: String(meta.flow_card.prompt || "").slice(0, 800),
+          error: String(meta.flow_card.error || "").slice(0, 400),
+        }
+      : null;
+    if (!clean && !atts.length && !genTrack && !flowCard) return;
     const hist = loadChatHistory();
     const entry = {
       role: role === "assistant" ? "assistant" : "user",
@@ -5381,6 +5634,8 @@
     };
     if (atts.length) entry.attachments = atts;
     if (sources.length) entry.sources = sources;
+    if (genTrack) entry.gen_track = genTrack;
+    if (flowCard) entry.flow_card = flowCard;
     hist.push(entry);
     try {
       localStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify(hist.slice(-30)));
@@ -5402,7 +5657,15 @@
     if (!hist.length || !elTranscript) return;
     removeWelcome();
     for (const item of hist) {
-      if (!item || (!item.text && !(Array.isArray(item.attachments) && item.attachments.length))) continue;
+      if (
+        !item ||
+        (!item.text &&
+          !(Array.isArray(item.attachments) && item.attachments.length) &&
+          !item.gen_track &&
+          !item.flow_card)
+      ) {
+        continue;
+      }
       if (item.role === "user") {
         appendUserMessage(item.text || "", item.source || "text", {
           persist: false,
@@ -5414,6 +5677,12 @@
         if (textEl) textEl.textContent = stripLatexMath(stripMarkdownImages(item.text || ""));
         if (Array.isArray(item.sources) && item.sources.length) {
           appendSourceChips(node, item.sources);
+        }
+        if (item.gen_track) {
+          appendGeneratedTrackCard(node, item.gen_track);
+        }
+        if (item.flow_card) {
+          appendFlowLauncherCard(node, item.flow_card);
         }
         const timeEl = node.querySelector(".msg-time");
         if (timeEl && item.ts) timeEl.textContent = item.ts;

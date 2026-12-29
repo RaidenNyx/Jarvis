@@ -272,6 +272,7 @@ class JarvisConfig(BaseModel):
     gemini_tts_voice: str = "Charon"
     dashscope_tts_model: str = "qwen3-tts-flash"
     dashscope_tts_voice: str = "Cherry"
+    lyria_model: str = "lyria-4"
 
     wake_word: str = "jarvis"
     user_name: str = "Sir"
@@ -372,6 +373,11 @@ class JarvisConfig(BaseModel):
             gemini_tts_voice=os.getenv("GEMINI_TTS_VOICE") or "Charon",
             dashscope_tts_model=os.getenv("DASHSCOPE_TTS_MODEL") or "qwen3-tts-flash",
             dashscope_tts_voice=os.getenv("DASHSCOPE_TTS_VOICE") or "Cherry",
+            lyria_model=(
+                (os.getenv("GEMINI_LYRIA_MODEL") or "lyria-4").strip().lower()
+                if (os.getenv("GEMINI_LYRIA_MODEL") or "lyria-4").strip().lower() in ("lyria-4", "lyria-3.5", "lyria-3-clip-preview")
+                else "lyria-4"
+            ),
             wake_word=(os.getenv("JARVIS_WAKE_WORD") or "jarvis").strip().lower(),
             user_name=(os.getenv("JARVIS_USER_NAME") or "Sir").strip(),
             user_city=(os.getenv("JARVIS_USER_CITY") or "Bengaluru").strip() or "Bengaluru",
@@ -631,6 +637,13 @@ class JarvisConfig(BaseModel):
             self.dashscope_tts_voice = val
             env_changes["DASHSCOPE_TTS_VOICE"] = val
 
+        if "lyria_model" in updates and updates["lyria_model"] is not None:
+            lm = _sanitize_env_value(str(updates["lyria_model"])).lower()
+            if lm not in ("lyria-4", "lyria-3.5", "lyria-3-clip-preview"):
+                raise ValueError(f"Unsupported Lyria model: {lm}")
+            self.lyria_model = lm
+            env_changes["GEMINI_LYRIA_MODEL"] = lm
+
         if "cloud_tts_voice" in updates and updates["cloud_tts_voice"] is not None:
             val = _sanitize_env_value(str(updates["cloud_tts_voice"]))
             self.cloud_tts_voice = val
@@ -754,6 +767,13 @@ class JarvisConfig(BaseModel):
             "openai_tts_voice": self.openai_tts_voice,
             "gemini_tts_voice": self.gemini_tts_voice,
             "dashscope_tts_voice": self.dashscope_tts_voice,
+            "lyria_model": self.lyria_model,
+            "lyria_models": [
+                {"id": "lyria-4", "label": "Lyria 4 · Full song (~45s–5m, 48 kHz, edits & stems, $0.10/req paid)"},
+                {"id": "lyria-3.5", "label": "Lyria 3.5 · Full song (up to ~3m, 44.1 kHz, text/image, $0.08/song)"},
+                {"id": "lyria-3-clip-preview", "label": "Lyria 3 Clip · Quick 30s loop (44.1 kHz MP3, text/image)"},
+            ],
+            "flow_music_url": "https://flowmusic.google/",
             "wake_word": self.wake_word,
             "user_name": self.user_name,
             "user_city": self.user_city,

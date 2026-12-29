@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+JP:wght@400;500;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=28" />
+  <link rel="stylesheet" href="/static/styles.css?v=29" />
 </head>
 <body>
   <div class="hud-backdrop" aria-hidden="true"></div>
@@ -201,6 +201,14 @@
             <input id="music-volume" class="hud-range vol-slider" type="range" min="0" max="100" step="1" value="80" aria-label="Music volume" />
             <span id="music-volume-val" class="music-vol-val">80%</span>
           </div>
+
+          <div id="music-gen-actions" class="music-gen-actions" hidden>
+            <a id="btn-music-download" class="mp-action-btn mp-gen-btn" href="#" download title="Download generated audio" aria-label="Download generated audio">DL</a>
+            <button id="btn-music-lyrics" class="mp-action-btn mp-gen-btn" type="button" title="Toggle generated lyrics" aria-label="Toggle generated lyrics" hidden>LYRICS</button>
+            <button id="btn-music-remix" class="mp-action-btn mp-gen-btn" type="button" title="Edit or remix this track" aria-label="Edit or remix this track" hidden>REMIX</button>
+            <button id="btn-music-flow" class="mp-action-btn mp-gen-btn" type="button" title="Copy prompt &amp; open Google Flow Music" aria-label="Open in Google Flow Music">FLOW</button>
+          </div>
+          <pre id="music-lyrics-box" class="music-lyrics-box" hidden></pre>
         </section>
       </aside>
 
@@ -664,6 +672,19 @@
 
       <div class="field-group">
         <div class="field-label">
+          <label for="cfg-lyria-model">AI Music Studio (Lyria / Flow Music)</label>
+          <a id="btn-open-flow-music" class="mini-chip studio-btn-link" href="https://flowmusic.google/" target="_blank" rel="noopener noreferrer">OPEN FLOW MUSIC</a>
+        </div>
+        <select id="cfg-lyria-model" class="hud-select full-width">
+          <option value="lyria-4">Lyria 4 · Full song (~45s–5m, 48 kHz, edits, $0.10/req paid)</option>
+          <option value="lyria-3.5">Lyria 3.5 · Full song (up to ~3m, 44.1 kHz, text/image, $0.08/song)</option>
+          <option value="lyria-3-clip-preview">Lyria 3 Clip · Quick 30s loop (44.1 kHz MP3, text/image)</option>
+        </select>
+        <small class="field-hint">Ask Jarvis to "generate a song…" or "edit my last song…". Lyria 4 uses a paid-tier Gemini API key ($0.10/req, including edits); Google Flow Music has no public API, so Open in Flow Music lets you use your free daily credits there.</small>
+      </div>
+
+      <div class="field-group">
+        <div class="field-label">
           <label for="cfg-spotify-client-id">Spotify Account (OAuth PKCE)</label>
           <button id="btn-spotify-connect" class="mini-chip" type="button">CONNECT</button>
         </div>
@@ -809,9 +830,9 @@
   <div id="toast-stack" class="toast-stack" aria-live="assertive"></div>
 
   <script type="module" src="/static/firebase-client.js?v=23"></script>
-  <script src="/static/music-player.js?v=18"></script>
+  <script src="/static/music-player.js?v=19"></script>
   <script src="/static/video-player.js?v=24"></script>
-  <script src="/static/app.js?v=37"></script>
+  <script src="/static/app.js?v=38"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => {

@@ -63,8 +63,14 @@
     spPlayer: null,
     spDeviceId: null,
     spUsingEmbed: false,
+
+    // Lyria Generated Audio (<audio>)
+    genAudio: null,
+    genCurrentTrack: null,
+    genLyricsOpen: false,
   };
 
+  const FLOW_MUSIC_URL = "https://flowmusic.google/";
   let playRequestSeq = 0;
 
   function pauseOtherVideo() {
@@ -168,6 +174,23 @@
     setIconSpan($("icon-vol-muted"), effective === 0);
   }
 
+  function safeAudioUrl(url) {
+    const raw = String(url || "").trim();
+    if (raw.startsWith("/api/music/generated/")) return raw;
+    return safeHttps(raw);
+  }
+
+  function safeTrackFilename(title, ext) {
+    const slug = String(title || "jarvis-track")
+      .trim()
+      .replace(/[^A-Za-z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 64)
+      .toLowerCase() || "jarvis-track";
+    const safeExt = String(ext || "mp3").toLowerCase() === "wav" ? "wav" : "mp3";
+    return `${slug}.${safeExt}`;
+  }
+
   function applyVolume(nextVol, { persist = true } = {}) {
     const v = clamp(Math.round(Number(nextVol) || 0), 0, 100);
     playerState.volume = v;
@@ -190,6 +213,14 @@
     if (playerState.spPlayer) {
       try {
         playerState.spPlayer.setVolume?.(v / 100);
+      } catch {
+        // ignore
+      }
+    }
+    if (playerState.genAudio) {
+      try {
+        playerState.genAudio.volume = v / 100;
+        playerState.genAudio.muted = v === 0;
       } catch {
         // ignore
       }
@@ -235,6 +266,10 @@
         const delta = Math.max(0, (now - (playerState.spLastUpdateMs || now)) / 1000);
         playerState.spLastUpdateMs = now;
         renderProgress(Math.min(playerState.durationSec, playerState.currentSec + delta), playerState.durationSec);
+      } else if (playerState.activeSource === "generated" && playerState.genAudio) {
+        const cur = Number(playerState.genAudio.currentTime) || 0;
+        const dur = Number.isFinite(playerState.genAudio.duration) ? playerState.genAudio.duration : 0;
+        renderProgress(cur, dur);
       }
     }, 500);
   }
@@ -253,6 +288,13 @@
       try {
         playerState.spPlayer.seek(Math.floor(targetSec * 1000));
         playerState.spLastUpdateMs = Date.now();
+        renderProgress(targetSec, playerState.durationSec);
+      } catch {
+        // ignore
+      }
+    } else if (playerState.activeSource === "generated" && playerState.genAudio) {
+      try {
+        playerState.genAudio.currentTime = targetSec;
         renderProgress(targetSec, playerState.durationSec);
       } catch {
         // ignore
@@ -284,9 +326,15 @@
     if (!("mediaSession" in navigator) || !track) return;
     try {
       const thumbUrl = safeHttps(track.thumbnail);
+      const fallbackArtist =
+        track.source === "spotify"
+          ? "Spotify"
+          : track.source === "generated"
+            ? (track.model ? `${String(track.model).toUpperCase()} Studio` : "Lyria Studio")
+            : "YouTube";
       navigator.mediaSession.metadata = new MediaMetadata({
         title: track.title || "Untitled track",
-        artist: track.channel || (track.source === "spotify" ? "Spotify" : "YouTube"),
+        artist: track.channel || fallbackArtist,
         album: "J.A.R.V.I.S. HUD",
         artwork: thumbUrl ? [{ src: thumbUrl, sizes: "512x512", type: "image/jpeg" }] : [],
       });
@@ -316,15 +364,23 @@
     const ext = $("link-music-external");
     const vidBtn = $("btn-music-video");
 
-    const src = (track?.source || playerState.activeSource || "youtube").toUpperCase();
+    const rawSrc = String(track?.source || playerState.activeSource || "youtube").toLowerCase();
+    const isGen = rawSrc === "generated";
+    const srcLabel = isGen ? "LYRIA" : rawSrc.toUpperCase();
     if (badge) {
-      badge.textContent = src;
-      badge.className = `music-badge ${src === "SPOTIFY" ? "is-spotify" : "is-youtube"}`;
+      badge.textContent = srcLabel;
+      badge.className = `music-badge ${rawSrc === "spotify" ? "is-spotify" : isGen ? "is-lyria" : "is-youtube"}`;
     }
     if (title) title.textContent = track?.title || "Untitled track";
     if (artist) {
-      const dur = track?.duration ? ` · ${track.duration}` : "";
-      artist.textContent = `${track?.channel || src}${dur}`;
+      if (isGen) {
+        const modelText = String(track?.model || "lyria-4").toUpperCase();
+        const fmtText = String(track?.ext || "mp3").toUpperCase();
+        artist.textContent = `${modelText} · ${fmtText}`;
+      } else {
+        const dur = track?.duration ? ` · ${track.duration}` : "";
+        artist.textContent = `${track?.channel || srcLabel}${dur}`;
+      }
     }
     const thumbUrl = safeHttps(track?.thumbnail);
     if (thumb) {
@@ -336,7 +392,7 @@
         thumb.hidden = true;
       }
     }
-    const extUrl = safeHttps(track?.url);
+    const extUrl = isGen ? "" : safeHttps(track?.url);
     if (ext) {
       if (extUrl) {
         ext.href = extUrl;
@@ -346,7 +402,7 @@
       }
     }
     if (vidBtn) {
-      vidBtn.hidden = src !== "YOUTUBE";
+      vidBtn.hidden = rawSrc !== "youtube";
       vidBtn.classList.toggle("is-on", playerState.videoVisible);
     }
   }
@@ -372,6 +428,175 @@
     } else {
       wrap.hidden = true;
       spFrame.hidden = true;
+    }
+  }
+
+  function syncGeneratedActionsUI(track) {
+    const row = $("music-gen-actions");
+    const dl = $("btn-music-download");
+    const lyrBtn = $("btn-music-lyrics");
+    const remixBtn = $("btn-music-remix");
+    const lyrBox = $("music-lyrics-box");
+    const isGen = playerState.activeSource === "generated" && Boolean(track);
+    if (row) row.hidden = !isGen;
+    if (!isGen) {
+      if (lyrBox) {
+        lyrBox.hidden = true;
+        lyrBox.textContent = "";
+      }
+      if (lyrBtn) {
+        lyrBtn.hidden = true;
+        lyrBtn.classList.remove("is-on");
+      }
+      if (remixBtn) remixBtn.hidden = true;
+      return;
+    }
+    if (dl) {
+      const dlUrl = safeAudioUrl(track.download_url || (track.stream_url ? `${track.stream_url}?download=1` : ""));
+      dl.href = dlUrl || "#";
+      dl.setAttribute("download", safeTrackFilename(track.title, track.ext));
+    }
+    const lyricsText = String(track.lyrics || "").trim();
+    if (lyrBtn) {
+      lyrBtn.hidden = !lyricsText;
+      lyrBtn.classList.toggle("is-on", Boolean(lyricsText && playerState.genLyricsOpen));
+    }
+    if (lyrBox) {
+      lyrBox.textContent = lyricsText;
+      lyrBox.hidden = !lyricsText || !playerState.genLyricsOpen;
+    }
+    if (remixBtn) {
+      remixBtn.hidden = !track.can_edit;
+    }
+  }
+
+  function ensureGenAudio() {
+    if (playerState.genAudio) return playerState.genAudio;
+    const audio = new Audio();
+    audio.preload = "auto";
+    audio.addEventListener("playing", () => {
+      if (playerState.activeSource !== "generated") return;
+      playerState.isPlaying = true;
+      setNotice("");
+      setStatus("PLAYING");
+      syncPlayIcons();
+      startProgressTimer();
+    });
+    audio.addEventListener("pause", () => {
+      if (playerState.activeSource !== "generated") return;
+      if (audio.ended) return;
+      playerState.isPlaying = false;
+      stopProgressTimer();
+      setStatus("PAUSED");
+      syncPlayIcons();
+    });
+    audio.addEventListener("loadedmetadata", () => {
+      if (playerState.activeSource !== "generated") return;
+      renderProgress(audio.currentTime || 0, Number.isFinite(audio.duration) ? audio.duration : 0);
+    });
+    audio.addEventListener("timeupdate", () => {
+      if (playerState.activeSource !== "generated") return;
+      renderProgress(audio.currentTime || 0, Number.isFinite(audio.duration) ? audio.duration : 0);
+    });
+    audio.addEventListener("ended", () => {
+      if (playerState.activeSource !== "generated") return;
+      if (!playNext()) {
+        playerState.isPlaying = false;
+        stopProgressTimer();
+        setStatus("FINISHED");
+        syncPlayIcons();
+      }
+    });
+    audio.addEventListener("error", () => {
+      if (playerState.activeSource !== "generated") return;
+      if (!audio.getAttribute("src")) return;
+      playerState.isPlaying = false;
+      stopProgressTimer();
+      setStatus("EXPIRED");
+      setNotice("Track unavailable or expired — regenerate to play again.");
+      syncPlayIcons();
+    });
+    playerState.genAudio = audio;
+    return audio;
+  }
+
+  function stopGeneratedPlayback() {
+    const audio = playerState.genAudio;
+    if (audio) {
+      try {
+        audio.pause();
+        audio.removeAttribute("src");
+        audio.load();
+      } catch {
+        // ignore
+      }
+    }
+    playerState.genCurrentTrack = null;
+    playerState.genLyricsOpen = false;
+    syncGeneratedActionsUI(null);
+  }
+
+  function openFlowMusic(promptText = "") {
+    const clean = String(promptText || "").trim();
+    if (clean && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(clean).then(() => {
+        notify("Prompt copied — paste it into Google Flow Music.");
+      }).catch(() => {});
+    }
+    window.open(FLOW_MUSIC_URL, "_blank", "noopener,noreferrer");
+  }
+
+  function playGeneratedTrack(track, reqSeq = ++playRequestSeq) {
+    if (!track) return;
+    const streamUrl = safeAudioUrl(track.stream_url);
+    if (!streamUrl) {
+      notify("Generated track URL is missing or invalid.", "warn");
+      return;
+    }
+    const normalized = { ...track, source: "generated", stream_url: streamUrl };
+    stopYouTubePlayback();
+    stopSpotifyPlayback();
+    pauseOtherVideo();
+
+    if (reqSeq !== playRequestSeq) return;
+    playerState.activeSource = "generated";
+    playerState.spUsingEmbed = false;
+    playerState.genCurrentTrack = normalized;
+    playerState.genLyricsOpen = false;
+
+    const existingIdx = playerState.queue.findIndex((t) => t.source === "generated" && t.id && t.id === normalized.id);
+    if (existingIdx >= 0) {
+      playerState.queue[existingIdx] = normalized;
+      playerState.index = existingIdx;
+    } else {
+      const genOnly = playerState.queue.filter((t) => t.source === "generated");
+      genOnly.push(normalized);
+      playerState.queue = genOnly;
+      playerState.index = genOnly.length - 1;
+    }
+
+    syncEmbedVisibility();
+    syncPlayerMount();
+    renderTrackMeta(normalized);
+    syncGeneratedActionsUI(normalized);
+    renderProgress(0, 0);
+    setNotice("");
+    setStatus("LOADING");
+
+    const audio = ensureGenAudio();
+    audio.volume = (playerState.isMuted ? 0 : playerState.volume) / 100;
+    audio.muted = playerState.isMuted || playerState.volume === 0;
+    audio.src = streamUrl;
+    audio.load();
+    const playPromise = audio.play();
+    if (playPromise && typeof playPromise.catch === "function") {
+      playPromise.catch(() => {
+        if (reqSeq !== playRequestSeq || playerState.activeSource !== "generated") return;
+        playerState.isPlaying = false;
+        setStatus("PAUSED");
+        setNotice("Tap play to listen to your generated song.");
+        syncPlayIcons();
+      });
     }
   }
 
@@ -451,6 +676,7 @@
     playerState.ytPendingId = track.id;
     playerState.isPlaying = false;
     stopSpotifyPlayback();
+    stopGeneratedPlayback();
     pauseOtherVideo();
     playerState.activeSource = "youtube";
     playerState.spUsingEmbed = false;
@@ -935,6 +1161,7 @@
   function showSpotifyReconnectNotice(reason) {
     stopYouTubePlayback();
     stopSpotifyPlayback();
+    stopGeneratedPlayback();
     const sec = $("music-player");
     if (sec) sec.hidden = false;
     playerState.activeSource = "spotify";
@@ -1209,6 +1436,7 @@
   async function playSpotifyTrack(track, { playlistId = "", reqSeq = ++playRequestSeq } = {}) {
     if (!track || reqSeq !== playRequestSeq) return;
     stopYouTubePlayback();
+    stopGeneratedPlayback();
     pauseOtherVideo();
     playerState.activeSource = "spotify";
     playerState.spUsingEmbed = false;
@@ -1301,6 +1529,7 @@
   function showPlayerNoticeState({ source, title, channel, status, notice, actionLabel = "", actionFn = null }) {
     stopYouTubePlayback();
     stopSpotifyPlayback();
+    stopGeneratedPlayback();
     playerState.activeSource = source;
     playerState.spUsingEmbed = false;
     playerState.isPlaying = false;
@@ -1322,6 +1551,10 @@
     if (!payload) return;
     playerState.pendingPlay = null;
     const reqSeq = ++playRequestSeq;
+    if (payload.action === "play_generated_music" && payload.track) {
+      playGeneratedTrack(payload.track, reqSeq);
+      return;
+    }
     const query = String(payload.query || "").trim();
     const requestedSource = payload.requested_source || payload.source || "auto";
     const collection =
@@ -1606,6 +1839,7 @@
     playerState.index += 1;
     const t = playerState.queue[playerState.index];
     if (t.source === "spotify") playSpotifyTrack(t);
+    else if (t.source === "generated") playGeneratedTrack(t);
     else playYouTubeTrack(t);
     return true;
   }
@@ -1617,6 +1851,7 @@
     else playerState.index -= 1;
     const t = playerState.queue[playerState.index];
     if (t.source === "spotify") playSpotifyTrack(t);
+    else if (t.source === "generated") playGeneratedTrack(t);
     else playYouTubeTrack(t);
   }
 
@@ -1627,6 +1862,7 @@
       playerState.pendingPlay = null;
       stopYouTubePlayback();
       stopSpotifyPlayback();
+      stopGeneratedPlayback();
       playerState.activeSource = null;
       playerState.spUsingEmbed = false;
       playerState.isPlaying = false;
@@ -1661,6 +1897,8 @@
         }
       } else if (playerState.activeSource === "spotify" && playerState.spPlayer?.pause) {
         playerState.spPlayer.pause();
+      } else if (playerState.activeSource === "generated" && playerState.genAudio) {
+        playerState.genAudio.pause();
       }
       playerState.isPlaying = false;
       stopProgressTimer();
@@ -1683,6 +1921,11 @@
       } else if (playerState.activeSource === "spotify" && playerState.spPlayer?.resume) {
         pauseOtherVideo();
         playerState.spPlayer.resume();
+      } else if (playerState.activeSource === "generated" && playerState.genAudio) {
+        pauseOtherVideo();
+        playerState.genAudio.play().catch(() => {
+          setNotice("Tap play to listen to your generated song.");
+        });
       }
       return;
     }
@@ -1690,6 +1933,7 @@
       playerState.isMuted = true;
       if (playerState.ytPlayer) playerState.ytPlayer.mute?.();
       if (playerState.spPlayer) playerState.spPlayer.setVolume?.(0);
+      if (playerState.genAudio) playerState.genAudio.muted = true;
       syncVolumeUI();
       return;
     }
@@ -1726,6 +1970,9 @@
     const progWrap = $("music-progress-wrap");
     const vidBtn = $("btn-music-video");
     const closeBtn = $("btn-music-close");
+    const lyrBtn = $("btn-music-lyrics");
+    const remixBtn = $("btn-music-remix");
+    const flowBtn = $("btn-music-flow");
     const spBtn = $("btn-spotify-connect");
     const spCopy = $("btn-copy-spotify-uri");
     const srcSel = $("cfg-music-source");
@@ -1756,6 +2003,23 @@
       });
     }
     if (closeBtn) closeBtn.addEventListener("click", () => control("stop"));
+    if (lyrBtn) {
+      lyrBtn.addEventListener("click", () => {
+        playerState.genLyricsOpen = !playerState.genLyricsOpen;
+        syncGeneratedActionsUI(playerState.genCurrentTrack);
+      });
+    }
+    if (remixBtn) {
+      remixBtn.addEventListener("click", () => {
+        if (!playerState.genCurrentTrack) return;
+        window.dispatchEvent(new CustomEvent("jarvis-remix-track", { detail: { track: playerState.genCurrentTrack } }));
+      });
+    }
+    if (flowBtn) {
+      flowBtn.addEventListener("click", () => {
+        openFlowMusic(playerState.genCurrentTrack?.prompt || "");
+      });
+    }
     if (spBtn) {
       spBtn.addEventListener("click", () => {
         if (isSpotifyConnected()) disconnectSpotify();
@@ -1804,6 +2068,8 @@
       return false;
     },
     playNow: (payload) => executePlayRequest(payload),
+    playGenerated: (track) => playGeneratedTrack(track),
+    openFlowMusic,
     control,
     isSpotifyConnected,
     updateSettingsUI: updateSpotifySettingsUI,

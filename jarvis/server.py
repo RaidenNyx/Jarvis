@@ -33,6 +33,13 @@ from .attachments import (
     prune_attachments,
 )
 from .config import JarvisConfig
+from .music_studio import (
+    FLOW_MUSIC_URL,
+    VALID_LYRIA_MODELS,
+    generate_lyria_track,
+    prune_generated_tracks,
+    sanitize_track_filename,
+)
 from .store import JarvisStore
 from .telemetry import TimerManager, collect_system_telemetry
 from .tools import parse_due_timestamp
@@ -962,6 +969,208 @@ def create_app(
         removed = sess.attachments.pop(att_id, None) is not None
         return _with_sid_cookie(JSONResponse({"ok": removed}), request, new_sid)
 
+    # --- Lyria Music Studio ---
+    def _get_generated_store(sess: _ClientSession) -> dict[str, Any]:
+        store = getattr(sess.agent.services, "generated_tracks", None)
+        if not isinstance(store, dict):
+            store = {}
+            sess.agent.services.generated_tracks = store
+        return store
+
+    async def list_generated_music(request: Request) -> Response:
+        sess, new_sid = await _resolve_http_session(request)
+        store = _get_generated_store(sess)
+        prune_generated_tracks(store)
+        items = [tr.public_dict() for tr in sorted(store.values(), key=lambda t: t.created_at, reverse=True)]
+        return _with_sid_cookie(JSONResponse({"items": items, "flow_music_url": FLOW_MUSIC_URL}), request, new_sid)
+
+    async def generate_music_api(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("Request body must be a JSON object.")
+        except Exception:
+            return _with_sid_cookie(
+                JSONResponse({"error": "Invalid JSON body.", "flow_music_url": FLOW_MUSIC_URL}, status_code=400),
+                request,
+                new_sid,
+            )
+
+        prompt = str(body.get("prompt") or "").strip()
+        output_format = str(body.get("output_format") or "mp3").strip().lower()
+        requested_model = str(body.get("model") or getattr(sess.config, "lyria_model", "lyria-4") or "lyria-4").strip().lower()
+        if requested_model not in VALID_LYRIA_MODELS:
+            requested_model = "lyria-4"
+        previous_track_id = str(body.get("previous_track_id") or "").strip()
+        raw_att_ids = body.get("attachment_ids") if isinstance(body.get("attachment_ids"), list) else []
+
+        store = _get_generated_store(sess)
+        prune_generated_tracks(store)
+        prev_interaction_id = ""
+        parent_track_id = ""
+        if previous_track_id:
+            parent = store.get(previous_track_id)
+            if parent is None:
+                return _with_sid_cookie(
+                    JSONResponse(
+                        {"error": "Previous track not found or expired. Generate a new track first.", "flow_music_url": FLOW_MUSIC_URL},
+                        status_code=400,
+                    ),
+                    request,
+                    new_sid,
+                )
+            if parent.model != "lyria-4" or not parent.interaction_id:
+                return _with_sid_cookie(
+                    JSONResponse(
+                        {"error": "Multi-turn editing is only supported on Lyria 4 tracks.", "flow_music_url": FLOW_MUSIC_URL},
+                        status_code=400,
+                    ),
+                    request,
+                    new_sid,
+                )
+            prev_interaction_id = parent.interaction_id
+            parent_track_id = parent.id
+            requested_model = "lyria-4"
+
+        reference_blocks: list[dict[str, Any]] = []
+        if raw_att_ids:
+            prune_attachments(sess.attachments)
+            for aid in raw_att_ids:
+                att = sess.attachments.get(str(aid))
+                if att is None or not att.raw_b64:
+                    continue
+                if requested_model == "lyria-4":
+                    if att.kind == "audio" and att.media_type in ("audio/mpeg", "audio/wav"):
+                        reference_blocks.append({"type": "audio", "mime_type": att.media_type, "data": att.raw_b64})
+                        break
+                elif att.kind == "image" and len(reference_blocks) < 10:
+                    reference_blocks.append({"type": "image", "mime_type": att.media_type, "data": att.raw_b64})
+
+        gem_key = sess.config.gemini_api_key.get_secret_value() if sess.config.gemini_api_key else ""
+        try:
+            track = await generate_lyria_track(
+                api_key=gem_key,
+                prompt=prompt,
+                model=requested_model,
+                output_format=output_format,
+                previous_interaction_id=prev_interaction_id,
+                parent_track_id=parent_track_id,
+                reference_blocks=reference_blocks,
+            )
+        except ValueError as exc:
+            return _with_sid_cookie(
+                JSONResponse({"error": str(exc), "flow_music_url": FLOW_MUSIC_URL}, status_code=400),
+                request,
+                new_sid,
+            )
+
+        store[track.id] = track
+        sess.agent.services.last_generated_track_id = track.id
+        prune_generated_tracks(store)
+        return _with_sid_cookie(
+            JSONResponse({"ok": True, "track": track.public_dict(), "flow_music_url": FLOW_MUSIC_URL}),
+            request,
+            new_sid,
+        )
+
+    async def stream_generated_music(request: Request) -> Response:
+        sess, new_sid = await _resolve_http_session(request)
+        store = _get_generated_store(sess)
+        prune_generated_tracks(store)
+        track_id = str(request.path_params.get("track_id") or "")
+        track = store.get(track_id)
+        if track is None:
+            return _with_sid_cookie(
+                JSONResponse({"error": "Generated track not found or expired."}, status_code=404),
+                request,
+                new_sid,
+            )
+
+        data = track.audio_bytes
+        total = len(data)
+        filename = sanitize_track_filename(track.title, track.ext)
+        download_flag = str(request.query_params.get("download") or "").lower() in ("1", "true", "yes")
+        disposition = f'attachment; filename="{filename}"' if download_flag else f'inline; filename="{filename}"'
+        base_headers = {
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "private, no-store",
+            "Content-Disposition": disposition,
+        }
+
+        range_header = (request.headers.get("range") or "").strip()
+        if range_header and total > 0:
+            m = re.match(r"^bytes=(\d*)-(\d*)$", range_header)
+            if not m or (m.group(1) == "" and m.group(2) == ""):
+                return _with_sid_cookie(
+                    Response(status_code=416, headers={**base_headers, "Content-Range": f"bytes */{total}"}),
+                    request,
+                    new_sid,
+                )
+            start_s, end_s = m.group(1), m.group(2)
+            if start_s == "":
+                suffix_len = int(end_s)
+                if suffix_len <= 0:
+                    return _with_sid_cookie(
+                        Response(status_code=416, headers={**base_headers, "Content-Range": f"bytes */{total}"}),
+                        request,
+                        new_sid,
+                    )
+                start = max(0, total - suffix_len)
+                end = total - 1
+            else:
+                start = int(start_s)
+                end = int(end_s) if end_s != "" else total - 1
+                if start >= total or end < start:
+                    return _with_sid_cookie(
+                        Response(status_code=416, headers={**base_headers, "Content-Range": f"bytes */{total}"}),
+                        request,
+                        new_sid,
+                    )
+                end = min(end, total - 1)
+            chunk = data[start : end + 1]
+            return _with_sid_cookie(
+                Response(
+                    content=chunk,
+                    status_code=206,
+                    media_type=track.mime_type,
+                    headers={
+                        **base_headers,
+                        "Content-Range": f"bytes {start}-{end}/{total}",
+                        "Content-Length": str(len(chunk)),
+                    },
+                ),
+                request,
+                new_sid,
+            )
+
+        return _with_sid_cookie(
+            Response(
+                content=data,
+                status_code=200,
+                media_type=track.mime_type,
+                headers={**base_headers, "Content-Length": str(total)},
+            ),
+            request,
+            new_sid,
+        )
+
+    async def delete_generated_music(request: Request) -> Response:
+        blocked = _reject_cross_origin(request)
+        if blocked is not None:
+            return blocked
+        sess, new_sid = await _resolve_http_session(request)
+        store = _get_generated_store(sess)
+        track_id = str(request.path_params.get("track_id") or "")
+        removed = store.pop(track_id, None) is not None
+        if removed and getattr(sess.agent.services, "last_generated_track_id", "") == track_id:
+            newest = max(store.values(), key=lambda t: t.created_at, default=None)
+            sess.agent.services.last_generated_track_id = newest.id if newest is not None else ""
+        return _with_sid_cookie(JSONResponse({"ok": removed}), request, new_sid)
+
     # --- Voice ---
     async def voice_tts(request: Request) -> Response:
         blocked = _reject_cross_origin(request)
@@ -1306,6 +1515,10 @@ def create_app(
         Route("/api/sessions/new", new_session, methods=["POST"]),
         Route("/api/attachments", upload_attachments, methods=["POST"]),
         Route("/api/attachments/{att_id}", delete_attachment, methods=["DELETE"]),
+        Route("/api/music/generated", list_generated_music, methods=["GET"]),
+        Route("/api/music/generate", generate_music_api, methods=["POST"]),
+        Route("/api/music/generated/{track_id}", stream_generated_music, methods=["GET"]),
+        Route("/api/music/generated/{track_id}", delete_generated_music, methods=["DELETE"]),
         Route("/api/voice/tts", voice_tts, methods=["POST"]),
         Route("/api/voice/stt", voice_stt, methods=["POST"]),
         WebSocketRoute("/ws", ws_endpoint),

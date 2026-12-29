@@ -856,6 +856,44 @@ async def handle_local_command(
                     tool_output={"error": str(exc)},
                 )
 
+    # AI Music Generation (Google Flow Music launcher / Lyria 4 studio)
+    flow_open_m = re.match(
+        r"^(?:open|launch|go to)\s+(?:google\s+)?(?:flow\s*music|producer\s*ai)(?:\s+(?:with|and\s+(?:make|create|generate|prompt))\s+(.+))?$",
+        clean_raw,
+        re.I,
+    )
+    if flow_open_m:
+        prompt_text = (flow_open_m.group(1) or "").strip().rstrip("?!.")
+        res = services.open_flow_music(prompt=prompt_text)
+        msg = (
+            f"Opening Google Flow Music with your prompt ready to paste, {user_name}."
+            if prompt_text
+            else f"Opening Google Flow Music, {user_name}."
+        )
+        return LocalCommandResult(
+            reply=msg,
+            tool_name="open_flow_music",
+            tool_args={"prompt": prompt_text},
+            tool_output=res,
+        )
+
+    gen_song_m = re.match(
+        r"^(?:create|generate|make|compose|produce)\s+(?:me\s+)?(?:a|an)?\s*(?:\d+\s*(?:s|sec|second|min|minute)[s]?\s+)?(?:[\w-]+\s+){0,3}?(?:song|music|track|beat|instrumental|melody|lofi|lo-fi|anthem|ballad|jingle|ost|soundtrack)\b(.*)$",
+        clean_raw,
+        re.I,
+    )
+    if gen_song_m and not re.search(r"\b(?:playlist|note|reminder|timer|video)\b", low):
+        res = services.open_flow_music(prompt=clean_raw)
+        return LocalCommandResult(
+            reply=(
+                f"To generate that track right inside Jarvis with Lyria 4, add a paid-tier Gemini API key in Settings. "
+                f"I've also prepared a one-tap Google Flow Music launcher with your prompt so you can use your free daily credits."
+            ),
+            tool_name="open_flow_music",
+            tool_args={"prompt": clean_raw},
+            tool_output=res,
+        )
+
     # Music playback & controls (inbuilt YouTube / Spotify player)
     ctrl_match = re.fullmatch(
         r"(pause|resume|unpause|continue|stop|skip|next|previous|prev|mute|unmute)(?:\s+(?:the\s+)?(?:music|song|track|audio|playback|player))?",
