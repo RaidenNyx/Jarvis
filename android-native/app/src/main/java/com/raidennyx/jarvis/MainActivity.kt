@@ -1,17 +1,26 @@
 package com.raidennyx.jarvis
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -19,6 +28,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModelProvider
 import com.raidennyx.jarvis.ui.HudViewModel
 import com.raidennyx.jarvis.ui.MainScreen
 import com.raidennyx.jarvis.ui.theme.JarvisTheme
@@ -27,173 +37,248 @@ import com.raidennyx.jarvis.voice.JarvisWakeService
 import com.raidennyx.jarvis.widget.JarvisVoiceWidget
 
 class MainActivity : ComponentActivity() {
-    private val viewModel: HudViewModel by viewModels()
+    private var viewModel: HudViewModel? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        runCatching { enableEdgeToEdge() }
-        handleIncomingIntent(intent)
 
-        setContent {
-            val state by viewModel.state.collectAsState()
-            var pendingMicAction by remember { mutableStateOf("ptt") } // ptt | live | bg_wake
+        // Surface any crash persisted from a previous launch (e.g. ContentProvider/background thread)
+        val previousCrash = JarvisApplication.readSavedCrash(this)
+        if (!previousCrash.isNullOrBlank()) {
+            showInlineCrashScreen(previousCrash, allowRetry = true)
+            return
+        }
 
-            val micLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.RequestPermission()
-            ) { granted ->
-                if (granted) {
-                    when (pendingMicAction) {
-                        "live" -> viewModel.toggleLiveVoice()
-                        "bg_wake" -> viewModel.setBgWakeServiceEnabled(true)
-                        else -> viewModel.toggleMic()
-                    }
-                } else {
-                    viewModel.onMicPermissionDenied()
-                }
-            }
+        launchNormalUi()
+    }
 
-            val notifLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.RequestPermission()
-            ) { /* optional permission */ }
+    private fun launchNormalUi() {
+        try {
+            runCatching { enableEdgeToEdge() }
+            val vm = ViewModelProvider(this)[HudViewModel::class.java]
+            viewModel = vm
+            handleIncomingIntent(intent)
 
-            val googleSignInLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.StartActivityForResult()
-            ) { result ->
-                viewModel.handleFirebaseSignInResult(result.data)
-            }
+            setContent {
+                val state by vm.state.collectAsState()
+                var pendingMicAction by remember { mutableStateOf("ptt") } // ptt | live | bg_wake
 
-            val filePickerLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.GetMultipleContents()
-            ) { uris ->
-                if (uris.isNotEmpty()) viewModel.attachUris(contentResolver, uris)
-            }
-
-            val exportSettingsLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.CreateDocument("application/json")
-            ) { uri ->
-                if (uri != null) {
-                    runCatching {
-                        contentResolver.openOutputStream(uri)?.use { out ->
-                            out.write(viewModel.exportSettingsJson().toByteArray(Charsets.UTF_8))
+                val micLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    if (granted) {
+                        when (pendingMicAction) {
+                            "live" -> vm.toggleLiveVoice()
+                            "bg_wake" -> vm.setBgWakeServiceEnabled(true)
+                            else -> vm.toggleMic()
                         }
-                        viewModel.showFeedback("Exported settings JSON.")
-                    }.onFailure { err ->
-                        viewModel.showFeedback("Export failed: ${err.message}")
+                    } else {
+                        vm.onMicPermissionDenied()
                     }
                 }
-            }
 
-            val importSettingsLauncher = rememberLauncherForActivityResult(
-                contract = ActivityResultContracts.OpenDocument()
-            ) { uri ->
-                if (uri != null) {
-                    runCatching {
-                        val txt = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                            .orEmpty()
-                        viewModel.importSettingsJson(txt)
-                    }.onFailure { err ->
-                        viewModel.showFeedback("Import failed: ${err.message}")
+                val notifLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestPermission()
+                ) { /* optional permission */ }
+
+                val googleSignInLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartActivityForResult()
+                ) { result ->
+                    vm.handleFirebaseSignInResult(result.data)
+                }
+
+                val filePickerLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.GetMultipleContents()
+                ) { uris ->
+                    if (uris.isNotEmpty()) vm.attachUris(contentResolver, uris)
+                }
+
+                val exportSettingsLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.CreateDocument("application/json")
+                ) { uri ->
+                    if (uri != null) {
+                        runCatching {
+                            contentResolver.openOutputStream(uri)?.use { out ->
+                                out.write(vm.exportSettingsJson().toByteArray(Charsets.UTF_8))
+                            }
+                            vm.showFeedback("Exported settings JSON.")
+                        }.onFailure { err ->
+                            vm.showFeedback("Export failed: ${err.message}")
+                        }
                     }
                 }
-            }
 
-            LaunchedEffect(Unit) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    val granted = ContextCompat.checkSelfPermission(
+                val importSettingsLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    if (uri != null) {
+                        runCatching {
+                            val txt = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                                .orEmpty()
+                            vm.importSettingsJson(txt)
+                        }.onFailure { err ->
+                            vm.showFeedback("Import failed: ${err.message}")
+                        }
+                    }
+                }
+
+                LaunchedEffect(Unit) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this@MainActivity,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (!granted) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+
+                fun ensureMicThen(action: String, block: () -> Unit) {
+                    val hasMic = ContextCompat.checkSelfPermission(
                         this@MainActivity,
-                        Manifest.permission.POST_NOTIFICATIONS
+                        Manifest.permission.RECORD_AUDIO
                     ) == PackageManager.PERMISSION_GRANTED
-                    if (!granted) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    if (hasMic) {
+                        block()
+                    } else {
+                        pendingMicAction = action
+                        micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+
+                JarvisTheme(mode = state.uiMode) {
+                    MainScreen(
+                        state = state,
+                        onSelectTab = vm::selectTab,
+                        onSelectArchiveSection = vm::selectArchiveSection,
+                        onToggleMode = { vm.toggleUiMode() },
+                        onNewSession = vm::newSession,
+                        onOrbClick = { ensureMicThen("ptt") { vm.toggleMic() } },
+                        onToggleLiveVoice = { ensureMicThen("live") { vm.toggleLiveVoice() } },
+                        onInterrupt = vm::interrupt,
+                        onSendMessage = { vm.sendMessage(it) },
+                        onPickAttachments = { filePickerLauncher.launch("*/*") },
+                        onRemoveAttachment = vm::removeAttachment,
+                        onConfirmDecision = vm::respondConfirm,
+                        onGenerateOrEditTrack = vm::generateOrEditTrack,
+                        onCancelEditTrack = vm::cancelEditMode,
+                        onRefreshStudio = vm::refreshStudioLibrary,
+                        onPlayTrack = vm::playTrack,
+                        onToggleTrackPlayPause = vm::toggleTrackPlayPause,
+                        onSeekTrack = vm::seekTrack,
+                        onPrevTrack = vm::prevTrack,
+                        onNextTrack = vm::nextTrack,
+                        onCloseTrackPlayer = vm::closeTrackPlayer,
+                        onToggleLyrics = vm::toggleLyrics,
+                        onDownloadTrack = vm::downloadTrack,
+                        onRemixTrack = vm::enterEditMode,
+                        onDeleteTrack = vm::deleteTrack,
+                        onSetVideoMode = vm::setVideoMode,
+                        onPrevVideo = vm::prevVideo,
+                        onNextVideo = vm::nextVideo,
+                        onAddTimer = vm::addTimer,
+                        onCancelTimer = vm::cancelTimer,
+                        onAddReminder = vm::addReminder,
+                        onCompleteReminder = vm::completeReminder,
+                        onDeleteReminder = vm::deleteReminder,
+                        onAddNote = vm::addNote,
+                        onDeleteNote = vm::deleteNote,
+                        onAddMemory = vm::addMemory,
+                        onDeleteMemory = vm::deleteMemory,
+                        onSaveSettings = vm::saveSettings,
+                        onClearAllKeys = vm::clearSavedApiKeys,
+                        onTestConnection = vm::testConnection,
+                        onTestVoice = vm::testVoice,
+                        onPairCompanion = vm::pairCompanion,
+                        onRevokeCompanion = vm::revokeCompanion,
+                        onTestPush = vm::testPushNotification,
+                        onToggleBgWakeService = { enable ->
+                            if (enable) {
+                                ensureMicThen("bg_wake") { vm.setBgWakeServiceEnabled(true) }
+                            } else {
+                                vm.setBgWakeServiceEnabled(false)
+                            }
+                        },
+                        onFirebaseSignIn = {
+                            vm.firebaseSignInIntent()?.let { googleSignInLauncher.launch(it) }
+                        },
+                        onFirebaseSignOut = vm::signOutFirebase,
+                        onExportSettings = { exportSettingsLauncher.launch("jarvis-settings.json") },
+                        onImportSettings = { importSettingsLauncher.launch(arrayOf("application/json", "*/*")) },
+                        onOpenUrl = ::openExternalSafely,
+                        onFeedback = vm::showFeedback,
+                        onClearFeedback = vm::clearFeedback
+                    )
                 }
             }
+        } catch (t: Throwable) {
+            val report = JarvisApplication.formatThrowable(Thread.currentThread().name, t)
+            showInlineCrashScreen(report, allowRetry = false)
+        }
+    }
 
-            fun ensureMicThen(action: String, block: () -> Unit) {
-                val hasMic = ContextCompat.checkSelfPermission(
-                    this@MainActivity,
-                    Manifest.permission.RECORD_AUDIO
-                ) == PackageManager.PERMISSION_GRANTED
-                if (hasMic) {
-                    block()
-                } else {
-                    pendingMicAction = action
-                    micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                }
-            }
-
-            JarvisTheme(mode = state.uiMode) {
-                MainScreen(
-                    state = state,
-                    onSelectTab = viewModel::selectTab,
-                    onSelectArchiveSection = viewModel::selectArchiveSection,
-                    onToggleMode = { viewModel.toggleUiMode() },
-                    onNewSession = viewModel::newSession,
-                    onOrbClick = { ensureMicThen("ptt") { viewModel.toggleMic() } },
-                    onToggleLiveVoice = { ensureMicThen("live") { viewModel.toggleLiveVoice() } },
-                    onInterrupt = viewModel::interrupt,
-                    onSendMessage = { viewModel.sendMessage(it) },
-                    onPickAttachments = { filePickerLauncher.launch("*/*") },
-                    onRemoveAttachment = viewModel::removeAttachment,
-                    onConfirmDecision = viewModel::respondConfirm,
-                    onGenerateOrEditTrack = viewModel::generateOrEditTrack,
-                    onCancelEditTrack = viewModel::cancelEditMode,
-                    onRefreshStudio = viewModel::refreshStudioLibrary,
-                    onPlayTrack = viewModel::playTrack,
-                    onToggleTrackPlayPause = viewModel::toggleTrackPlayPause,
-                    onSeekTrack = viewModel::seekTrack,
-                    onPrevTrack = viewModel::prevTrack,
-                    onNextTrack = viewModel::nextTrack,
-                    onCloseTrackPlayer = viewModel::closeTrackPlayer,
-                    onToggleLyrics = viewModel::toggleLyrics,
-                    onDownloadTrack = viewModel::downloadTrack,
-                    onRemixTrack = viewModel::enterEditMode,
-                    onDeleteTrack = viewModel::deleteTrack,
-                    onSetVideoMode = viewModel::setVideoMode,
-                    onPrevVideo = viewModel::prevVideo,
-                    onNextVideo = viewModel::nextVideo,
-                    onAddTimer = viewModel::addTimer,
-                    onCancelTimer = viewModel::cancelTimer,
-                    onAddReminder = viewModel::addReminder,
-                    onCompleteReminder = viewModel::completeReminder,
-                    onDeleteReminder = viewModel::deleteReminder,
-                    onAddNote = viewModel::addNote,
-                    onDeleteNote = viewModel::deleteNote,
-                    onAddMemory = viewModel::addMemory,
-                    onDeleteMemory = viewModel::deleteMemory,
-                    onSaveSettings = viewModel::saveSettings,
-                    onClearAllKeys = viewModel::clearSavedApiKeys,
-                    onTestConnection = viewModel::testConnection,
-                    onTestVoice = viewModel::testVoice,
-                    onPairCompanion = viewModel::pairCompanion,
-                    onRevokeCompanion = viewModel::revokeCompanion,
-                    onTestPush = viewModel::testPushNotification,
-                    onToggleBgWakeService = { enable ->
-                        if (enable) {
-                            ensureMicThen("bg_wake") { viewModel.setBgWakeServiceEnabled(true) }
-                        } else {
-                            viewModel.setBgWakeServiceEnabled(false)
-                        }
-                    },
-                    onFirebaseSignIn = {
-                        viewModel.firebaseSignInIntent()?.let { googleSignInLauncher.launch(it) }
-                    },
-                    onFirebaseSignOut = viewModel::signOutFirebase,
-                    onExportSettings = { exportSettingsLauncher.launch("jarvis-settings.json") },
-                    onImportSettings = { importSettingsLauncher.launch(arrayOf("application/json", "*/*")) },
-                    onOpenUrl = ::openExternalSafely,
-                    onFeedback = viewModel::showFeedback,
-                    onClearFeedback = viewModel::clearFeedback
-                )
+    private fun showInlineCrashScreen(report: String, allowRetry: Boolean) {
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#070B12"))
+            setPadding(pad, pad * 2, pad, pad)
+        }
+        val title = TextView(this).apply {
+            text = "J.A.R.V.I.S. Startup Diagnostic"
+            setTextColor(Color.parseColor("#F87171"))
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+        }
+        val subtitle = TextView(this).apply {
+            text = "Tap Copy Error Report below and send it so we can fix this exact line."
+            setTextColor(Color.parseColor("#93A7BE"))
+            textSize = 13f
+            setPadding(0, pad / 2, 0, pad)
+        }
+        val copyBtn = Button(this).apply {
+            text = "Copy Error Report"
+            setOnClickListener {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("Jarvis Error", report))
+                Toast.makeText(this@MainActivity, "Copied error report", Toast.LENGTH_SHORT).show()
             }
         }
+        root.addView(title)
+        root.addView(subtitle)
+        root.addView(copyBtn)
+        if (allowRetry) {
+            val retryBtn = Button(this).apply {
+                text = "Clear & Open App"
+                setOnClickListener {
+                    JarvisApplication.clearSavedCrash(this@MainActivity)
+                    launchNormalUi()
+                }
+            }
+            root.addView(retryBtn)
+        }
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+            setPadding(0, pad, 0, 0)
+        }
+        val tv = TextView(this).apply {
+            text = report
+            setTextColor(Color.parseColor("#EEF6FC"))
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+        }
+        scroll.addView(tv)
+        root.addView(scroll)
+        setContentView(root)
     }
 
     override fun onStart() {
         super.onStart()
-        JarvisWakeService.notifyForegroundChanged(this, inForeground = true)
+        runCatching { JarvisWakeService.notifyForegroundChanged(this, inForeground = true) }
     }
 
     override fun onStop() {
-        JarvisWakeService.notifyForegroundChanged(this, inForeground = false)
+        runCatching { JarvisWakeService.notifyForegroundChanged(this, inForeground = false) }
         super.onStop()
     }
 
@@ -204,13 +289,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        val vm = viewModel ?: return
         if (intent == null) return
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 val type = intent.type.orEmpty()
                 if (type.startsWith("text/")) {
                     val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-                    if (sharedText.isNotBlank()) viewModel.handleSharedText(sharedText)
+                    if (sharedText.isNotBlank()) vm.handleSharedText(sharedText)
                 } else if (type.startsWith("image/")) {
                     val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
@@ -219,25 +305,26 @@ class MainActivity : ComponentActivity() {
                         intent.getParcelableExtra(Intent.EXTRA_STREAM)
                     }
                     if (streamUri != null) {
-                        viewModel.attachUris(contentResolver, listOf(streamUri))
+                        vm.attachUris(contentResolver, listOf(streamUri))
                     }
                 }
             }
             JarvisWakeService.ACTION_WAKE_COMMAND -> {
                 val cmd = intent.getStringExtra(JarvisWakeService.EXTRA_WAKE_COMMAND).orEmpty()
-                viewModel.handleWakeCommand(cmd)
+                vm.handleWakeCommand(cmd)
             }
             JarvisVoiceWidget.ACTION_LISTEN,
             JarvisVoiceWidget.ACTION_BRIEFING,
             JarvisVoiceWidget.ACTION_STUDIO -> {
-                viewModel.handleShortcutAction(intent.action)
+                vm.handleShortcutAction(intent.action)
             }
         }
     }
 
     private fun openExternalSafely(rawUrl: String) {
+        val vm = viewModel ?: return
         if (!TextFormatters.isSafeLaunchUrl(rawUrl)) {
-            viewModel.showFeedback("Blocked unsafe URL scheme.")
+            vm.showFeedback("Blocked unsafe URL scheme.")
             return
         }
         runCatching {
@@ -246,7 +333,7 @@ class MainActivity : ComponentActivity() {
             }
             startActivity(viewIntent)
         }.onFailure {
-            viewModel.showFeedback("No app available to open this link.")
+            vm.showFeedback("No app available to open this link.")
         }
     }
 }
