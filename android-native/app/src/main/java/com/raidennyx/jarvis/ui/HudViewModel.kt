@@ -2,9 +2,11 @@ package com.raidennyx.jarvis.ui
 
 import android.app.Application
 import android.content.ContentResolver
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.raidennyx.jarvis.BuildConfig
 import com.raidennyx.jarvis.data.ActivityEntry
 import com.raidennyx.jarvis.data.ArchiveSection
 import com.raidennyx.jarvis.data.AttachmentChip
@@ -34,9 +36,11 @@ import com.raidennyx.jarvis.data.TaskItem
 import com.raidennyx.jarvis.data.TimerItem
 import com.raidennyx.jarvis.data.UiMode
 import com.raidennyx.jarvis.data.VideoMode
+import com.raidennyx.jarvis.firebase.CloudFirebaseManager
 import com.raidennyx.jarvis.util.NotificationHelper
 import com.raidennyx.jarvis.util.TextFormatters
 import com.raidennyx.jarvis.voice.AudioPlaybackManager
+import com.raidennyx.jarvis.voice.JarvisWakeService
 import com.raidennyx.jarvis.voice.LiveVoiceClient
 import com.raidennyx.jarvis.voice.VoiceEngine
 import kotlinx.coroutines.delay
@@ -68,7 +72,10 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
             serverUrl = prefs.serverUrl,
             uiMode = prefs.uiMode,
             wakeWordEnabled = prefs.wakeWordEnabled,
+            bgWakeServiceEnabled = prefs.bgWakeServiceEnabled,
             autoListen = prefs.autoListen,
+            firebaseConfigured = BuildConfig.HAS_GOOGLE_SERVICES,
+            fcmTokenPresent = prefs.fcmToken.isNotBlank(),
             messages = musicStore.loadChatHistory(),
             studioTracks = musicStore.loadAll(),
             providerChoice = prefs.provider,
@@ -93,6 +100,34 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
         )
     )
     val state: StateFlow<JarvisUiState> = _state.asStateFlow()
+
+    private val firebase = CloudFirebaseManager(
+        context = application,
+        prefs = prefs,
+        onUserChanged = { user ->
+            _state.update {
+                it.copy(
+                    firebaseUserEmail = user?.email.orEmpty(),
+                    firebaseUserName = user?.displayName.orEmpty(),
+                    firebaseConfigured = BuildConfig.HAS_GOOGLE_SERVICES
+                )
+            }
+            if (user != null) addActivity("Signed in as ${user.email}", "ok")
+        },
+        onMemories = { items ->
+            _state.update { it.copy(memories = items) }
+            client.syncCloudMemories(items)
+        },
+        onNotes = { items -> _state.update { it.copy(notes = items) } },
+        onReminders = { items -> _state.update { it.copy(reminders = items) } },
+        onFcmToken = {
+            _state.update { it.copy(fcmTokenPresent = true, pushStatus = "FCM background push token registered on device") }
+        },
+        onError = { err ->
+            addActivity("Firebase: $err", "warn")
+            _state.update { it.copy(feedbackMessage = err) }
+        }
+    )
 
     private val activeTools = linkedMapOf<String, ActiveToolBuffer>()
     private var activeAssistantId: String? = null
@@ -276,6 +311,7 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         addActivity("Native Android client initialized", "info")
+        firebase.initialize()
         client.connect()
         refreshStudioLibrary()
     }
@@ -822,6 +858,10 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addReminder(text: String, due: String) {
         if (text.isBlank()) return
+        if (firebase.addReminder(text.trim(), due.trim())) {
+            addActivity("Saved reminder to cloud: ${text.trim().take(40)}", "ok")
+            return
+        }
         if (!client.createReminder(text.trim(), due.trim())) {
             _state.update { it.copy(feedbackMessage = "Offline — cannot save reminder yet.") }
         } else {
@@ -829,22 +869,35 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun completeReminder(id: String) = client.completeReminder(id)
-    fun deleteReminder(id: String) = client.deleteReminder(id)
+    fun completeReminder(id: String) {
+        if (!firebase.completeReminder(id)) client.completeReminder(id)
+    }
+
+    fun deleteReminder(id: String) {
+        if (!firebase.deleteReminder(id)) client.deleteReminder(id)
+    }
 
     fun addNote(title: String, content: String) {
         if (content.isBlank()) return
-        client.createNote(title.trim().ifBlank { content.trim().take(32) }, content.trim())
+        val t = title.trim().ifBlank { content.trim().take(32) }
+        val c = content.trim()
+        if (!firebase.addNote(t, c)) client.createNote(t, c)
     }
 
-    fun deleteNote(id: String) = client.deleteNote(id)
+    fun deleteNote(id: String) {
+        if (!firebase.deleteNote(id)) client.deleteNote(id)
+    }
 
     fun addMemory(fact: String, category: String = "general") {
         if (fact.isBlank()) return
-        client.createMemory(fact.trim(), category.ifBlank { "general" })
+        val f = fact.trim()
+        val cat = category.ifBlank { "general" }
+        if (!firebase.addMemory(f, cat)) client.createMemory(f, cat)
     }
 
-    fun deleteMemory(id: String) = client.deleteMemory(id)
+    fun deleteMemory(id: String) {
+        if (!firebase.deleteMemory(id)) client.deleteMemory(id)
+    }
 
     // --- Settings, Multi-provider Encrypted Vault, Companion & Export/Import ---
 
@@ -1106,7 +1159,52 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
                     pendingBriefingOnConnect = true
                 }
             }
+            "com.raidennyx.jarvis.ACTION_STUDIO" -> {
+                selectTab(NavTab.STUDIO)
+            }
         }
+    }
+
+    fun handleWakeCommand(remainder: String) {
+        selectTab(NavTab.HUD)
+        val clean = remainder.trim()
+        if (clean.isNotBlank()) {
+            sendMessage(clean, source = "wake")
+        } else {
+            viewModelScope.launch {
+                delay(280)
+                toggleMic()
+            }
+        }
+    }
+
+    fun setBgWakeServiceEnabled(enabled: Boolean) {
+        prefs.bgWakeServiceEnabled = enabled
+        if (enabled) {
+            JarvisWakeService.start(getApplication())
+            addActivity("Background wake-word service started", "ok")
+        } else {
+            JarvisWakeService.stop(getApplication())
+            addActivity("Background wake-word service stopped", "info")
+        }
+        _state.update {
+            it.copy(
+                bgWakeServiceEnabled = enabled,
+                feedbackMessage = if (enabled) "Background wake service enabled (${prefs.wakeWord})." else "Background wake service stopped."
+            )
+        }
+    }
+
+    fun firebaseSignInIntent(): Intent? = firebase.buildSignInIntent()
+
+    fun handleFirebaseSignInResult(data: Intent?) {
+        firebase.handleSignInResult(data)
+    }
+
+    fun signOutFirebase() {
+        firebase.signOut()
+        _state.update { it.copy(feedbackMessage = "Signed out of Google / Firebase.") }
+        addActivity("Signed out of Firebase Auth", "info")
     }
 
     fun clearFeedback() {
@@ -1167,17 +1265,19 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
                 val cfg = parseConfig(msg.optJSONObject("config"))
                 val tel = msg.optJSONObject("telemetry")
                 val tasksArr = msg.optJSONObject("status")?.optJSONArray("tasks")
+                val fbSignedIn = firebase.currentUser != null
                 _state.update {
                     it.copy(
                         serverConfig = cfg,
                         telemetry = parseTelemetry(tel?.optJSONObject("system")),
                         timers = parseTimers(tel?.optJSONArray("timers")),
-                        memories = parseMemories(msg.optJSONArray("memories")),
-                        notes = parseNotes(msg.optJSONArray("notes")),
-                        reminders = parseReminders(msg.optJSONArray("reminders")),
+                        memories = if (fbSignedIn) it.memories else parseMemories(msg.optJSONArray("memories")),
+                        notes = if (fbSignedIn) it.notes else parseNotes(msg.optJSONArray("notes")),
+                        reminders = if (fbSignedIn) it.reminders else parseReminders(msg.optJSONArray("reminders")),
                         tasks = parseTasks(tasksArr)
                     )
                 }
+                if (fbSignedIn) client.syncCloudMemories(_state.value.memories)
                 maybeRestoreNextSavedKey(cfg)
             }
             "telemetry" -> {
@@ -1189,11 +1289,12 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             "data_sync" -> {
+                val fbSignedIn = firebase.currentUser != null
                 _state.update { st ->
                     st.copy(
-                        memories = msg.optJSONArray("memories")?.let(::parseMemories) ?: st.memories,
-                        notes = msg.optJSONArray("notes")?.let(::parseNotes) ?: st.notes,
-                        reminders = msg.optJSONArray("reminders")?.let(::parseReminders) ?: st.reminders,
+                        memories = if (fbSignedIn) st.memories else (msg.optJSONArray("memories")?.let(::parseMemories) ?: st.memories),
+                        notes = if (fbSignedIn) st.notes else (msg.optJSONArray("notes")?.let(::parseNotes) ?: st.notes),
+                        reminders = if (fbSignedIn) st.reminders else (msg.optJSONArray("reminders")?.let(::parseReminders) ?: st.reminders),
                         tasks = msg.optJSONArray("tasks")?.let(::parseTasks) ?: st.tasks
                     )
                 }
@@ -1774,6 +1875,7 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        firebase.release()
         liveVoice.stop(sendStop = false)
         voice.release()
         audioPlayback.release()

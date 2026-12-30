@@ -91,6 +91,9 @@ fun SettingsScreen(
     onPairCompanion: () -> Unit,
     onRevokeCompanion: () -> Unit,
     onTestPush: () -> Unit,
+    onToggleBgWakeService: (Boolean) -> Unit,
+    onFirebaseSignIn: () -> Unit,
+    onFirebaseSignOut: () -> Unit,
     onExportSettings: () -> Unit,
     onImportSettings: () -> Unit,
     onOpenUrl: (String) -> Unit,
@@ -385,15 +388,92 @@ fun SettingsScreen(
         }
 
         item {
-            SettingsSectionCard(title = "Notifications & Phase 3 Roadmap", initiallyExpanded = false) {
-                Text(state.pushStatus, style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
-                OutlinedButton(onClick = onTestPush) { Text("Test Alert Notification") }
-                Spacer(Modifier.height(4.dp))
+            SettingsSectionCard(title = "Background Wake Word & Widget", initiallyExpanded = true) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Always-on Wake Service", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                        Text(
+                            "Listens for \"${state.wakeWordInput}\" in the background with an ongoing notification. Pauses automatically while the app is open.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textMuted
+                        )
+                    }
+                    Switch(
+                        checked = state.bgWakeServiceEnabled,
+                        onCheckedChange = onToggleBgWakeService
+                    )
+                }
                 Text(
-                    "Note: Native Google Sign-In (Firebase Auth) and background FCM push notifications require adding google-services.json and registering the Android SHA-1 fingerprint in Firebase Console (Phase 3).",
+                    "Tip: Long-press your home screen → Widgets → J.A.R.V.I.S. for one-tap Speak, Briefing, and Studio buttons.",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.textMuted
                 )
+            }
+        }
+
+        item {
+            SettingsSectionCard(title = "Google Account, Cloud Sync & FCM", initiallyExpanded = true) {
+                if (state.firebaseConfigured) {
+                    if (state.firebaseUserEmail.isNotBlank()) {
+                        Text(
+                            "Signed in: ${state.firebaseUserName.ifBlank { state.firebaseUserEmail }} (${state.firebaseUserEmail})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.ok
+                        )
+                        Text(
+                            "Firestore sync active on jarvis-db (Memories, Notes, Reminders).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textMuted
+                        )
+                        OutlinedButton(onClick = onFirebaseSignOut) { Text("Sign Out") }
+                    } else {
+                        Text(
+                            "Sign in with Google to sync Memories, Notes, and Reminders across devices via Firestore (jarvis-db).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textMuted
+                        )
+                        Button(onClick = onFirebaseSignIn) { Text("Sign in with Google") }
+                    }
+                } else {
+                    Text(
+                        "Firebase drop-in ready — add google-services.json under android-native/app/ and rebuild to activate native Google Sign-In, jarvis-db sync, and FCM push.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.warn
+                    )
+                    Text(
+                        "Project: inspired-superstate-ftpdm · DB: jarvis-db\nPackages: com.raidennyx.jarvis.native (debug), com.raidennyx.jarvis (release)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textMuted
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            clipboard.setText(AnnotatedString(com.raidennyx.jarvis.BuildConfig.DEBUG_SHA1))
+                            onFeedback("Copied Debug SHA-1 fingerprint.")
+                        }) {
+                            Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Debug SHA-1", fontSize = 11.sp)
+                        }
+                        OutlinedButton(onClick = {
+                            clipboard.setText(AnnotatedString(com.raidennyx.jarvis.BuildConfig.RELEASE_SHA1))
+                            onFeedback("Copied Release SHA-1 fingerprint.")
+                        }) {
+                            Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Release SHA-1", fontSize = 11.sp)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(state.pushStatus, style = MaterialTheme.typography.bodySmall, color = palette.textMuted)
+                if (state.fcmTokenPresent) {
+                    Text("FCM token stored securely on device.", style = MaterialTheme.typography.labelSmall, color = palette.ok)
+                }
+                OutlinedButton(onClick = onTestPush) { Text("Test Alert Notification") }
             }
         }
     }

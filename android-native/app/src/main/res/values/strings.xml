@@ -4,4 +4,9 @@
     <string name="shortcut_talk_long">Talk to Jarvis</string>
     <string name="shortcut_briefing">Briefing</string>
     <string name="shortcut_briefing_long">Daily Briefing</string>
+    <string name="widget_title">J.A.R.V.I.S.</string>
+    <string name="widget_speak">Speak</string>
+    <string name="widget_briefing">Briefing</string>
+    <string name="widget_studio">Studio</string>
+    <string name="widget_description">Quick launch for voice input, daily briefing, and Lyria 4 Music Studio.</string>
 </resources>

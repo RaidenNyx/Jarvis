@@ -56,6 +56,14 @@ class SecurePrefs(context: Context) {
         get() = prefs.getBoolean(KEY_WAKE_ENABLED, false)
         set(value) = prefs.edit().putBoolean(KEY_WAKE_ENABLED, value).apply()
 
+    var bgWakeServiceEnabled: Boolean
+        get() = prefs.getBoolean(KEY_BG_WAKE_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_BG_WAKE_ENABLED, value).apply()
+
+    var fcmToken: String
+        get() = prefs.getString(KEY_FCM_TOKEN, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_FCM_TOKEN, value.trim()).apply()
+
     var autoListen: Boolean
         get() = prefs.getBoolean(KEY_AUTO_LISTEN, false)
         set(value) = prefs.edit().putBoolean(KEY_AUTO_LISTEN, value).apply()
@@ -230,6 +238,8 @@ class SecurePrefs(context: Context) {
         private const val KEY_USER_CITY = "user_city"
         private const val KEY_WAKE_WORD = "wake_word"
         private const val KEY_WAKE_ENABLED = "wake_enabled"
+        private const val KEY_BG_WAKE_ENABLED = "bg_wake_enabled"
+        private const val KEY_FCM_TOKEN = "fcm_token"
         private const val KEY_AUTO_LISTEN = "auto_listen"
         private const val KEY_VOICE_LANG = "voice_language"
         private const val KEY_VOICE_PRESET = "voice_preset"

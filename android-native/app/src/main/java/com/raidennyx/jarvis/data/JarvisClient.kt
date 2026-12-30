@@ -236,6 +236,14 @@ class JarvisClient(
     fun deleteMemory(id: String): Boolean =
         send(JSONObject().put("type", "delete_memory").put("id", id))
 
+    fun syncCloudMemories(items: List<MemoryItem>): Boolean {
+        val arr = JSONArray()
+        items.forEach { m ->
+            arr.put(JSONObject().put("id", m.id).put("fact", m.fact).put("category", m.category))
+        }
+        return send(JSONObject().put("type", "sync_cloud_memories").put("memories", arr))
+    }
+
     suspend fun checkHealth(): Result<JSONObject> = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder().url("${baseUrl()}/api/health").get().build()

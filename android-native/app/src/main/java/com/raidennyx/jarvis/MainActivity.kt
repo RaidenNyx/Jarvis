@@ -23,6 +23,8 @@ import com.raidennyx.jarvis.ui.HudViewModel
 import com.raidennyx.jarvis.ui.MainScreen
 import com.raidennyx.jarvis.ui.theme.JarvisTheme
 import com.raidennyx.jarvis.util.TextFormatters
+import com.raidennyx.jarvis.voice.JarvisWakeService
+import com.raidennyx.jarvis.widget.JarvisVoiceWidget
 
 class MainActivity : ComponentActivity() {
     private val viewModel: HudViewModel by viewModels()
@@ -34,13 +36,17 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state by viewModel.state.collectAsState()
-            var pendingVoiceAction by remember { mutableStateOf("ptt") } // ptt | live
+            var pendingMicAction by remember { mutableStateOf("ptt") } // ptt | live | bg_wake
 
             val micLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission()
             ) { granted ->
                 if (granted) {
-                    if (pendingVoiceAction == "live") viewModel.toggleLiveVoice() else viewModel.toggleMic()
+                    when (pendingMicAction) {
+                        "live" -> viewModel.toggleLiveVoice()
+                        "bg_wake" -> viewModel.setBgWakeServiceEnabled(true)
+                        else -> viewModel.toggleMic()
+                    }
                 } else {
                     viewModel.onMicPermissionDenied()
                 }
@@ -48,7 +54,13 @@ class MainActivity : ComponentActivity() {
 
             val notifLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission()
-            ) { /* optional permission; UI continues smoothly either way */ }
+            ) { /* optional permission */ }
+
+            val googleSignInLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.StartActivityForResult()
+            ) { result ->
+                viewModel.handleFirebaseSignInResult(result.data)
+            }
 
             val filePickerLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.GetMultipleContents()
@@ -103,7 +115,7 @@ class MainActivity : ComponentActivity() {
                 if (hasMic) {
                     block()
                 } else {
-                    pendingVoiceAction = action
+                    pendingMicAction = action
                     micLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
             }
@@ -154,6 +166,17 @@ class MainActivity : ComponentActivity() {
                     onPairCompanion = viewModel::pairCompanion,
                     onRevokeCompanion = viewModel::revokeCompanion,
                     onTestPush = viewModel::testPushNotification,
+                    onToggleBgWakeService = { enable ->
+                        if (enable) {
+                            ensureMicThen("bg_wake") { viewModel.setBgWakeServiceEnabled(true) }
+                        } else {
+                            viewModel.setBgWakeServiceEnabled(false)
+                        }
+                    },
+                    onFirebaseSignIn = {
+                        viewModel.firebaseSignInIntent()?.let { googleSignInLauncher.launch(it) }
+                    },
+                    onFirebaseSignOut = viewModel::signOutFirebase,
                     onExportSettings = { exportSettingsLauncher.launch("jarvis-settings.json") },
                     onImportSettings = { importSettingsLauncher.launch(arrayOf("application/json", "*/*")) },
                     onOpenUrl = ::openExternalSafely,
@@ -162,6 +185,16 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        JarvisWakeService.notifyForegroundChanged(this, inForeground = true)
+    }
+
+    override fun onStop() {
+        JarvisWakeService.notifyForegroundChanged(this, inForeground = false)
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -190,8 +223,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            "com.raidennyx.jarvis.ACTION_LISTEN",
-            "com.raidennyx.jarvis.ACTION_BRIEFING" -> {
+            JarvisWakeService.ACTION_WAKE_COMMAND -> {
+                val cmd = intent.getStringExtra(JarvisWakeService.EXTRA_WAKE_COMMAND).orEmpty()
+                viewModel.handleWakeCommand(cmd)
+            }
+            JarvisVoiceWidget.ACTION_LISTEN,
+            JarvisVoiceWidget.ACTION_BRIEFING,
+            JarvisVoiceWidget.ACTION_STUDIO -> {
                 viewModel.handleShortcutAction(intent.action)
             }
         }
