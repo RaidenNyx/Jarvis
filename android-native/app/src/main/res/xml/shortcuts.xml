@@ -1,0 +1,24 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="talk"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_talk"
+        android:shortcutLongLabel="@string/shortcut_talk_long">
+        <intent
+            android:action="com.raidennyx.jarvis.ACTION_LISTEN"
+            android:targetPackage="com.raidennyx.jarvis.native"
+            android:targetClass="com.raidennyx.jarvis.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="briefing"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_briefing"
+        android:shortcutLongLabel="@string/shortcut_briefing_long">
+        <intent
+            android:action="com.raidennyx.jarvis.ACTION_BRIEFING"
+            android:targetPackage="com.raidennyx.jarvis.native"
+            android:targetClass="com.raidennyx.jarvis.MainActivity" />
+    </shortcut>
+</shortcuts>

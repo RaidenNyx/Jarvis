@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">J.A.R.V.I.S.</string>
+    <string name="shortcut_talk">Speak</string>
+    <string name="shortcut_talk_long">Talk to Jarvis</string>
+    <string name="shortcut_briefing">Briefing</string>
+    <string name="shortcut_briefing_long">Daily Briefing</string>
 </resources>

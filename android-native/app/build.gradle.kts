@@ -23,8 +23,8 @@ android {
         applicationId = "com.raidennyx.jarvis"
         minSdk = 26
         targetSdk = 35
-        versionCode = 101
-        versionName = "2.0.0-alpha1"
+        versionCode = 102
+        versionName = "2.0.0-alpha2"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -93,4 +93,6 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("io.coil-kt:coil-compose:2.6.0")
 }
