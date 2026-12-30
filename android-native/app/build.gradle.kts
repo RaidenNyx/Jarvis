@@ -28,8 +28,8 @@ android {
         applicationId = "com.raidennyx.jarvis"
         minSdk = 26
         targetSdk = 35
-        versionCode = 106
-        versionName = "2.0.0-alpha6"
+        versionCode = 107
+        versionName = "2.0.0-alpha7"
 
         buildConfigField("boolean", "HAS_GOOGLE_SERVICES", hasGoogleServices.toString())
         buildConfigField(

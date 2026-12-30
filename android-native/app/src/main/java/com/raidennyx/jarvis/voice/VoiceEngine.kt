@@ -333,8 +333,8 @@ class VoiceEngine(
     private fun cleanForSpeech(text: String): String =
         text
             .replace(Regex("""```[\s\S]*?```"""), " code snippet ")
-            .replace(Regex("""!\[[^\]]*]\([^)]+\)"""), "")
-            .replace(Regex("""\[([^\]]+)]\([^)]+\)"""), "$1")
+            .replace(Regex("""!\[[^\]]*\]\([^)]+\)"""), "")
+            .replace(Regex("""\[([^\]]+)\]\([^)]+\)"""), "$1")
             .replace(Regex("""[*_`#~]+"""), "")
             .replace(Regex("""https?://\S+"""), "")
             .replace(Regex("""\s+"""), " ")

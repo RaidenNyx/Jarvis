@@ -5,11 +5,11 @@ import java.util.Locale
 
 object TextFormatters {
 
-    private val mdImageRegex = Regex("""!\[([^\]]*)]\((https://[^)\s]+)\)""")
-    private val displayLatexRegex = Regex("""\$\$([\s\S]*?)\$\$|\\\[([\s\S]*?)]""")
+    private val mdImageRegex = Regex("""!\[([^\]]*)\]\((https://[^)\s]+)\)""")
+    private val displayLatexRegex = Regex("""\$\$([\s\S]*?)\$\$|\\\[([\s\S]*?)\]""")
     private val inlineLatexRegex = Regex("""\\\(([\s\S]*?)\)|\$([^$\n]{1,120})\$""")
-    private val fracRegex = Regex("""\\frac\{([^{}]+)}\{([^{}]+)}""")
-    private val sqrtRegex = Regex("""\\sqrt\{([^{}]+)}""")
+    private val fracRegex = Regex("""\\frac\{([^{}]+)\}\{([^{}]+)\}""")
+    private val sqrtRegex = Regex("""\\sqrt\{([^{}]+)\}""")
     private val safeSchemePrefixes = listOf(
         "https://",
         "spotify:",
@@ -60,8 +60,8 @@ object TextFormatters {
             .replace("\\infty", "∞")
             .replace("\\left", "")
             .replace("\\right", "")
-            .replace(Regex("""\\text\{([^{}]*)}"""), "$1")
-            .replace(Regex("""\\mathrm\{([^{}]*)}"""), "$1")
+            .replace(Regex("""\\text\{([^{}]*)\}"""), "$1")
+            .replace(Regex("""\\mathrm\{([^{}]*)\}"""), "$1")
             .replace(Regex("""\\[a-zA-Z]+"""), "")
             .replace("{", "")
             .replace("}", "")
