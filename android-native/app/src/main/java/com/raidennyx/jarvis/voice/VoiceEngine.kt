@@ -59,39 +59,43 @@ class VoiceEngine(
     }
 
     private fun initTts() {
-        tts = TextToSpeech(context.applicationContext) { status ->
-            ttsReady = status == TextToSpeech.SUCCESS
-            if (ttsReady) {
-                tts?.language = activeLocale
-                tts?.setSpeechRate(speechRate)
-                tts?.setPitch(speechPitch)
-                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) {
-                        mainHandler.post { onSpeakingChanged(true) }
-                    }
+        runCatching {
+            tts = TextToSpeech(context.applicationContext) { status ->
+                ttsReady = status == TextToSpeech.SUCCESS
+                if (ttsReady) {
+                    runCatching {
+                        tts?.language = activeLocale
+                        tts?.setSpeechRate(speechRate)
+                        tts?.setPitch(speechPitch)
+                        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                            override fun onStart(utteranceId: String?) {
+                                mainHandler.post { onSpeakingChanged(true) }
+                            }
 
-                    override fun onDone(utteranceId: String?) {
-                        mainHandler.post {
-                            onSpeakingChanged(false)
-                            onSpeechDone()
-                        }
-                    }
+                            override fun onDone(utteranceId: String?) {
+                                mainHandler.post {
+                                    onSpeakingChanged(false)
+                                    onSpeechDone()
+                                }
+                            }
 
-                    @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) {
-                        mainHandler.post {
-                            onSpeakingChanged(false)
-                            onSpeechDone()
-                        }
-                    }
+                            @Deprecated("Deprecated in Java")
+                            override fun onError(utteranceId: String?) {
+                                mainHandler.post {
+                                    onSpeakingChanged(false)
+                                    onSpeechDone()
+                                }
+                            }
 
-                    override fun onError(utteranceId: String?, errorCode: Int) {
-                        mainHandler.post {
-                            onSpeakingChanged(false)
-                            onSpeechDone()
-                        }
+                            override fun onError(utteranceId: String?, errorCode: Int) {
+                                mainHandler.post {
+                                    onSpeakingChanged(false)
+                                    onSpeechDone()
+                                }
+                            }
+                        })
                     }
-                })
+                }
             }
         }
     }

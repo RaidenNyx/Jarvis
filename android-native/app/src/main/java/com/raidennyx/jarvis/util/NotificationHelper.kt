@@ -26,7 +26,7 @@ class NotificationHelper(private val context: Context) {
     }
 
     private fun createChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        runCatching {
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Jarvis Timers & Reminders",
@@ -71,10 +71,14 @@ class NotificationHelper(private val context: Context) {
             .setAutoCancel(true)
             .setContentIntent(pi)
             .build()
-        return runCatching {
+        return try {
             NotificationManagerCompat.from(context).notify(nextId.getAndIncrement(), notification)
             true
-        }.getOrDefault(false)
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
     }
 
     companion object {

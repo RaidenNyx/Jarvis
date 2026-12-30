@@ -145,6 +145,7 @@ fun VoiceOrb(
     ) {
         Canvas(modifier = Modifier.size(size)) {
             val r = this.size.minDimension / 2f
+            if (r <= 1f) return@Canvas
             val center = Offset(this.size.width / 2f, this.size.height / 2f)
 
             drawCircle(

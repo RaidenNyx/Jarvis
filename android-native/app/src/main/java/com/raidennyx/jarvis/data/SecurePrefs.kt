@@ -27,7 +27,7 @@ class SecurePrefs(context: Context) {
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             context.getSharedPreferences("jarvis_fallback_prefs", Context.MODE_PRIVATE)
         }
     }
