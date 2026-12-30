@@ -22,6 +22,7 @@ coverage/
 *.tsbuildinfo
 .DS_Store
 android/
+android-native/
 *.apk
 !jarvis/web/downloads/*.apk
 *.aab
