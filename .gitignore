@@ -26,3 +26,5 @@ android-native/.gradle/
 android-native/build/
 android-native/app/build/
 android-native/local.properties
+!android-native/app/src/main/java/com/raidennyx/jarvis/data/
+!android-native/app/src/main/java/com/raidennyx/jarvis/data/*.kt
