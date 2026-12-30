@@ -41,15 +41,49 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        activeActivityRef = java.lang.ref.WeakReference(this)
 
-        // Surface any crash persisted from a previous launch (e.g. ContentProvider/background thread)
+        // Surface any crash persisted from a previous launch (e.g. background thread)
         val previousCrash = JarvisApplication.readSavedCrash(this)
         if (!previousCrash.isNullOrBlank()) {
             showInlineCrashScreen(previousCrash, allowRetry = true)
             return
         }
 
+        installMainLoopCrashTrap()
         launchNormalUi()
+    }
+
+    private fun installMainLoopCrashTrap() {
+        if (mainLoopTrapInstalled) return
+        mainLoopTrapInstalled = true
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            while (true) {
+                try {
+                    android.os.Looper.loop()
+                } catch (t: Throwable) {
+                    val act = activeActivityRef?.get()
+                    val report = JarvisApplication.formatThrowable("main-looper", t)
+                    runCatching { android.util.Log.e("JARVIS_CRASH", report) }
+                    if (act != null) {
+                        runCatching {
+                            java.io.File(act.filesDir, JarvisApplication.CRASH_FILE_NAME).writeText(report, Charsets.UTF_8)
+                        }
+                        runCatching {
+                            act.showInlineCrashScreen(report, allowRetry = true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    companion object {
+        @Volatile
+        private var mainLoopTrapInstalled = false
+
+        @Volatile
+        private var activeActivityRef: java.lang.ref.WeakReference<MainActivity>? = null
     }
 
     private fun launchNormalUi() {

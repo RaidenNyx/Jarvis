@@ -33,8 +33,14 @@ class JarvisApplication : Application() {
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             val report = formatThrowable(thread.name, throwable)
+            runCatching { android.util.Log.e("JARVIS_CRASH", report) }
             runCatching {
                 File(ctx.filesDir, CRASH_FILE_NAME).writeText(report, Charsets.UTF_8)
+            }
+            runCatching {
+                ctx.getExternalFilesDir(null)?.let { ext ->
+                    File(ext, "jarvis_crash.txt").writeText(report, Charsets.UTF_8)
+                }
             }
             runCatching {
                 ctx.getSharedPreferences(CRASH_PREFS, Context.MODE_PRIVATE)
@@ -54,6 +60,8 @@ class JarvisApplication : Application() {
             if (!launched && prev != null) {
                 prev.uncaughtException(thread, throwable)
             } else {
+                // Allow Binder IPC for CrashActivity launch to complete before terminating
+                runCatching { Thread.sleep(250) }
                 android.os.Process.killProcess(android.os.Process.myPid())
                 exitProcess(10)
             }

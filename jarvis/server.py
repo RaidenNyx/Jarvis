@@ -805,7 +805,7 @@ def create_app(
             target,
             media_type="application/vnd.android.package-archive",
             filename=filename,
-            headers={"Cache-Control": "public, max-age=3600"},
+            headers={"Cache-Control": "no-cache, must-revalidate"},
         )
 
     async def firebase_config(_request: Request) -> JSONResponse:
