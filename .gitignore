@@ -12,6 +12,7 @@ data/
 .DS_Store
 vendor/
 firebase-applet-config.json
+android-native/app/google-services.json
 .firebaserc
 *.keystore
 *.jks
