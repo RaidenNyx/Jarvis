@@ -141,6 +141,8 @@ async def _bridge_live_session(websocket: WebSocket, live_sess: Any, types_mod: 
         ),
     )
 
+    _MAX_PCM_B64_LEN = 350_000  # ~256 KB raw PCM16 per WebSocket message
+
     async def _client_to_gemini() -> None:
         while True:
             raw = await websocket.receive_text()
@@ -148,16 +150,23 @@ async def _bridge_live_session(websocket: WebSocket, live_sess: Any, types_mod: 
                 msg = json.loads(raw)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(msg, dict):
+                continue
             mtype = str(msg.get("type") or "")
             if mtype == "audio":
                 b64 = str(msg.get("data") or "")
-                if not b64:
+                if not b64 or len(b64) > _MAX_PCM_B64_LEN:
                     continue
                 try:
-                    pcm_bytes = base64.b64decode(b64)
+                    pcm_bytes = base64.b64decode(b64, validate=False)
                 except Exception:
                     continue
-                rate = int(msg.get("sample_rate") or 16000)
+                if not pcm_bytes or len(pcm_bytes) > 262_144:
+                    continue
+                try:
+                    rate = int(msg.get("sample_rate") or 16000)
+                except (TypeError, ValueError):
+                    rate = 16000
                 rate = 16000 if rate < 8000 or rate > 48000 else rate
                 await live_sess.send_realtime_input(
                     audio=types_mod.Blob(data=pcm_bytes, mime_type=f"audio/pcm;rate={rate}"),
@@ -215,8 +224,8 @@ async def _bridge_live_session(websocket: WebSocket, live_sess: Any, types_mod: 
                         )
             interaction_status = getattr(sc, "interaction_status", None)
             turn_complete = bool(getattr(sc, "turn_complete", False))
-            if turn_complete:
-                payload: dict[str, Any] = {"type": "turn_complete"}
+            if turn_complete or interaction_status:
+                payload: dict[str, Any] = {"type": "turn_complete" if turn_complete else "interaction_status"}
                 if interaction_status:
                     payload["interaction_status"] = str(interaction_status)
                 await websocket.send_text(json.dumps(payload))

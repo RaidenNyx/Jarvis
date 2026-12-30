@@ -2668,8 +2668,8 @@
             state.lastKeySyncAt = 0;
             addActivity(`Restored saved ${meta?.syncLlmProv ? `${meta.syncLlmProv} ` : ""}API key on server.`, "evt-ok");
             applyConfigUI(msg.config);
+            syncSavedDeviceKeysIfMissing(msg.config);
           } else {
-            state.lastKeySyncAt = Date.now();
             if (meta?.syncLlmProv && meta?.syncLlmSig) {
               state.failedSilentSyncLlmMap = state.failedSilentSyncLlmMap || {};
               state.failedSilentSyncLlmMap[meta.syncLlmProv] = meta.syncLlmSig;
@@ -2677,6 +2677,9 @@
             if (meta?.syncTavilySig) state.failedSilentSyncTavily = meta.syncTavilySig;
             addActivity(`Saved API key restore skipped: ${msg.error || "invalid config"}`, "evt-warn");
             updateKeyStatusHints(state.config);
+            // Retry immediately if a different non-failed saved key (e.g. Gemini) still needs restoring.
+            state.lastKeySyncAt = 0;
+            syncSavedDeviceKeysIfMissing(state.config);
           }
           break;
         }
@@ -6833,6 +6836,7 @@
   }
 
   window.JarvisStudioBlobFallback = (trackId) => getStudioBlobUrl(trackId);
+  window.JarvisStudioDownloadFallback = (track) => downloadStudioTrack(track);
 
   async function cacheGeneratedTrackFromServer(rawTrack, preloadedBlob = null) {
     const tr = compactGeneratedTrack(rawTrack);

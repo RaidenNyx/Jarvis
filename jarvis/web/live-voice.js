@@ -1,4 +1,4 @@
-/* Bidirectional Gemini Live Voice client (PCM16 16kHz mic -> /ws/live -> 24kHz audio playback + barge-in). */
+/* Bidirectional Gemini Live Voice client (AudioWorklet PCM16 mic -> /ws/live -> 24kHz audio playback + barge-in). */
 (() => {
   "use strict";
 
@@ -10,6 +10,7 @@
   let micStream = null;
   let inCtx = null;
   let outCtx = null;
+  let workletNode = null;
   let processor = null;
   let sourceNode = null;
   let nextPlayTime = 0;
@@ -20,25 +21,41 @@
     onError: () => {},
   };
 
-  function floatToPcm16Base64(floatSamples, inRate) {
+  function pcm16BytesToBase64(bytes) {
+    const chunk = 0x8000;
+    const parts = [];
+    for (let i = 0; i < bytes.length; i += chunk) {
+      parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunk)));
+    }
+    return btoa(parts.join(""));
+  }
+
+  function floatToPcm16Packet(floatSamples, inRate) {
     let samples = floatSamples;
-    if (inRate !== INPUT_RATE && inRate > INPUT_RATE) {
-      const ratio = inRate / INPUT_RATE;
+    let outRate = inRate || INPUT_RATE;
+    if (outRate > INPUT_RATE) {
+      const ratio = outRate / INPUT_RATE;
       const outLen = Math.floor(floatSamples.length / ratio);
-      samples = new Float32Array(outLen);
+      const averaged = new Float32Array(outLen);
       for (let i = 0; i < outLen; i++) {
-        samples[i] = floatSamples[Math.floor(i * ratio)];
+        const start = Math.floor(i * ratio);
+        const end = Math.min(floatSamples.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+        let sum = 0;
+        for (let j = start; j < end; j++) sum += floatSamples[j];
+        averaged[i] = sum / (end - start);
       }
+      samples = averaged;
+      outRate = INPUT_RATE;
     }
     const pcm = new Int16Array(samples.length);
     for (let i = 0; i < samples.length; i++) {
       const s = Math.max(-1, Math.min(1, samples[i]));
       pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
     }
-    const bytes = new Uint8Array(pcm.buffer);
-    let bin = "";
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin);
+    return {
+      data: pcm16BytesToBase64(new Uint8Array(pcm.buffer)),
+      sampleRate: Math.max(8000, Math.min(48000, Math.round(outRate))),
+    };
   }
 
   function stopScheduledPlayback() {
@@ -90,8 +107,15 @@
     callbacks.onState("speaking", "Gemini Live speaking — interrupt anytime");
   }
 
-  function cleanupAudioAndSocket() {
+  function cleanupAudioAndSocket({ sendStop = true } = {}) {
     stopScheduledPlayback();
+    if (workletNode) {
+      try {
+        workletNode.port.onmessage = null;
+        workletNode.disconnect();
+      } catch {}
+      workletNode = null;
+    }
     if (processor) {
       try { processor.disconnect(); } catch {}
       processor.onaudioprocess = null;
@@ -111,11 +135,16 @@
       inCtx.close().catch(() => {});
       inCtx = null;
     }
+    if (outCtx) {
+      outCtx.close().catch(() => {});
+      outCtx = null;
+      nextPlayTime = 0;
+    }
     if (ws) {
       const old = ws;
       ws = null;
       try {
-        if (old.readyState === WebSocket.OPEN) old.send(JSON.stringify({ type: "stop" }));
+        if (sendStop && old.readyState === WebSocket.OPEN) old.send(JSON.stringify({ type: "stop" }));
         old.close();
       } catch {}
     }
@@ -174,16 +203,16 @@
         callbacks.onTranscript("assistant", msg.text);
       } else if (msg.type === "status" && msg.message) {
         callbacks.onState("listening", String(msg.message));
-      } else if (msg.type === "turn_complete") {
+      } else if (msg.type === "turn_complete" || msg.type === "interaction_status") {
         if (msg.interaction_status === "IN_PROGRESS") {
           callbacks.onState("thinking", "Thinking…");
-        } else if (!playingSources.length && active) {
+        } else if (msg.type === "turn_complete" && !playingSources.length && active) {
           callbacks.onState("listening", "Live active — speak anytime");
         }
       } else if (msg.type === "error") {
         receivedError = true;
         callbacks.onError(msg.message || "Gemini Live voice error.");
-        stop();
+        stop({ sendStop: false });
       }
     };
 
@@ -196,7 +225,7 @@
 
     socket.onclose = (evt) => {
       if (active) {
-        cleanupAudioAndSocket();
+        cleanupAudioAndSocket({ sendStop: false });
         if (!ready && !receivedError && evt?.reason) {
           callbacks.onError(`Live session closed: ${evt.reason}`);
         }
@@ -207,26 +236,53 @@
     return true;
   }
 
-  function beginMicCapture(socket) {
+  async function beginMicCapture(socket) {
     if (!micStream || !active) return;
     inCtx = new (window.AudioContext || window.webkitAudioContext)();
-    if (inCtx.state === "suspended") inCtx.resume().catch(() => {});
+    if (inCtx.state === "suspended") await inCtx.resume().catch(() => {});
+    if (!active || !micStream || !inCtx) return;
     sourceNode = inCtx.createMediaStreamSource(micStream);
+
+    if (inCtx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
+      try {
+        await inCtx.audioWorklet.addModule("/static/live-worklet.js?v=1");
+        if (!active || !inCtx || !sourceNode) return;
+        const node = new AudioWorkletNode(inCtx, "jarvis-pcm-capture", {
+          numberOfInputs: 1,
+          numberOfOutputs: 0,
+        });
+        node.port.onmessage = (ev) => {
+          if (!active || !socket || socket.readyState !== WebSocket.OPEN) return;
+          const pcm = ev.data?.pcm;
+          if (!pcm || !pcm.length) return;
+          const sr = Math.max(8000, Math.min(48000, Math.round(Number(ev.data.sampleRate) || INPUT_RATE)));
+          const b64 = pcm16BytesToBase64(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+          socket.send(JSON.stringify({ type: "audio", data: b64, sample_rate: sr }));
+        };
+        workletNode = node;
+        sourceNode.connect(node);
+        return;
+      } catch {
+        // Fall back to ScriptProcessorNode below if AudioWorklet fails to load.
+      }
+    }
+
+    if (!active || !inCtx || !sourceNode) return;
     processor = inCtx.createScriptProcessor(2048, 1, 1);
     const inRate = inCtx.sampleRate || 48000;
     processor.onaudioprocess = (ev) => {
       if (!active || !socket || socket.readyState !== WebSocket.OPEN) return;
       const input = ev.inputBuffer.getChannelData(0);
-      const b64 = floatToPcm16Base64(input, inRate);
-      socket.send(JSON.stringify({ type: "audio", data: b64, sample_rate: INPUT_RATE }));
+      const pkt = floatToPcm16Packet(input, inRate);
+      socket.send(JSON.stringify({ type: "audio", data: pkt.data, sample_rate: pkt.sampleRate }));
     };
     sourceNode.connect(processor);
     processor.connect(inCtx.destination);
   }
 
-  function stop() {
+  function stop({ sendStop = true } = {}) {
     if (!active && !ws) return;
-    cleanupAudioAndSocket();
+    cleanupAudioAndSocket({ sendStop });
     callbacks.onState("idle", "");
   }
 

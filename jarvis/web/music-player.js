@@ -366,20 +366,10 @@
     target.appendChild(player);
 
     if (wasYtActive && curTrack?.id) {
-      playYouTubeTrack(curTrack);
-      if (resumeSec > 1) {
-        const seekWhenReady = () => {
-          if (playerState.ytPlayerReady && playerState.ytPlayer?.seekTo) {
-            try {
-              playerState.ytPlayer.seekTo(resumeSec, true);
-              if (!wasPlaying) playerState.ytPlayer.pauseVideo?.();
-            } catch {
-              // ignore
-            }
-          }
-        };
-        setTimeout(seekWhenReady, 600);
-      }
+      playYouTubeTrack(curTrack, undefined, {
+        resumeSec: resumeSec > 1 ? resumeSec : 0,
+        autoPlay: wasPlaying,
+      });
     } else if (wasSpEmbed) {
       setStatus("PAUSED");
       setNotice("Player moved — tap play inside Spotify to resume.");
@@ -849,11 +839,13 @@
     }
   }
 
-  function playYouTubeTrack(track, reqSeq = ++playRequestSeq) {
+  function playYouTubeTrack(track, reqSeq = ++playRequestSeq, { resumeSec = 0, autoPlay = true } = {}) {
     if (!track || !track.id) return;
     clearYtRetry();
     playerState.ytFailedId = null;
     playerState.ytPendingId = track.id;
+    playerState.ytPendingResumeSec = resumeSec > 1 ? resumeSec : 0;
+    playerState.ytPendingAutoPlay = autoPlay !== false;
     playerState.isPlaying = false;
     stopSpotifyPlayback();
     stopGeneratedPlayback();
@@ -881,7 +873,8 @@
           width: "100%",
           videoId: target.id,
           playerVars: {
-            autoplay: 1,
+            autoplay: playerState.ytPendingAutoPlay ? 1 : 0,
+            start: playerState.ytPendingResumeSec > 1 ? Math.floor(playerState.ytPendingResumeSec) : undefined,
             playsinline: 1,
             rel: 0,
             modestbranding: 1,
@@ -894,7 +887,11 @@
               if (playerState.isMuted || playerState.volume === 0) e.target.mute?.();
               else e.target.unMute?.();
               const pendingId = playerState.ytPendingId;
+              const pendingResume = Number(playerState.ytPendingResumeSec) || 0;
+              const shouldAutoPlay = playerState.ytPendingAutoPlay !== false;
               playerState.ytPendingId = null;
+              playerState.ytPendingResumeSec = 0;
+              playerState.ytPendingAutoPlay = true;
               if (playerState.activeSource !== "youtube" || !pendingId) {
                 try {
                   e.target.stopVideo?.();
@@ -905,9 +902,16 @@
               }
               pauseOtherVideo();
               if (pendingId !== initialVideoId && typeof e.target.loadVideoById === "function") {
-                e.target.loadVideoById(pendingId);
+                e.target.loadVideoById({ videoId: pendingId, startSeconds: pendingResume > 1 ? pendingResume : 0 });
+              } else if (pendingResume > 1 && typeof e.target.seekTo === "function") {
+                try {
+                  e.target.seekTo(pendingResume, true);
+                } catch {
+                  // ignore
+                }
               }
-              e.target.playVideo?.();
+              if (shouldAutoPlay) e.target.playVideo?.();
+              else e.target.pauseVideo?.();
             },
             onStateChange: (e) => {
               if (playerState.activeSource !== "youtube") return;
@@ -2340,11 +2344,24 @@
     const closeBtn = $("btn-music-close");
     const lyrBtn = $("btn-music-lyrics");
     const remixBtn = $("btn-music-remix");
+    const dlBtn = $("btn-music-download");
     const spBtn = $("btn-spotify-connect");
     const spCopy = $("btn-copy-spotify-uri");
     const srcSel = $("cfg-music-source");
     const spInput = $("cfg-spotify-client-id");
 
+    if (dlBtn) {
+      dlBtn.addEventListener("click", (e) => {
+        if (
+          playerState.activeSource === "generated" &&
+          playerState.genCurrentTrack &&
+          typeof window.JarvisStudioDownloadFallback === "function"
+        ) {
+          e.preventDefault();
+          window.JarvisStudioDownloadFallback(playerState.genCurrentTrack);
+        }
+      });
+    }
     if (playBtn) playBtn.addEventListener("click", togglePlayPause);
     if (prevBtn) prevBtn.addEventListener("click", playPrev);
     if (nextBtn) nextBtn.addEventListener("click", playNext);

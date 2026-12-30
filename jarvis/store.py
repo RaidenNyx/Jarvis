@@ -707,12 +707,19 @@ class JarvisStore:
                     tmp_path = None
                 except OSError as exc:
                     _log.warning("Failed to write music track %s: %s", track_id, exc)
+                    raise
                 finally:
                     if tmp_path is not None:
                         try:
                             os.unlink(tmp_path)
                         except OSError:
                             pass
+                # Clean up stale alternate-format file if this track ID switched mp3 <-> wav.
+                alt_ext = "mp3" if ext == "wav" else "wav"
+                try:
+                    self._safe_music_path(track_id, alt_ext).unlink(missing_ok=True)
+                except (OSError, ValueError):
+                    pass
             if self._use_sqlite:
                 with self._connect() as conn:
                     conn.execute(
