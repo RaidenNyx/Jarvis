@@ -1234,6 +1234,87 @@ def create_app(
                 new_sid,
             )
 
+    _kokoro_themes_cache: dict[int, tuple[float, dict[str, Any]]] = {}
+
+    async def kokoro_themes_api(request: Request) -> Response:
+        origin = request.headers.get("origin", "")
+        allowed_origin = origin if origin in ("https://raidennyx.github.io", "https://jarvis-hud.cloud.run") else "https://raidennyx.github.io"
+        cors_headers = {
+            "Access-Control-Allow-Origin": allowed_origin,
+            "Access-Control-Allow-Methods": "GET, OPTIONS",
+            "Access-Control-Allow-Headers": "Content-Type",
+            "Cache-Control": "public, max-age=86400",
+        }
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=cors_headers)
+
+        try:
+            id_mal = int(request.path_params.get("id_mal") or 0)
+        except ValueError:
+            id_mal = 0
+        if id_mal <= 0:
+            return JSONResponse({"error": "Invalid id_mal"}, status_code=400, headers=cors_headers)
+
+        now = time.time()
+        cached = _kokoro_themes_cache.get(id_mal)
+        if cached and now - cached[0] < 7 * 86400:
+            return JSONResponse(cached[1], headers=cors_headers)
+
+        openings: list[str] = []
+        endings: list[str] = []
+        source = "none"
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+            # 1) AnimeThemes API (server-side, avoids browser CORS)
+            try:
+                at_url = (
+                    "https://api.animethemes.moe/anime"
+                    f"?filter[has]=resources&filter[site]=MyAnimeList&filter[external_id]={id_mal}"
+                    "&include=animethemes.song.artists"
+                )
+                r = await client.get(at_url, headers={"Accept": "application/json", "User-Agent": "JarvisKokoroProxy/1.0"})
+                if r.status_code == 200:
+                    j = r.json()
+                    items = ((j.get("anime") or [{}])[0]).get("animethemes") or []
+                    for it in items:
+                        song = it.get("song") or {}
+                        title = str(song.get("title") or "").strip()
+                        if not title:
+                            continue
+                        artists = [str(a.get("name") or "").strip() for a in (song.get("artists") or []) if a.get("name")]
+                        label = f'"{title}" by {", ".join(artists)}' if artists else f'"{title}"'
+                        t = str(it.get("type") or "").upper()
+                        if t == "OP":
+                            openings.append(label)
+                        elif t == "ED":
+                            endings.append(label)
+                    if openings or endings:
+                        source = "animethemes"
+            except Exception as exc:
+                logger.debug("AnimeThemes proxy fallback for %s: %s", id_mal, exc)
+
+            # 2) Jikan fallback
+            if not openings and not endings:
+                try:
+                    rj = await client.get(
+                        f"https://api.jikan.moe/v4/anime/{id_mal}/themes",
+                        headers={"Accept": "application/json", "User-Agent": "JarvisKokoroProxy/1.0"},
+                    )
+                    if rj.status_code == 200:
+                        data = (rj.json() or {}).get("data") or {}
+                        openings = [str(x) for x in (data.get("openings") or []) if x]
+                        endings = [str(x) for x in (data.get("endings") or []) if x]
+                        if openings or endings:
+                            source = "jikan"
+                except Exception as exc:
+                    logger.debug("Jikan proxy failed for %s: %s", id_mal, exc)
+
+        if not openings and not endings:
+            return JSONResponse({"openings": [], "endings": [], "source": source}, status_code=503, headers=cors_headers)
+
+        payload = {"openings": openings, "endings": endings, "source": source}
+        _kokoro_themes_cache[id_mal] = (now, payload)
+        return JSONResponse(payload, headers=cors_headers)
+
     async def generate_music_api(request: Request) -> Response:
         blocked = _reject_cross_origin(request)
         if blocked is not None:
@@ -2034,6 +2115,7 @@ def create_app(
         Route("/api/music/generated", list_generated_music, methods=["GET"]),
         Route("/api/music/search", search_music_api, methods=["GET"]),
         Route("/api/kokoro/catalog", kokoro_catalog_api, methods=["GET"]),
+        Route("/api/kokoro/themes/{id_mal:int}", kokoro_themes_api, methods=["GET", "OPTIONS"]),
         Route("/api/music/generate", generate_music_api, methods=["POST"]),
         Route("/api/music/generated/{track_id}", stream_generated_music, methods=["GET"]),
         Route("/api/music/generated/{track_id}", delete_generated_music, methods=["DELETE"]),
