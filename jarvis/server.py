@@ -1291,7 +1291,7 @@ def create_app(
                     if openings or endings:
                         source = "animethemes"
             except Exception as exc:
-                logger.debug("AnimeThemes proxy fallback for %s: %s", id_mal, exc)
+                _ = exc
 
             # 2) Jikan fallback
             if not openings and not endings:
@@ -1307,7 +1307,7 @@ def create_app(
                         if openings or endings:
                             source = "jikan"
                 except Exception as exc:
-                    logger.debug("Jikan proxy failed for %s: %s", id_mal, exc)
+                    _ = exc
 
         if not openings and not endings:
             return JSONResponse({"openings": [], "endings": [], "source": source}, status_code=503, headers=cors_headers)
