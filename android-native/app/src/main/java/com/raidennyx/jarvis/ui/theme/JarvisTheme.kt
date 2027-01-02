@@ -1,5 +1,8 @@
 package com.raidennyx.jarvis.ui.theme
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -14,6 +17,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -22,6 +26,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import com.raidennyx.jarvis.data.UiMode
 import kotlin.math.sin
 
@@ -67,7 +73,7 @@ val AnimeSakuraPalette = JarvisPalette(
     border = Color(0x2CDB4D84),
     accent = Color(0xFFDB4D84),
     accentSecondary = Color(0xFF9333EA),
-    accentSoft = Color(0x1CDB4D84),
+    accentSoft = Color(0x20DB4D84),
     textPrimary = Color(0xFF281F2D),
     textMuted = Color(0xFF725F79),
     danger = Color(0xFFDC2626),
@@ -77,6 +83,12 @@ val AnimeSakuraPalette = JarvisPalette(
 )
 
 val LocalJarvisPalette = staticCompositionLocalOf { ClassicGraphitePalette }
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 @Composable
 fun JarvisTheme(mode: UiMode, content: @Composable () -> Unit) {
@@ -89,6 +101,16 @@ fun JarvisTheme(mode: UiMode, content: @Composable () -> Unit) {
     val accent by animateColorAsState(target.accent, animSpec, label = "accent")
     val textPrimary by animateColorAsState(target.textPrimary, animSpec, label = "textPrimary")
     val textMuted by animateColorAsState(target.textMuted, animSpec, label = "textMuted")
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = view.context.findActivity()?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !target.isDark
+            controller.isAppearanceLightNavigationBars = !target.isDark
+        }
+    }
 
     val palette = target.copy(
         background = bg,
@@ -103,25 +125,51 @@ fun JarvisTheme(mode: UiMode, content: @Composable () -> Unit) {
     val colorScheme = if (target.isDark) {
         darkColorScheme(
             primary = palette.accent,
-            secondary = palette.accentSecondary,
-            background = palette.background,
-            surface = palette.surface,
-            surfaceVariant = palette.surfaceStrong,
             onPrimary = Color(0xFF04131D),
+            primaryContainer = palette.accentSoft,
+            onPrimaryContainer = palette.accent,
+            secondary = palette.accentSecondary,
+            onSecondary = Color.White,
+            secondaryContainer = palette.accentSoft,
+            onSecondaryContainer = palette.accent,
+            background = palette.background,
             onBackground = palette.textPrimary,
+            surface = palette.surface,
             onSurface = palette.textPrimary,
+            surfaceVariant = palette.surfaceStrong,
+            onSurfaceVariant = palette.textMuted,
+            surfaceContainerLowest = palette.background,
+            surfaceContainerLow = palette.backgroundAlt,
+            surfaceContainer = palette.surface,
+            surfaceContainerHigh = palette.surfaceStrong,
+            surfaceContainerHighest = palette.surfaceStrong,
+            outline = palette.border,
+            outlineVariant = palette.border,
             error = palette.danger
         )
     } else {
         lightColorScheme(
             primary = palette.accent,
-            secondary = palette.accentSecondary,
-            background = palette.background,
-            surface = palette.surface,
-            surfaceVariant = palette.surfaceStrong,
             onPrimary = Color.White,
+            primaryContainer = palette.accentSoft,
+            onPrimaryContainer = palette.accent,
+            secondary = palette.accentSecondary,
+            onSecondary = Color.White,
+            secondaryContainer = palette.accentSoft,
+            onSecondaryContainer = palette.accent,
+            background = palette.background,
             onBackground = palette.textPrimary,
+            surface = palette.surface,
             onSurface = palette.textPrimary,
+            surfaceVariant = palette.surfaceStrong,
+            onSurfaceVariant = palette.textMuted,
+            surfaceContainerLowest = palette.background,
+            surfaceContainerLow = palette.backgroundAlt,
+            surfaceContainer = palette.surface,
+            surfaceContainerHigh = palette.surfaceStrong,
+            surfaceContainerHighest = palette.surfaceStrong,
+            outline = palette.border,
+            outlineVariant = palette.border,
             error = palette.danger
         )
     }

@@ -124,6 +124,63 @@ class SecurePrefs(context: Context) {
         get() = prefs.getString(KEY_SESSION_COOKIE, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_SESSION_COOKIE, value.trim()).apply()
 
+    var spotifyClientId: String
+        get() = prefs.getString(KEY_SP_CLIENT_ID, "").orEmpty().trim()
+        set(value) = prefs.edit().putString(KEY_SP_CLIENT_ID, value.trim()).apply()
+
+    var spotifyAccessToken: String
+        get() = prefs.getString(KEY_SP_ACCESS, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_SP_ACCESS, value.trim()).apply()
+
+    var spotifyRefreshToken: String
+        get() = prefs.getString(KEY_SP_REFRESH, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_SP_REFRESH, value.trim()).apply()
+
+    var spotifyExpiresAtMs: Long
+        get() = prefs.getLong(KEY_SP_EXPIRES, 0L)
+        set(value) = prefs.edit().putLong(KEY_SP_EXPIRES, value).apply()
+
+    var spotifyUser: String
+        get() = prefs.getString(KEY_SP_USER, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_SP_USER, value.trim()).apply()
+
+    var spotifyScopes: String
+        get() = prefs.getString(KEY_SP_SCOPES, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_SP_SCOPES, value.trim()).apply()
+
+    var spotifyPkceVerifier: String
+        get() = prefs.getString(KEY_SP_VERIFIER, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_SP_VERIFIER, value).apply()
+
+    var spotifyPkceState: String
+        get() = prefs.getString(KEY_SP_STATE, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_SP_STATE, value).apply()
+
+    fun hasSpotifyAuth(): Boolean = spotifyAccessToken.isNotBlank() || spotifyRefreshToken.isNotBlank()
+
+    fun hasSpotifyLibraryScopes(): Boolean {
+        val raw = spotifyScopes.trim()
+        if (raw.isEmpty()) return false
+        val set = raw.split(Regex("\\s+")).toSet()
+        return set.contains("user-library-read") && set.contains("playlist-read-private")
+    }
+
+    fun clearSpotifyPkce() {
+        prefs.edit().remove(KEY_SP_VERIFIER).remove(KEY_SP_STATE).apply()
+    }
+
+    fun clearSpotifyAuth() {
+        prefs.edit()
+            .remove(KEY_SP_ACCESS)
+            .remove(KEY_SP_REFRESH)
+            .remove(KEY_SP_EXPIRES)
+            .remove(KEY_SP_USER)
+            .remove(KEY_SP_SCOPES)
+            .remove(KEY_SP_VERIFIER)
+            .remove(KEY_SP_STATE)
+            .apply()
+    }
+
     fun getProviderKey(provider: String): String {
         val norm = provider.trim().lowercase()
         val modern = prefs.getString("key_$norm", "").orEmpty()
@@ -259,6 +316,14 @@ class SecurePrefs(context: Context) {
         private const val KEY_LEGACY_API_KEY = "api_key"
         private const val KEY_SESSION_COOKIE = "jarvis_sid"
         private const val KEY_OFFLINE_QUEUE = "offline_queue"
+        private const val KEY_SP_CLIENT_ID = "spotify_client_id"
+        private const val KEY_SP_ACCESS = "spotify_access_token"
+        private const val KEY_SP_REFRESH = "spotify_refresh_token"
+        private const val KEY_SP_EXPIRES = "spotify_expires_at_ms"
+        private const val KEY_SP_USER = "spotify_user_label"
+        private const val KEY_SP_SCOPES = "spotify_scopes"
+        private const val KEY_SP_VERIFIER = "spotify_pkce_verifier"
+        private const val KEY_SP_STATE = "spotify_pkce_state"
 
         fun sanitizeServerUrl(raw: String): String {
             val cleaned = raw.trim().trimEnd('/')

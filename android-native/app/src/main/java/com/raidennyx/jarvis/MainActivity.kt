@@ -209,6 +209,12 @@ class MainActivity : ComponentActivity() {
                         onSetVideoMode = vm::setVideoMode,
                         onPrevVideo = vm::prevVideo,
                         onNextVideo = vm::nextVideo,
+                        onConnectSpotify = { cid ->
+                            val url = vm.connectSpotify(cid)
+                            if (!url.isNullOrBlank()) openExternalSafely(url)
+                        },
+                        onDisconnectSpotify = vm::disconnectSpotify,
+                        onYoutubeFallback = vm::playYoutubeFallback,
                         onAddTimer = vm::addTimer,
                         onCancelTimer = vm::cancelTimer,
                         onAddReminder = vm::addReminder,
@@ -341,6 +347,15 @@ class MainActivity : ComponentActivity() {
                     if (streamUri != null) {
                         vm.attachUris(contentResolver, listOf(streamUri))
                     }
+                }
+            }
+            Intent.ACTION_VIEW -> {
+                val uri = intent.data
+                if (uri != null &&
+                    uri.scheme.equals("jarvis-native", ignoreCase = true) &&
+                    uri.host.equals("spotify-callback", ignoreCase = true)
+                ) {
+                    vm.handleSpotifyCallback(uri)
                 }
             }
             JarvisWakeService.ACTION_WAKE_COMMAND -> {

@@ -31,6 +31,7 @@ class LiveVoiceClient(
     private val scope: CoroutineScope,
     private val onStatus: (String) -> Unit,
     private val onTranscript: (role: String, text: String) -> Unit,
+    private val onTurnComplete: () -> Unit = {},
     private val onError: (String) -> Unit,
     private val onActiveChanged: (Boolean) -> Unit
 ) {
@@ -99,8 +100,12 @@ class LiveVoiceClient(
                         if (msg.optString("interaction_status") == "IN_PROGRESS") onStatus("Thinking…")
                     }
                     "turn_complete" -> {
-                        if (msg.optString("interaction_status") == "IN_PROGRESS") onStatus("Thinking…")
-                        else onStatus("Gemini Live active — speak anytime")
+                        if (msg.optString("interaction_status") == "IN_PROGRESS") {
+                            onStatus("Thinking…")
+                        } else {
+                            onTurnComplete()
+                            onStatus("Gemini Live active — speak anytime")
+                        }
                     }
                     "error" -> {
                         receivedError = true

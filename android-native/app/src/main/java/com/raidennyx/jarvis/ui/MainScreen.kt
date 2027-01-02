@@ -11,12 +11,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,6 +32,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
@@ -51,6 +60,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -69,7 +79,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,7 +97,7 @@ import com.raidennyx.jarvis.data.VideoMode
 import com.raidennyx.jarvis.ui.components.ChatBubble
 import com.raidennyx.jarvis.ui.components.ConfirmationCard
 import com.raidennyx.jarvis.ui.components.FloatingMiniPlayer
-import com.raidennyx.jarvis.ui.components.InAppVideoSheet
+import com.raidennyx.jarvis.ui.components.InAppMediaSheet
 import com.raidennyx.jarvis.ui.components.VoiceOrb
 import com.raidennyx.jarvis.ui.screens.SettingsScreen
 import com.raidennyx.jarvis.ui.screens.StudioScreen
@@ -123,6 +135,9 @@ fun MainScreen(
     onSetVideoMode: (VideoMode) -> Unit,
     onPrevVideo: () -> Unit,
     onNextVideo: () -> Unit,
+    onConnectSpotify: (String) -> Unit,
+    onDisconnectSpotify: () -> Unit,
+    onYoutubeFallback: (String) -> Unit,
     onAddTimer: (Int, String) -> Unit,
     onCancelTimer: (String) -> Unit,
     onAddReminder: (String, String) -> Unit,
@@ -196,6 +211,7 @@ fun MainScreen(
                 .fillMaxSize()
                 .imePadding(),
             containerColor = Color.Transparent,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 TopHeader(
@@ -206,7 +222,7 @@ fun MainScreen(
                 )
             },
             bottomBar = {
-                Column {
+                Column(modifier = Modifier.background(palette.surface)) {
                     FloatingMiniPlayer(
                         activeTrack = state.activeTrack,
                         trackPlaying = state.trackPlaying,
@@ -218,7 +234,14 @@ fun MainScreen(
                         onExpandVideo = { onSetVideoMode(VideoMode.NORMAL) },
                         onCloseVideo = { onSetVideoMode(VideoMode.CLOSED) }
                     )
-                    NavigationBar(containerColor = palette.surface) {
+                    NavigationBar(
+                        containerColor = palette.surface,
+                        contentColor = palette.textPrimary,
+                        tonalElevation = 0.dp,
+                        windowInsets = WindowInsets.navigationBars
+                            .only(WindowInsetsSides.Bottom)
+                            .exclude(WindowInsets.ime)
+                    ) {
                         val tabs: List<Pair<NavTab, ImageVector>> = listOf(
                             NavTab.HUD to Icons.Rounded.AutoAwesome,
                             NavTab.STUDIO to Icons.Rounded.LibraryMusic,
@@ -226,12 +249,20 @@ fun MainScreen(
                             NavTab.ARCHIVE to Icons.Rounded.FolderCopy,
                             NavTab.SETTINGS to Icons.Rounded.Settings
                         )
+                        val itemColors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = palette.accent,
+                            selectedTextColor = palette.accent,
+                            indicatorColor = palette.accentSoft,
+                            unselectedIconColor = palette.textMuted,
+                            unselectedTextColor = palette.textMuted
+                        )
                         tabs.forEach { (tab, icon) ->
                             NavigationBarItem(
                                 selected = state.activeTab == tab,
                                 onClick = { onSelectTab(tab) },
                                 icon = { Icon(icon, contentDescription = tab.label) },
-                                label = { Text(tab.label, fontSize = 11.sp, maxLines = 1) }
+                                label = { Text(tab.label, fontSize = 11.sp, maxLines = 1) },
+                                colors = itemColors
                             )
                         }
                     }
@@ -244,11 +275,13 @@ fun MainScreen(
                     .padding(innerPadding)
             ) {
                 state.activeVideo?.let { video ->
-                    if (state.videoMode == VideoMode.NORMAL || state.videoMode == VideoMode.MAXIMIZED) {
-                        InAppVideoSheet(
-                            video = video,
+                    if (state.videoMode != VideoMode.CLOSED) {
+                        val idx = state.videoQueue.indexOfFirst { it.id == video.id }.coerceAtLeast(0)
+                        InAppMediaSheet(
+                            item = video,
+                            queueIndex = idx,
+                            queueSize = state.videoQueue.size,
                             mode = state.videoMode,
-                            hasQueue = state.videoQueue.size > 1,
                             onSetMode = onSetVideoMode,
                             onPrev = onPrevVideo,
                             onNext = onNextVideo,
@@ -272,6 +305,8 @@ fun MainScreen(
                             onPlayTrack = onPlayTrack,
                             onDownloadTrack = onDownloadTrack,
                             onRemixTrack = onRemixTrack,
+                            onConnectSpotify = { onConnectSpotify(state.spotifyClientId) },
+                            onYoutubeFallback = onYoutubeFallback,
                             onFeedback = onFeedback
                         )
                         NavTab.STUDIO -> StudioScreen(
@@ -288,7 +323,8 @@ fun MainScreen(
                             onToggleLyrics = onToggleLyrics,
                             onDownloadTrack = onDownloadTrack,
                             onRemixTrack = onRemixTrack,
-                            onDeleteTrack = onDeleteTrack
+                            onDeleteTrack = onDeleteTrack,
+                            onOpenSettings = { onSelectTab(NavTab.SETTINGS) }
                         )
                         NavTab.SYSTEMS -> SystemsTab(
                             state = state,
@@ -318,6 +354,8 @@ fun MainScreen(
                             onToggleBgWakeService = onToggleBgWakeService,
                             onFirebaseSignIn = onFirebaseSignIn,
                             onFirebaseSignOut = onFirebaseSignOut,
+                            onConnectSpotify = onConnectSpotify,
+                            onDisconnectSpotify = onDisconnectSpotify,
                             onExportSettings = onExportSettings,
                             onImportSettings = onImportSettings,
                             onOpenUrl = onOpenUrl,
@@ -339,18 +377,19 @@ private fun TopHeader(
 ) {
     val palette = LocalJarvisPalette.current
     Surface(
-        color = palette.surface.copy(alpha = 0.94f),
+        color = palette.surface.copy(alpha = 0.96f),
         border = BorderStroke(0.5.dp, palette.border)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .statusBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(9.dp)
+                    .size(8.dp)
                     .clip(CircleShape)
                     .background(if (state.connected) palette.ok else palette.warn)
             )
@@ -379,12 +418,12 @@ private fun TopHeader(
             }
             Surface(
                 shape = RoundedCornerShape(999.dp),
-                color = if (state.liveVoiceActive) palette.ok.copy(alpha = 0.2f) else palette.surfaceStrong,
+                color = if (state.liveVoiceActive) palette.ok.copy(alpha = 0.18f) else palette.surfaceStrong,
                 border = BorderStroke(1.dp, if (state.liveVoiceActive) palette.ok else palette.border),
                 modifier = Modifier.clickable(onClick = onToggleLiveVoice)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -406,7 +445,7 @@ private fun TopHeader(
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = palette.accentSoft,
-                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.4f)),
+                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.35f)),
                 modifier = Modifier.clickable(onClick = onToggleMode)
             ) {
                 Text(
@@ -414,10 +453,11 @@ private fun TopHeader(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.accent,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             }
-            IconButton(onClick = onNewSession, modifier = Modifier.size(34.dp)) {
+            Spacer(Modifier.width(2.dp))
+            IconButton(onClick = onNewSession, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Rounded.Add, contentDescription = "New Chat", tint = palette.textMuted, modifier = Modifier.size(20.dp))
             }
         }
@@ -438,11 +478,17 @@ private fun HudTab(
     onPlayTrack: (StudioTrack) -> Unit,
     onDownloadTrack: (StudioTrack) -> Unit,
     onRemixTrack: (StudioTrack) -> Unit,
+    onConnectSpotify: () -> Unit,
+    onYoutubeFallback: (String) -> Unit,
     onFeedback: (String) -> Unit
 ) {
     val palette = LocalJarvisPalette.current
     var draft by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+    val density = LocalDensity.current
+    val imeOpen = WindowInsets.ime.getBottom(density) > 0
+    val mediaExpanded = state.activeVideo != null &&
+        (state.videoMode == VideoMode.NORMAL || state.videoMode == VideoMode.MAXIMIZED)
 
     LaunchedEffect(state.messages.size, state.messages.lastOrNull()?.text?.length) {
         if (state.messages.isNotEmpty()) {
@@ -451,38 +497,44 @@ private fun HudTab(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Adaptive orb header — roomy when empty, sleek when chatting
         val empty = state.messages.isEmpty()
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = if (empty) 18.dp else 6.dp, bottom = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            VoiceOrb(
-                phase = state.hudPhase,
-                size = if (empty) 132.dp else 72.dp,
-                onClick = onOrbClick
-            )
-            Spacer(Modifier.height(if (empty) 8.dp else 4.dp))
-            Text(
-                text = state.interimTranscript.ifBlank { state.statusHint },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (state.hudPhase == HudPhase.ERROR) palette.danger else palette.textMuted,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 20.dp)
-            )
-            if (state.hudPhase == HudPhase.THINKING || state.hudPhase == HudPhase.SPEAKING) {
-                TextButton(onClick = onInterrupt) {
-                    Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp), tint = palette.danger)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Stop", color = palette.danger, fontSize = 12.sp)
+        // Keep the chat roomy while keyboard or an embedded player is visible.
+        AnimatedVisibility(visible = !imeOpen && !mediaExpanded) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = if (empty) 18.dp else 8.dp, bottom = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                VoiceOrb(
+                    phase = state.hudPhase,
+                    size = if (empty) 128.dp else 64.dp,
+                    onClick = onOrbClick
+                )
+                Spacer(Modifier.height(if (empty) 8.dp else 4.dp))
+                Text(
+                    text = state.interimTranscript.ifBlank { state.statusHint },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (state.hudPhase == HudPhase.ERROR) palette.danger else palette.textMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 20.dp)
+                )
+                if (state.hudPhase == HudPhase.THINKING || state.hudPhase == HudPhase.SPEAKING) {
+                    TextButton(
+                        onClick = onInterrupt,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(15.dp), tint = palette.danger)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Stop", color = palette.danger, fontSize = 12.sp)
+                    }
                 }
             }
         }
 
-        if (empty) {
+        if (empty && !mediaExpanded) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -523,6 +575,8 @@ private fun HudTab(
                     onPlayTrack = onPlayTrack,
                     onDownloadTrack = onDownloadTrack,
                     onRemixTrack = onRemixTrack,
+                    onConnectSpotify = onConnectSpotify,
+                    onYoutubeFallback = onYoutubeFallback,
                     onFeedback = onFeedback
                 )
             }
@@ -564,59 +618,76 @@ private fun HudTab(
             }
         }
 
-        // Clean pill composer
+        // Sleek compact pill composer
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 7.dp),
             shape = RoundedCornerShape(24.dp),
             color = palette.surface,
-            border = BorderStroke(1.dp, palette.border)
+            border = BorderStroke(1.dp, palette.border),
+            shadowElevation = 2.dp
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 46.dp)
+                    .padding(start = 4.dp, end = 5.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onPickAttachments, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Rounded.AttachFile, contentDescription = "Attach file", tint = palette.textMuted)
+                IconButton(onClick = onPickAttachments, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.AttachFile, contentDescription = "Attach file", tint = palette.textMuted, modifier = Modifier.size(20.dp))
                 }
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    modifier = Modifier.weight(1f),
-                    placeholder = {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (draft.isEmpty()) {
                         Text(
-                            if (state.uiMode == UiMode.ANIME) "メッセージを入力…" else "Message Jarvis…",
-                            fontSize = 14.sp
+                            text = if (state.uiMode == UiMode.ANIME) "メッセージを入力…" else "Message Jarvis…",
+                            fontSize = 14.sp,
+                            color = palette.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                    },
-                    singleLine = false,
-                    maxLines = 3,
-                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color.Transparent,
-                        unfocusedBorderColor = Color.Transparent
+                    }
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 14.sp,
+                            color = palette.textPrimary
+                        ),
+                        cursorBrush = SolidColor(palette.accent),
+                        maxLines = 4
                     )
-                )
-                IconButton(onClick = onToggleLiveVoice, modifier = Modifier.size(36.dp)) {
+                }
+                IconButton(onClick = onToggleLiveVoice, modifier = Modifier.size(34.dp)) {
                     Icon(
                         Icons.Rounded.GraphicEq,
                         contentDescription = "Gemini Live",
-                        tint = if (state.liveVoiceActive) palette.ok else palette.textMuted
+                        tint = if (state.liveVoiceActive) palette.ok else palette.textMuted,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
-                IconButton(onClick = onOrbClick, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onOrbClick, modifier = Modifier.size(34.dp)) {
                     Icon(
                         Icons.Rounded.Mic,
                         contentDescription = "Speak",
-                        tint = if (state.hudPhase == HudPhase.LISTENING) palette.accent else palette.textMuted
+                        tint = if (state.hudPhase == HudPhase.LISTENING) palette.accent else palette.textMuted,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
+                Spacer(Modifier.width(2.dp))
                 val canSend = draft.isNotBlank() || state.pendingAttachments.any { !it.uploading }
                 Surface(
                     shape = CircleShape,
                     color = if (canSend) palette.accent else palette.surfaceStrong,
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(36.dp)
                         .clickable(enabled = canSend) {
                             onSendMessage(draft)
                             draft = ""
@@ -627,7 +698,7 @@ private fun HudTab(
                             imageVector = Icons.AutoMirrored.Rounded.Send,
                             contentDescription = "Send",
                             tint = if (canSend) MaterialTheme.colorScheme.onPrimary else palette.textMuted,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }

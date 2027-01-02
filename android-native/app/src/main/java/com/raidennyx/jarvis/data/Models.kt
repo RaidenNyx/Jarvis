@@ -55,7 +55,9 @@ data class LaunchAction(
     val label: String,
     val url: String,
     val prompt: String = "",
-    val note: String = ""
+    val note: String = "",
+    val connectSpotify: Boolean = false,
+    val youtubeFallbackQuery: String = ""
 )
 
 data class StudioTrack(
@@ -83,7 +85,8 @@ data class MediaItem(
     val channel: String = "",
     val duration: String = "",
     val url: String = "",
-    val source: String = "youtube" // youtube | spotify
+    val source: String = "youtube", // youtube | spotify
+    val playlistId: String = ""
 )
 
 enum class VideoMode {
@@ -256,6 +259,10 @@ data class JarvisUiState(
     val rememberKeys: Boolean = true,
     val lyriaModel: String = "lyria-4",
     val defaultMusicSource: String = "youtube",
+    val spotifyClientId: String = "",
+    val spotifyConnected: Boolean = false,
+    val spotifyUserLabel: String = "",
+    val spotifyHasLibraryScopes: Boolean = false,
     val savedProviders: Set<String> = emptySet(),
     val hasTavilyKey: Boolean = false,
     val companion: CompanionState = CompanionState(),

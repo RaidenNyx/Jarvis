@@ -318,3 +318,28 @@ def test_edge_tts_cloud_memories_briefing_and_pruning(tmp_path: Path) -> None:
         assert "24°C" in res.reply and "Headline One" in res.reply
 
 
+def test_music_search_endpoint(tmp_path: Path) -> None:
+    from unittest.mock import AsyncMock, patch
+
+    from jarvis.tools import AssistantServices
+
+    app = create_app(_make_config(tmp_path))
+    with TestClient(app) as client:
+        assert client.get("/api/music/search").status_code == 400
+        mock_tracks = [
+            {
+                "id": "dQw4w9WgXcQ",
+                "title": "Sample Track",
+                "channel": "Sample Channel",
+                "duration": "3:33",
+                "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                "source": "youtube",
+            }
+        ]
+        with patch.object(AssistantServices, "_search_youtube_videos", new=AsyncMock(return_value=mock_tracks)):
+            resp = client.get("/api/music/search?q=sample+anime")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["source"] == "youtube"
+            assert data["query"] == "sample anime"
+            assert data["tracks"][0]["id"] == "dQw4w9WgXcQ"

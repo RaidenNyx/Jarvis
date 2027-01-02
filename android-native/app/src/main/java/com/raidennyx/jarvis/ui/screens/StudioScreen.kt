@@ -80,7 +80,8 @@ fun StudioScreen(
     onToggleLyrics: () -> Unit,
     onDownloadTrack: (StudioTrack) -> Unit,
     onRemixTrack: (StudioTrack) -> Unit,
-    onDeleteTrack: (StudioTrack) -> Unit
+    onDeleteTrack: (StudioTrack) -> Unit,
+    onOpenSettings: () -> Unit = {}
 ) {
     val palette = LocalJarvisPalette.current
     var prompt by remember { mutableStateOf("") }
@@ -91,12 +92,49 @@ fun StudioScreen(
     val effectiveModel = if (editTrack != null) "lyria-4" else selectedModel
     val wavAllowed = effectiveModel == "lyria-4"
     val effectiveFormat = if (wavAllowed) selectedFormat else "mp3"
+    val hasGeminiKey = "gemini" in state.serverConfig.configuredProviders || "gemini" in state.savedProviders
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (!hasGeminiKey) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = palette.warn.copy(alpha = 0.12f)),
+                    border = BorderStroke(1.dp, palette.warn.copy(alpha = 0.4f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Add a Gemini API key in Settings to generate tracks with Lyria 4.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = palette.warn,
+                            modifier = Modifier.clickable(onClick = onOpenSettings)
+                        ) {
+                            Text(
+                                "Settings",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = androidx.compose.ui.graphics.Color.Black,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -187,7 +225,7 @@ fun StudioScreen(
                             onGenerateOrEdit(prompt, effectiveModel, effectiveFormat)
                             if (prompt.isNotBlank()) prompt = ""
                         },
-                        enabled = !state.studioGenerating,
+                        enabled = !state.studioGenerating && prompt.isNotBlank(),
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp)
                     ) {

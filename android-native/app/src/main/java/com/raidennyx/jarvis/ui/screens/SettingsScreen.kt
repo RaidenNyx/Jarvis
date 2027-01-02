@@ -94,6 +94,8 @@ fun SettingsScreen(
     onToggleBgWakeService: (Boolean) -> Unit,
     onFirebaseSignIn: () -> Unit,
     onFirebaseSignOut: () -> Unit,
+    onConnectSpotify: (clientId: String) -> Unit = {},
+    onDisconnectSpotify: () -> Unit = {},
     onExportSettings: () -> Unit,
     onImportSettings: () -> Unit,
     onOpenUrl: (String) -> Unit,
@@ -126,6 +128,7 @@ fun SettingsScreen(
 
     var lyriaModel by remember(state.lyriaModel) { mutableStateOf(state.lyriaModel) }
     var defaultMusicSource by remember(state.defaultMusicSource) { mutableStateOf(state.defaultMusicSource) }
+    var spotifyClientId by remember(state.spotifyClientId) { mutableStateOf(state.spotifyClientId) }
 
     fun commit() {
         onSave(
@@ -307,20 +310,97 @@ fun SettingsScreen(
         }
 
         item {
-            SettingsSectionCard(title = "Music & External Links", initiallyExpanded = false) {
+            SettingsSectionCard(title = "Music, Spotify & Lyria", initiallyExpanded = true) {
                 Text("Default Playback Source", style = MaterialTheme.typography.labelMedium, color = palette.textMuted)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = defaultMusicSource == "youtube",
                         onClick = { defaultMusicSource = "youtube" },
-                        label = { Text("YouTube (in-app)") }
+                        label = { Text("YouTube (in-chat)", fontSize = 12.sp) }
                     )
                     FilterChip(
                         selected = defaultMusicSource == "spotify",
                         onClick = { defaultMusicSource = "spotify" },
-                        label = { Text("Spotify (handoff)") }
+                        label = { Text("Spotify (in-chat)", fontSize = 12.sp) }
                     )
                 }
+
+                Text("Spotify In-Chat Connection (PKCE)", style = MaterialTheme.typography.labelMedium, color = palette.textMuted)
+                val statusText = when {
+                    !state.spotifyConnected -> "Not connected. Create a Spotify Developer app, add the Redirect URI below, paste its Client ID, and tap Connect."
+                    !state.spotifyHasLibraryScopes -> "Connected: ${state.spotifyUserLabel.ifBlank { "Spotify account" }} — disconnect & reconnect to enable Liked Songs & playlists."
+                    else -> "Connected: ${state.spotifyUserLabel.ifBlank { "Spotify account" }} (Liked Songs & playlists ready)."
+                }
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = when {
+                        !state.spotifyConnected -> palette.textMuted
+                        !state.spotifyHasLibraryScopes -> palette.warn
+                        else -> palette.ok
+                    }
+                )
+                OutlinedTextField(
+                    value = spotifyClientId,
+                    onValueChange = { spotifyClientId = it },
+                    label = { Text("Spotify App Client ID") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.surfaceStrong,
+                    border = BorderStroke(1.dp, palette.border)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Redirect URI", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                            Text(
+                                com.raidennyx.jarvis.data.SpotifyClient.REDIRECT_URI,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = palette.textPrimary
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(com.raidennyx.jarvis.data.SpotifyClient.REDIRECT_URI))
+                                onFeedback("Spotify Redirect URI copied.")
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, null, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (state.spotifyConnected) {
+                        OutlinedButton(onClick = onDisconnectSpotify) {
+                            Text("Disconnect Spotify", color = palette.danger, fontSize = 12.sp)
+                        }
+                    } else {
+                        Button(
+                            onClick = { onConnectSpotify(spotifyClientId) },
+                            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                containerColor = androidx.compose.ui.graphics.Color(0xFF1DB954),
+                                contentColor = androidx.compose.ui.graphics.Color.White
+                            )
+                        ) {
+                            Text("Connect Spotify", fontSize = 12.sp)
+                        }
+                    }
+                    OutlinedButton(onClick = { onOpenUrl("https://developer.spotify.com/dashboard") }) {
+                        Text("Spotify Dashboard", fontSize = 12.sp)
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(14.dp))
+                    }
+                }
+
                 Text("Default Lyria Model", style = MaterialTheme.typography.labelMedium, color = palette.textMuted)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     JarvisCatalogs.LYRIA_MODELS.forEach { (id, label) ->

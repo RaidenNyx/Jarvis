@@ -309,6 +309,35 @@ class JarvisClient(
         }
     }
 
+    suspend fun searchYoutubeMusic(query: String): Result<List<MediaItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(query.trim(), "UTF-8").replace("+", "%20")
+            val req = Request.Builder().url("${baseUrl()}/api/music/search?q=$encoded").get().build()
+            restClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("tracks") ?: JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val id = o.optString("id").trim()
+                        if (id.isNotBlank()) {
+                            add(
+                                MediaItem(
+                                    id = id,
+                                    title = o.optString("title", "YouTube Track"),
+                                    channel = o.optString("channel", "YouTube"),
+                                    duration = o.optString("duration"),
+                                    url = o.optString("url").ifBlank { "https://www.youtube.com/watch?v=$id" },
+                                    source = "youtube"
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun generateMusic(
         prompt: String,
         model: String,

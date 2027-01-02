@@ -1189,6 +1189,19 @@ def create_app(
             new_sid,
         )
 
+    async def search_music_api(request: Request) -> Response:
+        sess, new_sid = await _resolve_http_session(request)
+        q = (request.query_params.get("q") or "").strip()[:160]
+        if not q:
+            return _with_sid_cookie(JSONResponse({"error": "Missing query parameter 'q'."}, status_code=400), request, new_sid)
+        try:
+            yt_key = getattr(sess.agent.services, "youtube_api_key", None)
+            yt_key_val = yt_key.get_secret_value() if hasattr(yt_key, "get_secret_value") else (str(yt_key) if yt_key else "")
+            tracks = await sess.agent.services._search_youtube_videos(q, yt_key_val, limit=5)
+            return _with_sid_cookie(JSONResponse({"query": q, "source": "youtube", "tracks": tracks}), request, new_sid)
+        except Exception:
+            return _with_sid_cookie(JSONResponse({"query": q, "source": "youtube", "tracks": []}), request, new_sid)
+
     async def generate_music_api(request: Request) -> Response:
         blocked = _reject_cross_origin(request)
         if blocked is not None:
@@ -1987,6 +2000,7 @@ def create_app(
         Route("/api/attachments", upload_attachments, methods=["POST"]),
         Route("/api/attachments/{att_id}", delete_attachment, methods=["DELETE"]),
         Route("/api/music/generated", list_generated_music, methods=["GET"]),
+        Route("/api/music/search", search_music_api, methods=["GET"]),
         Route("/api/music/generate", generate_music_api, methods=["POST"]),
         Route("/api/music/generated/{track_id}", stream_generated_music, methods=["GET"]),
         Route("/api/music/generated/{track_id}", delete_generated_music, methods=["DELETE"]),

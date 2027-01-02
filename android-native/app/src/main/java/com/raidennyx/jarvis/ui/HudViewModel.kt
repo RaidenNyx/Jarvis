@@ -29,6 +29,7 @@ import com.raidennyx.jarvis.data.ReminderItem
 import com.raidennyx.jarvis.data.SecurePrefs
 import com.raidennyx.jarvis.data.ServerConfig
 import com.raidennyx.jarvis.data.SourceChip
+import com.raidennyx.jarvis.data.SpotifyClient
 import com.raidennyx.jarvis.data.StudioMusicStore
 import com.raidennyx.jarvis.data.StudioTrack
 import com.raidennyx.jarvis.data.SystemTelemetry
@@ -64,8 +65,11 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
 
     private val prefs = SecurePrefs(application)
     private val client = JarvisClient(prefs, viewModelScope)
+    private val spotify = SpotifyClient(prefs)
     private val musicStore = StudioMusicStore(application)
     private val notifications = NotificationHelper(application)
+    private var liveTurnOpen = false
+    private var liveTurnRole: MessageRole? = null
 
     private val _state = MutableStateFlow(
         JarvisUiState(
@@ -94,6 +98,10 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
             rememberKeys = prefs.rememberKeys,
             lyriaModel = prefs.lyriaModel,
             defaultMusicSource = prefs.defaultMusicSource,
+            spotifyClientId = spotify.clientId(),
+            spotifyConnected = spotify.isConnected(),
+            spotifyUserLabel = spotify.userLabel(),
+            spotifyHasLibraryScopes = spotify.hasLibraryScopes(),
             savedProviders = prefs.allSavedProviderKeys().keys,
             hasTavilyKey = prefs.tavilyKey.isNotBlank(),
             offlineQueueCount = prefs.loadOfflineQueue().size
@@ -176,21 +184,37 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
         },
         onTranscript = { role, text ->
             val msgRole = if (role == "user") MessageRole.USER else MessageRole.ASSISTANT
-            val clean = if (msgRole == MessageRole.ASSISTANT) TextFormatters.cleanAssistantDisplayText(text) else text
+            val clean = if (msgRole == MessageRole.ASSISTANT) TextFormatters.cleanAssistantDisplayText(text) else text.trim()
             if (clean.isNotBlank()) {
                 _state.update { st ->
-                    val updated = (st.messages + ChatMessage(
-                        id = "${if (msgRole == MessageRole.USER) "lu" else "la"}-${UUID.randomUUID()}",
-                        role = msgRole,
-                        text = clean,
-                        source = "live"
-                    )).takeLast(80)
+                    val list = st.messages.toMutableList()
+                    val last = list.lastOrNull()
+                    val updated = if (liveTurnOpen && liveTurnRole == msgRole && last != null && last.source == "live" && last.role == msgRole) {
+                        val merged = mergeTranscriptChunk(last.text, clean)
+                        list[list.lastIndex] = last.copy(text = merged)
+                        list.takeLast(80)
+                    } else {
+                        liveTurnOpen = true
+                        liveTurnRole = msgRole
+                        (list + ChatMessage(
+                            id = "${if (msgRole == MessageRole.USER) "lu" else "la"}-${UUID.randomUUID()}",
+                            role = msgRole,
+                            text = clean,
+                            source = "live"
+                        )).takeLast(80)
+                    }
                     musicStore.saveChatHistory(updated)
                     st.copy(messages = updated)
                 }
             }
         },
+        onTurnComplete = {
+            liveTurnOpen = false
+            liveTurnRole = null
+        },
         onError = { err ->
+            liveTurnOpen = false
+            liveTurnRole = null
             addActivity("Gemini Live: $err", "err")
             _state.update {
                 it.copy(
@@ -202,6 +226,10 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
             }
         },
         onActiveChanged = { isActive ->
+            if (!isActive) {
+                liveTurnOpen = false
+                liveTurnRole = null
+            }
             if (::voice.isInitialized) voice.setWakePaused(isActive)
             _state.update { st ->
                 st.copy(
@@ -720,7 +748,7 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             val url = if (track.streamUrl.startsWith("https://")) track.streamUrl
             else "${client.baseUrl()}${track.streamUrl.ifBlank { "/api/music/generated/${track.id}" }}"
-            audioPlayback.playStreamUrl(url)
+            audioPlayback.playStreamUrl(url, client.authCookieHeader())
             // Opportunistically cache offline copy so Cloud Run restarts never lose it
             viewModelScope.launch {
                 client.downloadTrackAudio(track).onSuccess { bytes ->
@@ -840,6 +868,211 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
         val idx = q.indexOfFirst { it.id == cur.id }
         val prev = q[(idx - 1).mod(q.size)]
         _state.update { it.copy(activeVideo = prev) }
+    }
+
+    // --- Spotify PKCE In-Chat Integration & YouTube Fallback ---
+
+    private fun refreshSpotifyUiState() {
+        _state.update {
+            it.copy(
+                spotifyClientId = spotify.clientId(),
+                spotifyConnected = spotify.isConnected(),
+                spotifyUserLabel = spotify.userLabel(),
+                spotifyHasLibraryScopes = spotify.hasLibraryScopes()
+            )
+        }
+    }
+
+    fun connectSpotify(clientIdOverride: String): String? {
+        val cid = clientIdOverride.trim().ifBlank { spotify.clientId() }
+        if (cid.isBlank()) {
+            _state.update {
+                it.copy(
+                    activeTab = NavTab.SETTINGS,
+                    feedbackMessage = "Add your Spotify App Client ID in Settings → Music, Spotify & Lyria first."
+                )
+            }
+            return null
+        }
+        return spotify.buildAuthorizeUrl(cid)
+            .onSuccess { refreshSpotifyUiState() }
+            .onFailure { err ->
+                _state.update { it.copy(feedbackMessage = err.message ?: "Could not start Spotify sign-in.") }
+            }
+            .getOrNull()
+    }
+
+    fun handleSpotifyCallback(uri: Uri) {
+        viewModelScope.launch {
+            spotify.handleCallback(uri)
+                .onSuccess { msg ->
+                    refreshSpotifyUiState()
+                    addActivity(msg, "ok")
+                    _state.update { it.copy(feedbackMessage = msg) }
+                }
+                .onFailure { err ->
+                    refreshSpotifyUiState()
+                    val msg = err.message ?: "Spotify sign-in failed."
+                    addActivity(msg, "warn")
+                    _state.update { it.copy(feedbackMessage = msg) }
+                }
+        }
+    }
+
+    fun disconnectSpotify() {
+        spotify.disconnect()
+        if (_state.value.activeVideo?.source == "spotify") {
+            setVideoMode(VideoMode.CLOSED)
+        }
+        refreshSpotifyUiState()
+        addActivity("Spotify disconnected", "info")
+        _state.update { it.copy(feedbackMessage = "Spotify disconnected.") }
+    }
+
+    fun playYoutubeFallback(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        _state.update { it.copy(feedbackMessage = "Searching YouTube for \"$clean\"…") }
+        viewModelScope.launch {
+            client.searchYoutubeMusic(clean)
+                .onSuccess { items ->
+                    if (items.isNotEmpty()) {
+                        playVideo(items.first(), items)
+                    } else {
+                        _state.update { it.copy(feedbackMessage = "No embeddable YouTube results found for \"$clean\".") }
+                        addActivity("No YouTube results for: $clean", "warn")
+                    }
+                }
+                .onFailure { err ->
+                    _state.update { it.copy(feedbackMessage = "YouTube search failed: ${err.message}") }
+                    addActivity("YouTube fallback failed: ${err.message}", "err")
+                }
+        }
+    }
+
+    private fun handleSpotifyPlayRequest(
+        collection: String,
+        playlistName: String,
+        query: String,
+        shuffle: Boolean
+    ) {
+        val cleanQ = query.trim()
+        val fallbackQ = if (collection == "liked_songs") "" else cleanQ
+        val spotifySearchUrl = when (collection) {
+            "liked_songs" -> "https://open.spotify.com/collection/tracks"
+            "playlist" -> "https://open.spotify.com/search/${Uri.encode(playlistName.ifBlank { cleanQ })}"
+            else -> "https://open.spotify.com/search/${Uri.encode(cleanQ)}"
+        }
+
+        if (!spotify.isConnected()) {
+            activeLaunchAction = LaunchAction(
+                label = "Open in Spotify",
+                url = spotifySearchUrl,
+                note = if (collection == "liked_songs") {
+                    "Connect Spotify once to play your Liked Songs right inside chat."
+                } else {
+                    "Connect Spotify to play directly in chat, or tap Play on YouTube now."
+                },
+                connectSpotify = true,
+                youtubeFallbackQuery = fallbackQ
+            )
+            addActivity("Spotify not connected — showed in-chat connect card", "info")
+            return
+        }
+
+        viewModelScope.launch {
+            _state.update { it.copy(feedbackMessage = "Loading Spotify ${if (collection == "liked_songs") "Liked Songs" else collection}…") }
+            val result = when (collection) {
+                "liked_songs" -> spotify.fetchLikedSongs(50)
+                "playlist" -> spotify.fetchPlaylistTracks(playlistName.ifBlank { cleanQ })
+                else -> spotify.searchTracks(cleanQ, 10)
+            }
+            when {
+                result.error == "auth" || result.error == "scope" -> {
+                    refreshSpotifyUiState()
+                    val reason = if (result.error == "scope") {
+                        "Reconnect Spotify to grant Liked Songs & playlist permissions."
+                    } else {
+                        "Spotify session expired — reconnect to play in chat."
+                    }
+                    postAssistantActionCard(
+                        text = reason,
+                        launch = LaunchAction(
+                            label = "Open in Spotify",
+                            url = spotifySearchUrl,
+                            note = reason,
+                            connectSpotify = true,
+                            youtubeFallbackQuery = fallbackQ
+                        )
+                    )
+                    addActivity(reason, "warn")
+                }
+                result.error == "not_found" -> {
+                    val msg = "Couldn't find a Spotify playlist matching \"${result.label.ifBlank { playlistName }}\"."
+                    _state.update { it.copy(feedbackMessage = msg) }
+                    addActivity(msg, "warn")
+                }
+                result.tracks.isNotEmpty() -> {
+                    val queue = if (shuffle) result.tracks.shuffled() else result.tracks
+                    val first = if (collection == "playlist" && result.playlistId.isNotBlank() && !shuffle) {
+                        queue.first().copy(
+                            title = result.label.ifBlank { queue.first().title },
+                            playlistId = result.playlistId,
+                            url = "https://open.spotify.com/playlist/${result.playlistId}"
+                        )
+                    } else {
+                        queue.first()
+                    }
+                    val finalQueue = if (first.playlistId.isNotBlank()) listOf(first) else queue
+                    playVideo(first, finalQueue)
+                    _state.update { it.copy(feedbackMessage = "Playing ${first.title} on Spotify") }
+                    addActivity("Playing on Spotify: ${first.title} (${finalQueue.size} item(s))", "ok")
+                }
+                else -> {
+                    val msg = "No playable Spotify tracks found for \"${cleanQ.ifBlank { collection }}\"."
+                    _state.update { it.copy(feedbackMessage = msg) }
+                    addActivity(msg, "warn")
+                    if (fallbackQ.isNotBlank()) {
+                        postAssistantActionCard(
+                            text = msg,
+                            launch = LaunchAction(
+                                label = "Open in Spotify",
+                                url = spotifySearchUrl,
+                                note = "Try YouTube in-chat playback or open Spotify directly.",
+                                youtubeFallbackQuery = fallbackQ
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun postAssistantActionCard(text: String, launch: LaunchAction) {
+        _state.update { st ->
+            val msg = ChatMessage(
+                id = "sp-${UUID.randomUUID()}",
+                role = MessageRole.ASSISTANT,
+                text = text,
+                source = "spotify",
+                launchAction = launch
+            )
+            val updated = (st.messages + msg).takeLast(80)
+            musicStore.saveChatHistory(updated)
+            st.copy(messages = updated)
+        }
+    }
+
+    private fun mergeTranscriptChunk(existing: String, chunk: String): String {
+        val a = existing.trimEnd()
+        val b = chunk.trim()
+        if (a.isEmpty()) return b
+        if (b.isEmpty()) return a
+        val lastCh = a.last()
+        val firstCh = b.first()
+        val noSpaceBefore = firstCh in ",.!?;:)]}、。！？ー…"
+        val cjkJoin = lastCh.code >= 0x3000 && firstCh.code >= 0x3000
+        return if (noSpaceBefore || cjkJoin) "$a$b" else "$a $b"
     }
 
     // --- Systems & Archive CRUD ---
@@ -1592,24 +1825,37 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
             "play_music" -> {
                 if (parsed.optString("action") != "play") return
                 val src = parsed.optString("source", "youtube")
+                val q = parsed.optString("query")
                 if (src == "spotify") {
-                    val q = parsed.optString("query")
-                    activeLaunchAction = LaunchAction(
-                        label = "Open in Spotify",
-                        url = "https://open.spotify.com/search/${Uri.encode(q)}",
-                        note = "Spotify track/playlist handoff"
+                    handleSpotifyPlayRequest(
+                        collection = parsed.optString("collection", "track"),
+                        playlistName = parsed.optString("playlist_name"),
+                        query = q,
+                        shuffle = parsed.optBoolean("shuffle", false)
                     )
                 } else {
-                    val arr = parsed.optJSONArray("tracks") ?: return
-                    val items = parseMediaItems(arr, "youtube")
-                    if (items.isNotEmpty()) playVideo(items.first(), items)
+                    val arr = parsed.optJSONArray("tracks")
+                    val items = if (arr != null) parseMediaItems(arr, "youtube") else emptyList()
+                    if (items.isNotEmpty()) {
+                        playVideo(items.first(), items)
+                    } else {
+                        val msg = "No playable YouTube tracks found for \"${q.ifBlank { "that query" }}\"."
+                        _state.update { it.copy(feedbackMessage = msg) }
+                        addActivity(msg, "warn")
+                    }
                 }
             }
             "play_video" -> {
                 if (parsed.optString("action") != "play_video") return
-                val arr = parsed.optJSONArray("videos") ?: return
-                val items = parseMediaItems(arr, "youtube")
-                if (items.isNotEmpty()) playVideo(items.first(), items)
+                val arr = parsed.optJSONArray("videos")
+                val items = if (arr != null) parseMediaItems(arr, "youtube") else emptyList()
+                if (items.isNotEmpty()) {
+                    playVideo(items.first(), items)
+                } else {
+                    val msg = "No embeddable YouTube video found for \"${parsed.optString("query")}\"."
+                    _state.update { it.copy(feedbackMessage = msg) }
+                    addActivity(msg, "warn")
+                }
             }
             "control_music", "control_video" -> {
                 when (parsed.optString("command").lowercase()) {
@@ -1621,7 +1867,7 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
                         audioPlayback.pause()
                     }
                     "pause" -> audioPlayback.pause()
-                    "play", "resume" -> toggleTrackPlayPause()
+                    "play", "resume" -> audioPlayback.resume()
                     "next" -> if (_state.value.activeTrack != null) nextTrack() else nextVideo()
                     "previous", "prev" -> if (_state.value.activeTrack != null) prevTrack() else prevVideo()
                 }
@@ -1709,7 +1955,7 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
             if (audio != null) {
                 voice.setWakePaused(true)
                 _state.update { it.copy(hudPhase = HudPhase.SPEAKING, statusHint = "Speaking (${audio.backend.ifBlank { "cloud" }})…") }
-                audioPlayback.playTtsBytes(audio.bytes) {
+                audioPlayback.playTtsBytes(audio.bytes, audio.mediaType) {
                     voice.setWakePaused(_state.value.liveVoiceActive)
                     _state.update { cur ->
                         if (cur.hudPhase == HudPhase.SPEAKING) cur.copy(hudPhase = HudPhase.IDLE, statusHint = defaultHint(cur.uiMode))
