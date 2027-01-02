@@ -53,7 +53,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.raidennyx.jarvis.ui.theme.LocalJarvisPalette
 
-private const val KOKORO_ORIGIN = "https://kokoro20.netlify.app"
+private const val KOKORO_ORIGIN = "https://raidennyx.github.io/kokoro"
 private val KokoroCrimson = Color(0xFFC84646)
 
 private data class KokoroSectionLink(val id: String, val label: String, val path: String)
@@ -233,7 +233,8 @@ fun KokoroHubScreen(
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                             val uri = request?.url ?: return true
                             val host = uri.host.orEmpty().lowercase()
-                            return if (host == "kokoro20.netlify.app") {
+                            val path = uri.path.orEmpty()
+                            return if (host == "raidennyx.github.io" && path.startsWith("/kokoro")) {
                                 false
                             } else {
                                 onOpenExternal(uri.toString())

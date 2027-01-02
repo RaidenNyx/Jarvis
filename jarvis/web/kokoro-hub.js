@@ -2,7 +2,9 @@
 (() => {
   "use strict";
 
-  const KOKORO_ORIGIN = "https://kokoro20.netlify.app";
+  const KOKORO_ORIGIN = "https://raidennyx.github.io";
+  const KOKORO_BASE_PATH = "/kokoro";
+  const KOKORO_HOME_URL = KOKORO_ORIGIN + KOKORO_BASE_PATH + "/";
   const SECTION_PATHS = {
     home: "/",
     discover: "/discover",
@@ -24,14 +26,18 @@
 
   function sanitizeKokoroUrl(rawUrl) {
     try {
-      const parsed = new URL(rawUrl, KOKORO_ORIGIN);
-      if (parsed.origin === KOKORO_ORIGIN && parsed.protocol === "https:") {
+      const parsed = new URL(rawUrl, KOKORO_HOME_URL);
+      if (
+        parsed.origin === KOKORO_ORIGIN &&
+        parsed.protocol === "https:" &&
+        parsed.pathname.startsWith(KOKORO_BASE_PATH)
+      ) {
         return parsed.toString();
       }
     } catch {
       // fall through
     }
-    return KOKORO_ORIGIN + "/";
+    return KOKORO_HOME_URL;
   }
 
   function setActivePill(section) {
@@ -46,12 +52,15 @@
     const extLink = $("btn-kokoro-ext");
     if (!modal || !frame) return;
 
-    let targetUrl = KOKORO_ORIGIN + "/";
+    let targetUrl = KOKORO_HOME_URL;
     let activeSection = "home";
     const raw = String(urlOrSection || "home").trim();
     if (raw.startsWith("https://")) {
       targetUrl = sanitizeKokoroUrl(raw);
-      const path = new URL(targetUrl).pathname;
+      const rawPath = new URL(targetUrl).pathname;
+      const path = rawPath.startsWith(KOKORO_BASE_PATH)
+        ? rawPath.slice(KOKORO_BASE_PATH.length) || "/"
+        : rawPath;
       if (path.startsWith("/discover")) activeSection = "discover";
       else if (path.startsWith("/anime")) activeSection = "anime";
       else if (path.startsWith("/music")) activeSection = "music";
@@ -66,7 +75,7 @@
         : key === "watchlist" ? "library"
         : (key === "login" || key === "settings") ? "account"
         : key;
-      targetUrl = KOKORO_ORIGIN + (SECTION_PATHS[key] || "/");
+      targetUrl = KOKORO_ORIGIN + KOKORO_BASE_PATH + (SECTION_PATHS[key] || "/");
     }
 
     if (loadedUrl !== targetUrl) {

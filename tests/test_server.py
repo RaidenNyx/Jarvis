@@ -356,25 +356,25 @@ def test_kokoro_integration(tmp_path: Path) -> None:
 
     store = JarvisStore(tmp_path / "kdata")
     services = AssistantServices(store, TimerManager())
-    assert services.open_kokoro("music")["url"] == "https://kokoro20.netlify.app/music"
-    assert services.open_kokoro("dashboard")["url"] == "https://kokoro20.netlify.app/library?view=dashboard&tab=watching"
-    assert services.open_kokoro("home", query="frieren")["url"] == "https://kokoro20.netlify.app/search?q=frieren"
-    assert services.open_kokoro(anime_id=16498)["url"] == "https://kokoro20.netlify.app/anime/16498"
+    assert services.open_kokoro("music")["url"] == "https://raidennyx.github.io/kokoro/music"
+    assert services.open_kokoro("dashboard")["url"] == "https://raidennyx.github.io/kokoro/library?view=dashboard&tab=watching"
+    assert services.open_kokoro("home", query="frieren")["url"] == "https://raidennyx.github.io/kokoro/search?q=frieren"
+    assert services.open_kokoro(anime_id=16498)["url"] == "https://raidennyx.github.io/kokoro/anime/16498"
 
     loc = asyncio.run(handle_local_command("open kokoro music", services, user_name="Sir"))
     assert loc is not None and loc.tool_name == "open_kokoro"
-    assert loc.tool_output["url"] == "https://kokoro20.netlify.app/music"
+    assert loc.tool_output["url"] == "https://raidennyx.github.io/kokoro/music"
 
     app = create_app(_make_config(tmp_path))
     with TestClient(app) as client:
         idx = client.get("/")
-        assert "https://kokoro20.netlify.app" in idx.headers.get("content-security-policy", "")
+        assert "https://raidennyx.github.io" in idx.headers.get("content-security-policy", "")
         mock_payload = {
             "source": "kokoro",
             "query": "frieren",
             "sort": "TRENDING_DESC",
-            "items": [{"id": 154587, "title": "Frieren", "url": "https://kokoro20.netlify.app/anime/154587"}],
-            "browse_url": "https://kokoro20.netlify.app/anime",
+            "items": [{"id": 154587, "title": "Frieren", "url": "https://raidennyx.github.io/kokoro/anime/154587"}],
+            "browse_url": "https://raidennyx.github.io/kokoro/anime",
         }
         with patch.object(AssistantServices, "search_kokoro_anime", new=AsyncMock(return_value=mock_payload)):
             resp = client.get("/api/kokoro/catalog?q=frieren")

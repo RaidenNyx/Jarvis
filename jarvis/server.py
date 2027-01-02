@@ -81,7 +81,7 @@ _CSP_POLICY = "; ".join(
         "font-src 'self' data: https://fonts.gstatic.com",
         "img-src 'self' data: blob: https:",
         "media-src 'self' data: blob: https:",
-        "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://open.spotify.com https://kokoro20.netlify.app https://accounts.google.com https://*.firebaseapp.com",
+        "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://open.spotify.com https://raidennyx.github.io https://accounts.google.com https://*.firebaseapp.com",
         "connect-src 'self' wss: ws: https://*.googleapis.com https://*.gstatic.com https://*.firebaseio.com https://*.firebaseapp.com https://api.spotify.com https://accounts.spotify.com https://api.github.com https://www.youtube.com https://open.spotify.com https://graphql.anilist.co https://api.open-meteo.com https://geocoding-api.open-meteo.com",
         "worker-src 'self' blob:",
         "object-src 'none'",

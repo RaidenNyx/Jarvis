@@ -416,11 +416,11 @@ SITE_SHORTCUTS: dict[str, tuple[str, str, str]] = {
     "flowmusic": ("Google Flow Music", "https://flowmusic.google/", ""),
     "google flow music": ("Google Flow Music", "https://flowmusic.google/", ""),
     "producer ai": ("Google Flow Music", "https://flowmusic.google/", ""),
-    "kokoro": ("KOKORO 心", "https://kokoro20.netlify.app/", "https://kokoro20.netlify.app/search?q={q}"),
-    "kokoro anime": ("KOKORO 心 Anime", "https://kokoro20.netlify.app/anime", "https://kokoro20.netlify.app/search?q={q}"),
-    "kokoro radio": ("KOKORO RADIO 心ラジオ", "https://kokoro20.netlify.app/music", ""),
-    "kokoro music": ("KOKORO RADIO 心ラジオ", "https://kokoro20.netlify.app/music", ""),
-    "kokoro library": ("KOKORO 心 My Library", "https://kokoro20.netlify.app/library", ""),
+    "kokoro": ("KOKORO 心", "https://raidennyx.github.io/kokoro/", "https://raidennyx.github.io/kokoro/search?q={q}"),
+    "kokoro anime": ("KOKORO 心 Anime", "https://raidennyx.github.io/kokoro/anime", "https://raidennyx.github.io/kokoro/search?q={q}"),
+    "kokoro radio": ("KOKORO RADIO 心ラジオ", "https://raidennyx.github.io/kokoro/music", ""),
+    "kokoro music": ("KOKORO RADIO 心ラジオ", "https://raidennyx.github.io/kokoro/music", ""),
+    "kokoro library": ("KOKORO 心 My Library", "https://raidennyx.github.io/kokoro/library", ""),
 }
 
 # Safe allowlisted app launchers: canonical key -> metadata for native deep links, web fallbacks, and local desktop execution.
@@ -2128,7 +2128,7 @@ class AssistantServices:
         return {"action": f"companion_{act}", "ok": True, "data": data}
 
 
-    KOKORO_BASE_URL = "https://kokoro20.netlify.app"
+    KOKORO_BASE_URL = "https://raidennyx.github.io/kokoro"
     KOKORO_SECTIONS: dict[str, tuple[str, str]] = {
         "home": ("KOKORO 心 Home", "/"),
         "discover": ("KOKORO 心 Discover", "/discover"),
