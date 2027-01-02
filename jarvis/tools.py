@@ -2210,7 +2210,7 @@ class AssistantServices:
         per_page = max(1, min(int(limit or 8), 15))
         variables: dict[str, Any] = {"perPage": per_page, "sort": [sort_val]}
         arg_defs = ["$perPage: Int", "$sort: [MediaSort]"]
-        filters = ["type: ANIME", "isAdult: false"]
+        filters = ["type: ANIME", "isAdult: false", "sort: $sort"]
         if (query or "").strip():
             variables["search"] = query.strip()
             arg_defs.append("$search: String")
