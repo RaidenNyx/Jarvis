@@ -70,6 +70,7 @@ private val KOKORO_LINKS = listOf(
     KokoroSectionLink("music", "Music 心", "/music"),
     KokoroSectionLink("library", "Library", "/library"),
     KokoroSectionLink("dashboard", "Dashboard", "/library?view=dashboard&tab=watching"),
+    KokoroSectionLink("community", "Community", "/community"),
     KokoroSectionLink("search", "Search", "/search"),
     KokoroSectionLink("account", "Account", "/login")
 )
@@ -143,6 +144,7 @@ fun KokoroHubScreen(
             currentUrl.contains("/music") -> "music"
             currentUrl.contains("view=dashboard") -> "dashboard"
             currentUrl.contains("/library") -> "library"
+            currentUrl.contains("/community") -> "community"
             currentUrl.contains("/search") -> "search"
             currentUrl.contains("/login") || currentUrl.contains("/settings") -> "account"
             else -> "home"

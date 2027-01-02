@@ -2136,6 +2136,9 @@ class AssistantServices:
         "music": ("KOKORO RADIO 心ラジオ", "/music"),
         "radio": ("KOKORO RADIO 心ラジオ", "/music"),
         "community": ("KOKORO 心 Community", "/community"),
+        "reviews": ("KOKORO 心 Reviews", "/community?tab=reviews"),
+        "discussions": ("KOKORO 心 Discussions", "/community"),
+        "schedule": ("KOKORO 心 Airing Schedule", "/discover"),
         "library": ("KOKORO 心 My Library", "/library"),
         "watchlist": ("KOKORO 心 Watchlist", "/library"),
         "dashboard": ("KOKORO 心 Dashboard", "/library?view=dashboard&tab=watching"),
@@ -2149,7 +2152,7 @@ class AssistantServices:
         """Open the connected KOKORO 心 anime & music website directly inside the Jarvis app and web HUD.
 
         Args:
-            section: One of 'home', 'discover', 'anime', 'music', 'library', 'dashboard', 'community', 'search', 'account', 'login', or 'settings'.
+            section: One of 'home', 'discover', 'schedule', 'anime', 'music', 'library', 'dashboard', 'community', 'reviews', 'discussions', 'search', 'account', 'login', or 'settings'.
             query: Optional search text when section is 'search' or 'anime'.
             anime_id: Optional AniList anime ID to open its detail page directly on Kokoro.
         """
@@ -2181,6 +2184,10 @@ class AssistantServices:
             norm_sec = "library"
         elif norm_sec in ("login", "settings"):
             norm_sec = "account"
+        elif norm_sec in ("reviews", "discussions"):
+            norm_sec = "community"
+        elif norm_sec == "schedule":
+            norm_sec = "discover"
         return {
             "action": "open_kokoro",
             "section": norm_sec,

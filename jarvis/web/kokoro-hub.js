@@ -15,6 +15,9 @@
     watchlist: "/library",
     dashboard: "/library?view=dashboard&tab=watching",
     community: "/community",
+    reviews: "/community?tab=reviews",
+    discussions: "/community",
+    schedule: "/discover",
     search: "/search",
     account: "/login",
     login: "/login",
@@ -74,6 +77,8 @@
         key === "radio" ? "music"
         : key === "watchlist" ? "library"
         : (key === "login" || key === "settings") ? "account"
+        : (key === "reviews" || key === "discussions") ? "community"
+        : key === "schedule" ? "discover"
         : key;
       targetUrl = KOKORO_ORIGIN + KOKORO_BASE_PATH + (SECTION_PATHS[key] || "/");
     }
