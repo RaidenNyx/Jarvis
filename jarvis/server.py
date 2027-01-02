@@ -1263,6 +1263,7 @@ def create_app(
         openings: list[str] = []
         endings: list[str] = []
         source = "none"
+        import httpx
         async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
             # 1) AnimeThemes API (server-side, avoids browser CORS)
             try:
