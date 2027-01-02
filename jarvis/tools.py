@@ -2140,13 +2140,16 @@ class AssistantServices:
         "watchlist": ("KOKORO 心 Watchlist", "/library"),
         "dashboard": ("KOKORO 心 Dashboard", "/library?view=dashboard&tab=watching"),
         "search": ("KOKORO 心 Search", "/search"),
+        "account": ("KOKORO 心 Account", "/login"),
+        "login": ("KOKORO 心 Sign In", "/login"),
+        "settings": ("KOKORO 心 Account Settings", "/settings"),
     }
 
     def open_kokoro(self, section: str = "home", query: str = "", anime_id: int = 0) -> dict[str, Any]:
         """Open the connected KOKORO 心 anime & music website directly inside the Jarvis app and web HUD.
 
         Args:
-            section: One of 'home', 'discover', 'anime', 'music', 'library', 'dashboard', 'community', or 'search'.
+            section: One of 'home', 'discover', 'anime', 'music', 'library', 'dashboard', 'community', 'search', 'account', 'login', or 'settings'.
             query: Optional search text when section is 'search' or 'anime'.
             anime_id: Optional AniList anime ID to open its detail page directly on Kokoro.
         """
@@ -2176,6 +2179,8 @@ class AssistantServices:
             norm_sec = "music"
         elif norm_sec == "watchlist":
             norm_sec = "library"
+        elif norm_sec in ("login", "settings"):
+            norm_sec = "account"
         return {
             "action": "open_kokoro",
             "section": norm_sec,

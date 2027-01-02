@@ -14,6 +14,9 @@
     dashboard: "/library?view=dashboard&tab=watching",
     community: "/community",
     search: "/search",
+    account: "/login",
+    login: "/login",
+    settings: "/settings",
   };
 
   const $ = (id) => document.getElementById(id);
@@ -55,9 +58,14 @@
       else if (path.startsWith("/library")) activeSection = targetUrl.includes("dashboard") ? "dashboard" : "library";
       else if (path.startsWith("/community")) activeSection = "community";
       else if (path.startsWith("/search")) activeSection = "search";
+      else if (path.startsWith("/login") || path.startsWith("/settings")) activeSection = "account";
     } else {
       const key = raw.toLowerCase();
-      activeSection = key === "radio" ? "music" : key === "watchlist" ? "library" : key;
+      activeSection =
+        key === "radio" ? "music"
+        : key === "watchlist" ? "library"
+        : (key === "login" || key === "settings") ? "account"
+        : key;
       targetUrl = KOKORO_ORIGIN + (SECTION_PATHS[key] || "/");
     }
 
