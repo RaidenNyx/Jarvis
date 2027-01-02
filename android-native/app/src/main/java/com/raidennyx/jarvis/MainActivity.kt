@@ -215,6 +215,8 @@ class MainActivity : ComponentActivity() {
                         },
                         onDisconnectSpotify = vm::disconnectSpotify,
                         onYoutubeFallback = vm::playYoutubeFallback,
+                        onOpenKokoro = vm::openKokoro,
+                        onCloseKokoro = vm::closeKokoro,
                         onAddTimer = vm::addTimer,
                         onCancelTimer = vm::cancelTimer,
                         onAddReminder = vm::addReminder,

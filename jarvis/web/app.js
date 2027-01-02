@@ -3123,6 +3123,15 @@
             } catch {
               // ignore non-JSON tool output
             }
+          } else if (ok && tc.name === "open_kokoro" && tc.output) {
+            try {
+              const parsed = JSON.parse(tc.output);
+              if (parsed?.action === "open_kokoro" && parsed?.url && window.JarvisKokoro) {
+                window.JarvisKokoro.open(parsed.url);
+              }
+            } catch {
+              // ignore non-JSON tool output
+            }
           } else if (ok && (tc.name === "open_website" || tc.name === "open_app") && tc.output && state.turnInitiatedHere) {
             try {
               const parsed = JSON.parse(tc.output);

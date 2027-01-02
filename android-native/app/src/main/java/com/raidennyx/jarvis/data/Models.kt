@@ -242,6 +242,8 @@ data class JarvisUiState(
     val activeVideo: MediaItem? = null,
     val videoQueue: List<MediaItem> = emptyList(),
     val videoMode: VideoMode = VideoMode.CLOSED,
+    val kokoroOpen: Boolean = false,
+    val kokoroUrl: String = "https://kokoro20.netlify.app/",
     val serverConfig: ServerConfig = ServerConfig(),
     val providerChoice: String = "auto",
     val modelChoice: String = "",
@@ -325,9 +327,10 @@ object JarvisCatalogs {
     )
     val QUICK_PROMPTS = listOf(
         "Morning briefing",
+        "Open Kokoro",
+        "Trending on Kokoro",
         "System diagnostics",
         "Weather today",
-        "What time is it?",
         "Make a chill lo-fi beat",
         "Play anime piano"
     )

@@ -343,3 +343,41 @@ def test_music_search_endpoint(tmp_path: Path) -> None:
             assert data["source"] == "youtube"
             assert data["query"] == "sample anime"
             assert data["tracks"][0]["id"] == "dQw4w9WgXcQ"
+
+
+def test_kokoro_integration(tmp_path: Path) -> None:
+    import asyncio
+    from unittest.mock import AsyncMock, patch
+
+    from jarvis.local_fallback import handle_local_command
+    from jarvis.store import JarvisStore
+    from jarvis.telemetry import TimerManager
+    from jarvis.tools import AssistantServices
+
+    store = JarvisStore(tmp_path / "kdata")
+    services = AssistantServices(store, TimerManager())
+    assert services.open_kokoro("music")["url"] == "https://kokoro20.netlify.app/music"
+    assert services.open_kokoro("dashboard")["url"] == "https://kokoro20.netlify.app/library?view=dashboard&tab=watching"
+    assert services.open_kokoro("home", query="frieren")["url"] == "https://kokoro20.netlify.app/search?q=frieren"
+    assert services.open_kokoro(anime_id=16498)["url"] == "https://kokoro20.netlify.app/anime/16498"
+
+    loc = asyncio.run(handle_local_command("open kokoro music", services, user_name="Sir"))
+    assert loc is not None and loc.tool_name == "open_kokoro"
+    assert loc.tool_output["url"] == "https://kokoro20.netlify.app/music"
+
+    app = create_app(_make_config(tmp_path))
+    with TestClient(app) as client:
+        idx = client.get("/")
+        assert "https://kokoro20.netlify.app" in idx.headers.get("content-security-policy", "")
+        mock_payload = {
+            "source": "kokoro",
+            "query": "frieren",
+            "sort": "TRENDING_DESC",
+            "items": [{"id": 154587, "title": "Frieren", "url": "https://kokoro20.netlify.app/anime/154587"}],
+            "browse_url": "https://kokoro20.netlify.app/anime",
+        }
+        with patch.object(AssistantServices, "search_kokoro_anime", new=AsyncMock(return_value=mock_payload)):
+            resp = client.get("/api/kokoro/catalog?q=frieren")
+            assert resp.status_code == 200
+            assert resp.json()["items"][0]["id"] == 154587
+

@@ -4039,3 +4039,119 @@ html[data-theme="anime"] .toast.warn {
 
 
 
+
+/* --- KOKORO 心 Embedded Hub --- */
+.kokoro-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: #c84646;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.kokoro-badge-lg {
+  width: 24px;
+  height: 24px;
+  font-size: 13px;
+}
+.kokoro-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 980;
+  background: rgba(5, 9, 16, 0.72);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+}
+.kokoro-modal[hidden] {
+  display: none !important;
+}
+.kokoro-shell {
+  width: min(1240px, 100%);
+  height: min(92vh, 920px);
+  background: var(--bg-panel, #101827);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  border-radius: 18px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+.kokoro-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  background: var(--bg-panel-strong, rgba(16, 24, 39, 0.96));
+  flex-wrap: wrap;
+}
+.kokoro-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  color: var(--text, #eef6fc);
+}
+.kokoro-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 180px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.kokoro-pills::-webkit-scrollbar {
+  display: none;
+}
+.kokoro-pill {
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  background: transparent;
+  color: var(--text-dim, #93a7be);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.kokoro-pill.is-active,
+.kokoro-pill:hover {
+  background: rgba(200, 70, 70, 0.18);
+  border-color: rgba(200, 70, 70, 0.65);
+  color: #f87171;
+}
+.kokoro-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.kokoro-actions .vp-icon-btn {
+  text-decoration: none;
+  font-size: 14px;
+  color: var(--text-dim, #93a7be);
+}
+.kokoro-frame-wrap {
+  flex: 1;
+  background: #f7f5f0;
+  min-height: 0;
+}
+.kokoro-frame-wrap iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+}
+body.kokoro-open {
+  overflow: hidden;
+}

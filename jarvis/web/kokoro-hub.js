@@ -1,0 +1,125 @@
+/* J.A.R.V.I.S. — Embedded KOKORO 心 Anime & Radio Hub */
+(() => {
+  "use strict";
+
+  const KOKORO_ORIGIN = "https://kokoro20.netlify.app";
+  const SECTION_PATHS = {
+    home: "/",
+    discover: "/discover",
+    anime: "/anime",
+    music: "/music",
+    radio: "/music",
+    library: "/library",
+    watchlist: "/library",
+    dashboard: "/library?view=dashboard&tab=watching",
+    community: "/community",
+    search: "/search",
+  };
+
+  const $ = (id) => document.getElementById(id);
+  let loadedUrl = "";
+
+  function sanitizeKokoroUrl(rawUrl) {
+    try {
+      const parsed = new URL(rawUrl, KOKORO_ORIGIN);
+      if (parsed.origin === KOKORO_ORIGIN && parsed.protocol === "https:") {
+        return parsed.toString();
+      }
+    } catch {
+      // fall through
+    }
+    return KOKORO_ORIGIN + "/";
+  }
+
+  function setActivePill(section) {
+    document.querySelectorAll(".kokoro-pill[data-kokoro-section]").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.getAttribute("data-kokoro-section") === section);
+    });
+  }
+
+  function open(urlOrSection = "home") {
+    const modal = $("kokoro-modal");
+    const frame = $("kokoro-iframe");
+    const extLink = $("btn-kokoro-ext");
+    if (!modal || !frame) return;
+
+    let targetUrl = KOKORO_ORIGIN + "/";
+    let activeSection = "home";
+    const raw = String(urlOrSection || "home").trim();
+    if (raw.startsWith("https://")) {
+      targetUrl = sanitizeKokoroUrl(raw);
+      const path = new URL(targetUrl).pathname;
+      if (path.startsWith("/discover")) activeSection = "discover";
+      else if (path.startsWith("/anime")) activeSection = "anime";
+      else if (path.startsWith("/music")) activeSection = "music";
+      else if (path.startsWith("/library")) activeSection = targetUrl.includes("dashboard") ? "dashboard" : "library";
+      else if (path.startsWith("/community")) activeSection = "community";
+      else if (path.startsWith("/search")) activeSection = "search";
+    } else {
+      const key = raw.toLowerCase();
+      activeSection = key === "radio" ? "music" : key === "watchlist" ? "library" : key;
+      targetUrl = KOKORO_ORIGIN + (SECTION_PATHS[key] || "/");
+    }
+
+    if (loadedUrl !== targetUrl) {
+      loadedUrl = targetUrl;
+      frame.src = targetUrl;
+    }
+    if (extLink) extLink.href = targetUrl;
+    setActivePill(activeSection);
+    modal.hidden = false;
+    document.body.classList.add("kokoro-open");
+    const trigger = $("btn-kokoro-hub");
+    if (trigger) trigger.setAttribute("aria-expanded", "true");
+  }
+
+  function close() {
+    const modal = $("kokoro-modal");
+    if (!modal) return;
+    modal.hidden = true;
+    document.body.classList.remove("kokoro-open");
+    const trigger = $("btn-kokoro-hub");
+    if (trigger) trigger.setAttribute("aria-expanded", "false");
+  }
+
+  function reload() {
+    const frame = $("kokoro-iframe");
+    if (!frame || !loadedUrl) return;
+    frame.src = loadedUrl;
+  }
+
+  function init() {
+    const btnOpen = $("btn-kokoro-hub");
+    const btnClose = $("btn-kokoro-close");
+    const btnReload = $("btn-kokoro-reload");
+    const modal = $("kokoro-modal");
+
+    btnOpen?.addEventListener("click", () => {
+      if (modal && !modal.hidden) close();
+      else open(loadedUrl || "home");
+    });
+    btnClose?.addEventListener("click", close);
+    btnReload?.addEventListener("click", reload);
+    modal?.addEventListener("click", (e) => {
+      if (e.target === modal) close();
+    });
+
+    document.querySelectorAll(".kokoro-pill[data-kokoro-section]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sec = btn.getAttribute("data-kokoro-section") || "home";
+        open(sec);
+      });
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && modal && !modal.hidden) close();
+    });
+  }
+
+  window.JarvisKokoro = { open, close, reload };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();

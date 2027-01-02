@@ -99,6 +99,7 @@ import com.raidennyx.jarvis.ui.components.ConfirmationCard
 import com.raidennyx.jarvis.ui.components.FloatingMiniPlayer
 import com.raidennyx.jarvis.ui.components.InAppMediaSheet
 import com.raidennyx.jarvis.ui.components.VoiceOrb
+import com.raidennyx.jarvis.ui.screens.KokoroHubScreen
 import com.raidennyx.jarvis.ui.screens.SettingsScreen
 import com.raidennyx.jarvis.ui.screens.StudioScreen
 import com.raidennyx.jarvis.ui.theme.LocalJarvisPalette
@@ -138,6 +139,8 @@ fun MainScreen(
     onConnectSpotify: (String) -> Unit,
     onDisconnectSpotify: () -> Unit,
     onYoutubeFallback: (String) -> Unit,
+    onOpenKokoro: (String) -> Unit = {},
+    onCloseKokoro: () -> Unit = {},
     onAddTimer: (Int, String) -> Unit,
     onCancelTimer: (String) -> Unit,
     onAddReminder: (String, String) -> Unit,
@@ -218,6 +221,7 @@ fun MainScreen(
                     state = state,
                     onToggleLiveVoice = onToggleLiveVoice,
                     onToggleMode = onToggleMode,
+                    onOpenKokoro = { onOpenKokoro(state.kokoroUrl) },
                     onNewSession = onNewSession
                 )
             },
@@ -365,6 +369,15 @@ fun MainScreen(
                 }
             }
         }
+
+        if (state.kokoroOpen) {
+            KokoroHubScreen(
+                targetUrl = state.kokoroUrl,
+                onNavigateSection = onOpenKokoro,
+                onOpenExternal = onOpenUrl,
+                onClose = onCloseKokoro
+            )
+        }
     }
 }
 
@@ -373,6 +386,7 @@ private fun TopHeader(
     state: JarvisUiState,
     onToggleLiveVoice: () -> Unit,
     onToggleMode: () -> Unit,
+    onOpenKokoro: () -> Unit,
     onNewSession: () -> Unit
 ) {
     val palette = LocalJarvisPalette.current
@@ -384,7 +398,7 @@ private fun TopHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 9.dp),
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -416,6 +430,18 @@ private fun TopHeader(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            Surface(
+                shape = RoundedCornerShape(9.dp),
+                color = Color(0xFFC84646),
+                modifier = Modifier
+                    .size(28.dp)
+                    .clickable(onClick = onOpenKokoro)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text("心", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            Spacer(Modifier.width(6.dp))
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = if (state.liveVoiceActive) palette.ok.copy(alpha = 0.18f) else palette.surfaceStrong,

@@ -14,7 +14,7 @@ import socket
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qs, quote, urljoin, urlparse
+from urllib.parse import parse_qs, quote, quote_plus, urljoin, urlparse
 import xml.etree.ElementTree as ET
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -416,6 +416,11 @@ SITE_SHORTCUTS: dict[str, tuple[str, str, str]] = {
     "flowmusic": ("Google Flow Music", "https://flowmusic.google/", ""),
     "google flow music": ("Google Flow Music", "https://flowmusic.google/", ""),
     "producer ai": ("Google Flow Music", "https://flowmusic.google/", ""),
+    "kokoro": ("KOKORO 心", "https://kokoro20.netlify.app/", "https://kokoro20.netlify.app/search?q={q}"),
+    "kokoro anime": ("KOKORO 心 Anime", "https://kokoro20.netlify.app/anime", "https://kokoro20.netlify.app/search?q={q}"),
+    "kokoro radio": ("KOKORO RADIO 心ラジオ", "https://kokoro20.netlify.app/music", ""),
+    "kokoro music": ("KOKORO RADIO 心ラジオ", "https://kokoro20.netlify.app/music", ""),
+    "kokoro library": ("KOKORO 心 My Library", "https://kokoro20.netlify.app/library", ""),
 }
 
 # Safe allowlisted app launchers: canonical key -> metadata for native deep links, web fallbacks, and local desktop execution.
@@ -2123,6 +2128,157 @@ class AssistantServices:
         return {"action": f"companion_{act}", "ok": True, "data": data}
 
 
+    KOKORO_BASE_URL = "https://kokoro20.netlify.app"
+    KOKORO_SECTIONS: dict[str, tuple[str, str]] = {
+        "home": ("KOKORO 心 Home", "/"),
+        "discover": ("KOKORO 心 Discover", "/discover"),
+        "anime": ("KOKORO 心 Anime Catalog", "/anime"),
+        "music": ("KOKORO RADIO 心ラジオ", "/music"),
+        "radio": ("KOKORO RADIO 心ラジオ", "/music"),
+        "community": ("KOKORO 心 Community", "/community"),
+        "library": ("KOKORO 心 My Library", "/library"),
+        "watchlist": ("KOKORO 心 Watchlist", "/library"),
+        "dashboard": ("KOKORO 心 Dashboard", "/library?view=dashboard&tab=watching"),
+        "search": ("KOKORO 心 Search", "/search"),
+    }
+
+    def open_kokoro(self, section: str = "home", query: str = "", anime_id: int = 0) -> dict[str, Any]:
+        """Open the connected KOKORO 心 anime & music website directly inside the Jarvis app and web HUD.
+
+        Args:
+            section: One of 'home', 'discover', 'anime', 'music', 'library', 'dashboard', 'community', or 'search'.
+            query: Optional search text when section is 'search' or 'anime'.
+            anime_id: Optional AniList anime ID to open its detail page directly on Kokoro.
+        """
+        sec = (section or "home").strip().lower().replace(" ", "_")
+        clean_q = (query or "").strip()
+        if anime_id and int(anime_id) > 0:
+            aid = int(anime_id)
+            return {
+                "action": "open_kokoro",
+                "section": "anime_detail",
+                "anime_id": aid,
+                "label": f"KOKORO Anime #{aid}",
+                "url": f"{self.KOKORO_BASE_URL}/anime/{aid}",
+            }
+        if clean_q and sec in ("home", "search", "anime"):
+            encoded = quote_plus(clean_q)
+            return {
+                "action": "open_kokoro",
+                "section": "search",
+                "query": clean_q,
+                "label": f"KOKORO Search: {clean_q[:40]}",
+                "url": f"{self.KOKORO_BASE_URL}/search?q={encoded}",
+            }
+        label, path = self.KOKORO_SECTIONS.get(sec, self.KOKORO_SECTIONS["home"])
+        norm_sec = sec if sec in self.KOKORO_SECTIONS else "home"
+        if norm_sec == "radio":
+            norm_sec = "music"
+        elif norm_sec == "watchlist":
+            norm_sec = "library"
+        return {
+            "action": "open_kokoro",
+            "section": norm_sec,
+            "query": clean_q,
+            "label": label,
+            "url": f"{self.KOKORO_BASE_URL}{path}",
+        }
+
+    async def search_kokoro_anime(
+        self,
+        query: str = "",
+        genre: str = "",
+        season: str = "",
+        year: int = 0,
+        sort: str = "TRENDING_DESC",
+        limit: int = 8,
+    ) -> dict[str, Any]:
+        """Browse or search live anime data powering KOKORO 心 (via AniList public GraphQL API).
+
+        Args:
+            query: Optional anime title search (English or Japanese).
+            genre: Optional genre filter (e.g. 'Action', 'Romance', 'Sci-Fi', 'Slice of Life').
+            season: Optional season filter ('WINTER', 'SPRING', 'SUMMER', 'FALL').
+            year: Optional release year (e.g. 2027).
+            sort: 'TRENDING_DESC', 'POPULARITY_DESC', 'SCORE_DESC', 'START_DATE_DESC', or 'TITLE_ROMAJI'.
+            limit: Number of results (1-15).
+        """
+        allowed_sorts = {"TRENDING_DESC", "POPULARITY_DESC", "SCORE_DESC", "START_DATE_DESC", "TITLE_ROMAJI"}
+        sort_val = (sort or "TRENDING_DESC").strip().upper()
+        if sort_val not in allowed_sorts:
+            sort_val = "TRENDING_DESC"
+        per_page = max(1, min(int(limit or 8), 15))
+        variables: dict[str, Any] = {"perPage": per_page, "sort": [sort_val]}
+        arg_defs = ["$perPage: Int", "$sort: [MediaSort]"]
+        filters = ["type: ANIME", "isAdult: false"]
+        if (query or "").strip():
+            variables["search"] = query.strip()
+            arg_defs.append("$search: String")
+            filters.append("search: $search")
+        if (genre or "").strip():
+            variables["genre"] = genre.strip()
+            arg_defs.append("$genre: String")
+            filters.append("genre: $genre")
+        season_up = (season or "").strip().upper()
+        if season_up in ("WINTER", "SPRING", "SUMMER", "FALL"):
+            variables["season"] = season_up
+            arg_defs.append("$season: MediaSeason")
+            filters.append("season: $season")
+        if year and 1960 <= int(year) <= 2030:
+            variables["seasonYear"] = int(year)
+            arg_defs.append("$seasonYear: Int")
+            filters.append("seasonYear: $seasonYear")
+
+        gql = (
+            f"query ({', '.join(arg_defs)}) {{ "
+            f"Page(page: 1, perPage: $perPage) {{ "
+            f"media({', '.join(filters)}) {{ "
+            "id title { english romaji native } format status episodes averageScore season seasonYear genres "
+            "coverImage { large } "
+            "} } }"
+        )
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post(
+                "https://graphql.anilist.co",
+                json={"query": gql, "variables": variables},
+                headers={"Accept": "application/json"},
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+
+        raw_items = (((payload.get("data") or {}).get("Page") or {}).get("media")) or []
+        results: list[dict[str, Any]] = []
+        for m in raw_items:
+            aid = int(m.get("id") or 0)
+            if not aid:
+                continue
+            titles = m.get("title") or {}
+            title = titles.get("english") or titles.get("romaji") or titles.get("native") or f"Anime #{aid}"
+            results.append(
+                {
+                    "id": aid,
+                    "title": str(title)[:120],
+                    "native_title": str(titles.get("native") or "")[:120],
+                    "format": str(m.get("format") or ""),
+                    "status": str(m.get("status") or ""),
+                    "episodes": m.get("episodes"),
+                    "score": m.get("averageScore"),
+                    "season": str(m.get("season") or ""),
+                    "year": m.get("seasonYear"),
+                    "genres": (m.get("genres") or [])[:4],
+                    "cover": str((m.get("coverImage") or {}).get("large") or ""),
+                    "url": f"{self.KOKORO_BASE_URL}/anime/{aid}",
+                }
+            )
+        return {
+            "source": "kokoro",
+            "query": (query or "").strip(),
+            "sort": sort_val,
+            "items": results,
+            "browse_url": f"{self.KOKORO_BASE_URL}/anime",
+        }
+
+
 def build_toolkit(
     services: AssistantServices,
     workspace_dir: Path,
@@ -2149,6 +2305,8 @@ def build_toolkit(
         JarvisTool(services.generate_music, is_read_only=False, is_concurrency_safe=False, auto_allow=True),
         JarvisTool(services.edit_music, is_read_only=False, is_concurrency_safe=False, auto_allow=True),
         JarvisTool(services.open_flow_music, is_read_only=True, auto_allow=True),
+        JarvisTool(services.open_kokoro, is_read_only=True, auto_allow=True),
+        JarvisTool(services.search_kokoro_anime, is_read_only=True, auto_allow=True),
         JarvisTool(services.play_video, is_read_only=True, auto_allow=True),
         JarvisTool(services.control_video, is_read_only=True, auto_allow=True),
         JarvisTool(services.open_website, is_read_only=True, auto_allow=True),

@@ -719,6 +719,7 @@ async def handle_local_command(
         if (
             not re.search(r"\b(?:timer|reminder|note|session)s?\b", body, re.I)
             and not re.search(r"\b(?:flow\s*music|producer\s*ai)\b", body, re.I)
+            and not re.search(r"\bkokoro\b", body, re.I)
         ):
             body_clean = body
             suffix_re = re.compile(
@@ -858,6 +859,47 @@ async def handle_local_command(
                     tool_args={"query": vreq},
                     tool_output={"error": str(exc)},
                 )
+
+    # KOKORO 心 Anime & Radio Hub (embedded live website + AniList GraphQL catalog)
+    kokoro_open_m = re.match(
+        r"^(?:open|launch|show|check|go to)\s+(?:my\s+)?kokoro(?:\s+(home|discover|anime|music|radio|library|watchlist|dashboard|community))?(?:\s+(?:and\s+search|search|for)\s+(.+))?$",
+        clean_raw,
+        re.I,
+    )
+    if kokoro_open_m:
+        sec = (kokoro_open_m.group(1) or "home").lower()
+        q = (kokoro_open_m.group(2) or "").strip()
+        res = services.open_kokoro(section=sec, query=q)
+        return LocalCommandResult(
+            reply=f"Opening {res.get('label', 'KOKORO 心')} inside Jarvis, {user_name}.",
+            tool_name="open_kokoro",
+            tool_args={"section": sec, "query": q},
+            tool_output=res,
+        )
+
+    kokoro_trend_m = re.search(r"\btrending\b.*\bkokoro\b|\bkokoro\b.*\btrending\b", clean_raw, re.I)
+    if kokoro_trend_m:
+        try:
+            res = await services.search_kokoro_anime(sort="TRENDING_DESC", limit=6)
+            titles = [it["title"] for it in res.get("items", [])[:5]]
+            reply = (
+                f"Trending on KOKORO right now: {', '.join(titles)}."
+                if titles
+                else "I couldn't load trending anime from KOKORO right now."
+            )
+            return LocalCommandResult(
+                reply=reply,
+                tool_name="search_kokoro_anime",
+                tool_args={"sort": "TRENDING_DESC", "limit": 6},
+                tool_output=res,
+            )
+        except Exception as exc:
+            return LocalCommandResult(
+                reply=f"I couldn't reach KOKORO's anime catalog: {exc}",
+                tool_name="search_kokoro_anime",
+                tool_args={"sort": "TRENDING_DESC"},
+                tool_output={"error": str(exc)},
+            )
 
     # AI Music Generation (Google Flow Music launcher / Lyria 4 studio)
     flow_open_m = re.match(

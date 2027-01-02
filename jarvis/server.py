@@ -81,8 +81,8 @@ _CSP_POLICY = "; ".join(
         "font-src 'self' data: https://fonts.gstatic.com",
         "img-src 'self' data: blob: https:",
         "media-src 'self' data: blob: https:",
-        "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://open.spotify.com https://accounts.google.com https://*.firebaseapp.com",
-        "connect-src 'self' wss: ws: https://*.googleapis.com https://*.gstatic.com https://*.firebaseio.com https://*.firebaseapp.com https://api.spotify.com https://accounts.spotify.com https://api.github.com https://www.youtube.com https://open.spotify.com https://api.open-meteo.com https://geocoding-api.open-meteo.com",
+        "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://open.spotify.com https://kokoro20.netlify.app https://accounts.google.com https://*.firebaseapp.com",
+        "connect-src 'self' wss: ws: https://*.googleapis.com https://*.gstatic.com https://*.firebaseio.com https://*.firebaseapp.com https://api.spotify.com https://accounts.spotify.com https://api.github.com https://www.youtube.com https://open.spotify.com https://graphql.anilist.co https://api.open-meteo.com https://geocoding-api.open-meteo.com",
         "worker-src 'self' blob:",
         "object-src 'none'",
         "base-uri 'self'",
@@ -1202,6 +1202,38 @@ def create_app(
         except Exception:
             return _with_sid_cookie(JSONResponse({"query": q, "source": "youtube", "tracks": []}), request, new_sid)
 
+    async def kokoro_catalog_api(request: Request) -> Response:
+        sess, new_sid = await _resolve_http_session(request)
+        qp = request.query_params
+        q = (qp.get("q") or "").strip()[:120]
+        genre = (qp.get("genre") or "").strip()[:40]
+        season = (qp.get("season") or "").strip()[:16]
+        sort = (qp.get("sort") or "TRENDING_DESC").strip()[:24]
+        try:
+            year = int(qp.get("year") or 0)
+        except ValueError:
+            year = 0
+        try:
+            limit = int(qp.get("limit") or 10)
+        except ValueError:
+            limit = 10
+        try:
+            data = await sess.agent.services.search_kokoro_anime(
+                query=q,
+                genre=genre,
+                season=season,
+                year=year,
+                sort=sort,
+                limit=limit,
+            )
+            return _with_sid_cookie(JSONResponse(data), request, new_sid)
+        except Exception as exc:
+            return _with_sid_cookie(
+                JSONResponse({"source": "kokoro", "items": [], "error": str(exc)[:200]}, status_code=502),
+                request,
+                new_sid,
+            )
+
     async def generate_music_api(request: Request) -> Response:
         blocked = _reject_cross_origin(request)
         if blocked is not None:
@@ -2001,6 +2033,7 @@ def create_app(
         Route("/api/attachments/{att_id}", delete_attachment, methods=["DELETE"]),
         Route("/api/music/generated", list_generated_music, methods=["GET"]),
         Route("/api/music/search", search_music_api, methods=["GET"]),
+        Route("/api/kokoro/catalog", kokoro_catalog_api, methods=["GET"]),
         Route("/api/music/generate", generate_music_api, methods=["POST"]),
         Route("/api/music/generated/{track_id}", stream_generated_music, methods=["GET"]),
         Route("/api/music/generated/{track_id}", delete_generated_music, methods=["DELETE"]),

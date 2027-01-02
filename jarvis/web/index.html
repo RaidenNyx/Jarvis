@@ -64,6 +64,11 @@
           <span id="badge-console" class="tiny-badge" hidden>0</span>
         </button>
 
+        <button id="btn-kokoro-hub" class="ghost-btn kokoro-nav-btn nav-icon-collapse" type="button" title="Open KOKORO 心 (anime, radio &amp; watchlist)" aria-label="Open Kokoro hub" aria-expanded="false" aria-controls="kokoro-modal">
+          <span class="kokoro-badge" aria-hidden="true">心</span>
+          <span class="btn-label">Kokoro</span>
+        </button>
+
         <button id="btn-pwa-install" class="ghost-btn pwa-install-btn nav-icon-collapse" type="button" title="Install Jarvis app on this device" aria-label="Install app" hidden>
           <svg class="nav-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" />
@@ -914,12 +919,41 @@
     </button>
   </div>
 
+  <div id="kokoro-modal" class="kokoro-modal" role="dialog" aria-modal="true" aria-label="KOKORO 心 Hub" hidden>
+    <div class="kokoro-shell">
+      <div class="kokoro-head">
+        <div class="kokoro-brand">
+          <span class="kokoro-badge kokoro-badge-lg" aria-hidden="true">心</span>
+          <span>KOKORO</span>
+        </div>
+        <div class="kokoro-pills" role="tablist" aria-label="Kokoro sections">
+          <button type="button" class="kokoro-pill is-active" data-kokoro-section="home">Home</button>
+          <button type="button" class="kokoro-pill" data-kokoro-section="discover">Discover</button>
+          <button type="button" class="kokoro-pill" data-kokoro-section="anime">Anime</button>
+          <button type="button" class="kokoro-pill" data-kokoro-section="music">Music 心</button>
+          <button type="button" class="kokoro-pill" data-kokoro-section="library">Library</button>
+          <button type="button" class="kokoro-pill" data-kokoro-section="dashboard">Dashboard</button>
+          <button type="button" class="kokoro-pill" data-kokoro-section="search">Search</button>
+        </div>
+        <div class="kokoro-actions">
+          <button id="btn-kokoro-reload" class="vp-icon-btn" type="button" title="Reload Kokoro" aria-label="Reload Kokoro">↻</button>
+          <a id="btn-kokoro-ext" class="vp-icon-btn" href="https://kokoro20.netlify.app/" target="_blank" rel="noopener noreferrer" title="Open in new tab" aria-label="Open Kokoro in new tab">↗</a>
+          <button id="btn-kokoro-close" class="vp-icon-btn" type="button" title="Close Kokoro" aria-label="Close Kokoro">✕</button>
+        </div>
+      </div>
+      <div class="kokoro-frame-wrap">
+        <iframe id="kokoro-iframe" title="KOKORO 心" src="about:blank" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe>
+      </div>
+    </div>
+  </div>
+
   <div id="toast-stack" class="toast-stack" aria-live="assertive"></div>
 
   <script type="module" src="/static/firebase-client.js?v=24"></script>
   <script src="/static/music-player.js?v=24"></script>
   <script src="/static/video-player.js?v=24"></script>
+  <script src="/static/kokoro-hub.js?v=1"></script>
   <script src="/static/live-voice.js?v=3"></script>
-  <script src="/static/app.js?v=44"></script>
+  <script src="/static/app.js?v=45"></script>
 </body>
 </html>

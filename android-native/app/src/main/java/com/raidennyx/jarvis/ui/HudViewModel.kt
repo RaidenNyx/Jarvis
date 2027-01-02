@@ -929,6 +929,17 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(feedbackMessage = "Spotify disconnected.") }
     }
 
+    fun openKokoro(url: String = "https://kokoro20.netlify.app/") {
+        val safeUrl = if (url.startsWith("https://kokoro20.netlify.app", ignoreCase = true)) url
+        else "https://kokoro20.netlify.app/"
+        _state.update { it.copy(kokoroOpen = true, kokoroUrl = safeUrl) }
+        addActivity("Opened KOKORO 心 Hub", "info")
+    }
+
+    fun closeKokoro() {
+        _state.update { it.copy(kokoroOpen = false) }
+    }
+
     fun playYoutubeFallback(query: String) {
         val clean = query.trim()
         if (clean.isEmpty()) return
@@ -1900,6 +1911,10 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
                     prompt = parsed.optString("prompt"),
                     note = parsed.optString("error")
                 )
+            }
+            "open_kokoro" -> {
+                val url = parsed.optString("url", "https://kokoro20.netlify.app/")
+                openKokoro(url)
             }
             "open_website" -> {
                 val url = parsed.optString("url")
