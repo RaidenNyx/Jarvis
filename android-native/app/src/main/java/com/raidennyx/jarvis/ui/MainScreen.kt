@@ -141,6 +141,9 @@ fun MainScreen(
     onYoutubeFallback: (String) -> Unit,
     onOpenKokoro: (String) -> Unit = {},
     onCloseKokoro: () -> Unit = {},
+    kokoroAuthResult: Pair<String?, String?>? = null,
+    onKokoroRequestGoogleSignIn: () -> Unit = {},
+    onConsumeKokoroAuthResult: () -> Unit = {},
     onAddTimer: (Int, String) -> Unit,
     onCancelTimer: (String) -> Unit,
     onAddReminder: (String, String) -> Unit,
@@ -373,6 +376,9 @@ fun MainScreen(
         if (state.kokoroOpen) {
             KokoroHubScreen(
                 targetUrl = state.kokoroUrl,
+                kokoroAuthResult = kokoroAuthResult,
+                onRequestGoogleSignIn = onKokoroRequestGoogleSignIn,
+                onConsumeAuthResult = onConsumeKokoroAuthResult,
                 onNavigateSection = onOpenKokoro,
                 onOpenExternal = onOpenUrl,
                 onClose = onCloseKokoro

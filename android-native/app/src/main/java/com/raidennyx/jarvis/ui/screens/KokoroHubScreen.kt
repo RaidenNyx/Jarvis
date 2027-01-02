@@ -1,13 +1,17 @@
 package com.raidennyx.jarvis.ui.screens
 
 import android.annotation.SuppressLint
+import android.os.Handler
+import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import org.json.JSONObject
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -39,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -74,10 +79,25 @@ private fun sanitizeKokoroUrl(raw: String): String {
     return if (clean.startsWith(KOKORO_ORIGIN, ignoreCase = true)) clean else "$KOKORO_ORIGIN/"
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+private class KokoroAuthBridge(private val onRequestSignIn: () -> Unit) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @JavascriptInterface
+    fun requestGoogleSignIn() {
+        mainHandler.post { onRequestSignIn() }
+    }
+
+    @JavascriptInterface
+    fun isNativeAuthAvailable(): Boolean = true
+}
+
+@SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Composable
 fun KokoroHubScreen(
     targetUrl: String,
+    kokoroAuthResult: Pair<String?, String?>? = null,
+    onRequestGoogleSignIn: () -> Unit = {},
+    onConsumeAuthResult: () -> Unit = {},
     onNavigateSection: (String) -> Unit,
     onOpenExternal: (String) -> Unit,
     onClose: () -> Unit
@@ -88,10 +108,26 @@ fun KokoroHubScreen(
     var loadProgress by remember { mutableIntStateOf(0) }
     val webViewRef = remember { mutableStateOf<WebView?>(null) }
 
+    LaunchedEffect(kokoroAuthResult) {
+        val result = kokoroAuthResult ?: return@LaunchedEffect
+        val wv = webViewRef.value
+        val (token, err) = result
+        if (wv != null) {
+            val js = if (!token.isNullOrBlank()) {
+                "window.__kokoroNativeGoogleToken && window.__kokoroNativeGoogleToken(${JSONObject.quote(token)});"
+            } else {
+                "window.__kokoroNativeGoogleError && window.__kokoroNativeGoogleError(${JSONObject.quote(err ?: "Google Sign-In failed.")});"
+            }
+            wv.evaluateJavascript(js, null)
+        }
+        onConsumeAuthResult()
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             webViewRef.value?.let { wv ->
                 runCatching {
+                    wv.removeJavascriptInterface("JarvisKokoroBridge")
                     wv.stopLoading()
                     wv.destroy()
                 }
@@ -224,6 +260,7 @@ fun KokoroHubScreen(
                     settings.useWideViewPort = true
                     settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    addJavascriptInterface(KokoroAuthBridge(onRequestGoogleSignIn), "JarvisKokoroBridge")
                     webChromeClient = object : WebChromeClient() {
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                             loadProgress = newProgress
@@ -234,12 +271,15 @@ fun KokoroHubScreen(
                             val uri = request?.url ?: return true
                             val host = uri.host.orEmpty().lowercase()
                             val path = uri.path.orEmpty()
-                            return if (host == "raidennyx.github.io" && path.startsWith("/kokoro")) {
-                                false
-                            } else {
-                                onOpenExternal(uri.toString())
-                                true
+                            if (host == "raidennyx.github.io" && path.startsWith("/kokoro")) {
+                                return false
                             }
+                            if (host.endsWith("firebaseapp.com") && path.startsWith("/__/auth")) {
+                                onRequestGoogleSignIn()
+                                return true
+                            }
+                            onOpenExternal(uri.toString())
+                            return true
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {

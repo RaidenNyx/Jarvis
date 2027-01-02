@@ -120,18 +120,33 @@ class CloudFirebaseManager(
         return client.signInIntent
     }
 
-    fun handleSignInResult(data: Intent?) {
-        val fa = auth ?: return
+    fun handleSignInResult(
+        data: Intent?,
+        onIdToken: ((String) -> Unit)? = null,
+        onTokenError: ((String) -> Unit)? = null
+    ) {
+        val fa = auth ?: run {
+            onTokenError?.invoke("Firebase Auth is not initialized in Jarvis.")
+            return
+        }
         runCatching {
             val task = GoogleSignIn.getSignedInAccountFromIntent(data)
             val account = task.getResult(ApiException::class.java)
             val idToken = account.idToken ?: error("Google Sign-In returned no ID token.")
             val cred = GoogleAuthProvider.getCredential(idToken, null)
-            fa.signInWithCredential(cred).addOnFailureListener { err ->
-                onError("Firebase Auth failed: ${err.message}")
-            }
+            fa.signInWithCredential(cred)
+                .addOnSuccessListener {
+                    onIdToken?.invoke(idToken)
+                }
+                .addOnFailureListener { err ->
+                    val msg = "Firebase Auth failed: ${err.message}"
+                    onError(msg)
+                    onTokenError?.invoke(msg)
+                }
         }.onFailure { err ->
-            onError("Google Sign-In cancelled or failed: ${err.message}")
+            val msg = "Google Sign-In cancelled or failed: ${err.message}"
+            onError(msg)
+            onTokenError?.invoke(msg)
         }
     }
 

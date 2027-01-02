@@ -1439,10 +1439,44 @@ class HudViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    @Volatile
+    private var pendingKokoroGoogleSignIn = false
+
+    private val _kokoroAuthResult = MutableStateFlow<Pair<String?, String?>?>(null)
+    val kokoroAuthResult: StateFlow<Pair<String?, String?>?> = _kokoroAuthResult.asStateFlow()
+
     fun firebaseSignInIntent(): Intent? = firebase.buildSignInIntent()
 
+    fun beginKokoroGoogleSignIn(): Intent? {
+        val intent = firebase.buildSignInIntent()
+        if (intent != null) {
+            pendingKokoroGoogleSignIn = true
+        } else {
+            _kokoroAuthResult.value = Pair(null, "Google Sign-In is not configured in Jarvis.")
+        }
+        return intent
+    }
+
+    fun consumeKokoroAuthResult() {
+        _kokoroAuthResult.value = null
+    }
+
     fun handleFirebaseSignInResult(data: Intent?) {
-        firebase.handleSignInResult(data)
+        val forKokoro = pendingKokoroGoogleSignIn
+        pendingKokoroGoogleSignIn = false
+        if (forKokoro) {
+            firebase.handleSignInResult(
+                data = data,
+                onIdToken = { token ->
+                    _kokoroAuthResult.value = Pair(token, null)
+                },
+                onTokenError = { err ->
+                    _kokoroAuthResult.value = Pair(null, err)
+                }
+            )
+        } else {
+            firebase.handleSignInResult(data)
+        }
     }
 
     fun signOutFirebase() {

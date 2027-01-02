@@ -95,6 +95,7 @@ class MainActivity : ComponentActivity() {
 
             setContent {
                 val state by vm.state.collectAsState()
+                val kokoroAuthResult by vm.kokoroAuthResult.collectAsState()
                 var pendingMicAction by remember { mutableStateOf("ptt") } // ptt | live | bg_wake
 
                 val micLauncher = rememberLauncherForActivityResult(
@@ -217,6 +218,11 @@ class MainActivity : ComponentActivity() {
                         onYoutubeFallback = vm::playYoutubeFallback,
                         onOpenKokoro = vm::openKokoro,
                         onCloseKokoro = vm::closeKokoro,
+                        kokoroAuthResult = kokoroAuthResult,
+                        onKokoroRequestGoogleSignIn = {
+                            vm.beginKokoroGoogleSignIn()?.let { googleSignInLauncher.launch(it) }
+                        },
+                        onConsumeKokoroAuthResult = vm::consumeKokoroAuthResult,
                         onAddTimer = vm::addTimer,
                         onCancelTimer = vm::cancelTimer,
                         onAddReminder = vm::addReminder,
