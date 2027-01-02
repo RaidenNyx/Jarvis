@@ -206,7 +206,15 @@ fun MainScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.background)
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    colors = listOf(
+                        palette.accent.copy(alpha = if (palette.isDark) 0.10f else 0.08f),
+                        palette.background,
+                        palette.backgroundAlt
+                    )
+                )
+            )
     ) {
         if (state.uiMode == UiMode.ANIME) {
             SakuraPetalsOverlay()
@@ -229,26 +237,31 @@ fun MainScreen(
                 )
             },
             bottomBar = {
-                Column(modifier = Modifier.background(palette.surface)) {
-                    FloatingMiniPlayer(
-                        activeTrack = state.activeTrack,
-                        trackPlaying = state.trackPlaying,
-                        activeVideo = state.activeVideo,
-                        videoMode = state.videoMode,
-                        onToggleTrack = onToggleTrackPlayPause,
-                        onOpenStudio = { onSelectTab(NavTab.STUDIO) },
-                        onCloseTrack = onCloseTrackPlayer,
-                        onExpandVideo = { onSetVideoMode(VideoMode.NORMAL) },
-                        onCloseVideo = { onSetVideoMode(VideoMode.CLOSED) }
-                    )
-                    NavigationBar(
-                        containerColor = palette.surface,
-                        contentColor = palette.textPrimary,
-                        tonalElevation = 0.dp,
-                        windowInsets = WindowInsets.navigationBars
-                            .only(WindowInsetsSides.Bottom)
-                            .exclude(WindowInsets.ime)
-                    ) {
+                Surface(
+                    color = palette.surface.copy(alpha = 0.98f),
+                    border = BorderStroke(0.5.dp, palette.border),
+                    shadowElevation = 6.dp
+                ) {
+                    Column {
+                        FloatingMiniPlayer(
+                            activeTrack = state.activeTrack,
+                            trackPlaying = state.trackPlaying,
+                            activeVideo = state.activeVideo,
+                            videoMode = state.videoMode,
+                            onToggleTrack = onToggleTrackPlayPause,
+                            onOpenStudio = { onSelectTab(NavTab.STUDIO) },
+                            onCloseTrack = onCloseTrackPlayer,
+                            onExpandVideo = { onSetVideoMode(VideoMode.NORMAL) },
+                            onCloseVideo = { onSetVideoMode(VideoMode.CLOSED) }
+                        )
+                        NavigationBar(
+                            containerColor = Color.Transparent,
+                            contentColor = palette.textPrimary,
+                            tonalElevation = 0.dp,
+                            windowInsets = WindowInsets.navigationBars
+                                .only(WindowInsetsSides.Bottom)
+                                .exclude(WindowInsets.ime)
+                        ) {
                         val tabs: List<Pair<NavTab, ImageVector>> = listOf(
                             NavTab.HUD to Icons.Rounded.AutoAwesome,
                             NavTab.STUDIO to Icons.Rounded.LibraryMusic,
@@ -271,6 +284,7 @@ fun MainScreen(
                                 label = { Text(tab.label, fontSize = 11.sp, maxLines = 1) },
                                 colors = itemColors
                             )
+                            }
                         }
                     }
                 }
@@ -397,57 +411,62 @@ private fun TopHeader(
 ) {
     val palette = LocalJarvisPalette.current
     Surface(
-        color = palette.surface.copy(alpha = 0.96f),
-        border = BorderStroke(0.5.dp, palette.border)
+        color = palette.surface.copy(alpha = 0.88f),
+        border = BorderStroke(0.5.dp, palette.border),
+        shadowElevation = 2.dp
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(8.dp)
+                    .size(9.dp)
                     .clip(CircleShape)
                     .background(if (state.connected) palette.ok else palette.warn)
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(9.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = if (state.uiMode == UiMode.ANIME) "JARVIS · 桜" else "J.A.R.V.I.S.",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp
+                    ),
                     color = palette.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = buildString {
-                        append(state.connectionLabel)
+                        append(if (state.connected) "Online" else state.connectionLabel)
                         if (state.serverConfig.mode == "llm" && state.serverConfig.activeProvider.isNotBlank()) {
                             append(" · ${state.serverConfig.activeProvider}")
                         }
                         if (state.offlineQueueCount > 0) append(" · Q:${state.offlineQueueCount}")
                     },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.textMuted,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = if (state.connected) palette.textMuted else palette.warn,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             Surface(
-                shape = RoundedCornerShape(9.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = Color(0xFFC84646),
+                shadowElevation = 2.dp,
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(30.dp)
                     .clickable(onClick = onOpenKokoro)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text("心", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("心", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
             }
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(7.dp))
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = if (state.liveVoiceActive) palette.ok.copy(alpha = 0.18f) else palette.surfaceStrong,
@@ -455,7 +474,7 @@ private fun TopHeader(
                 modifier = Modifier.clickable(onClick = onToggleLiveVoice)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -485,12 +504,21 @@ private fun TopHeader(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.accent,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
-            Spacer(Modifier.width(2.dp))
-            IconButton(onClick = onNewSession, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.Add, contentDescription = "New Chat", tint = palette.textMuted, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(4.dp))
+            Surface(
+                shape = CircleShape,
+                color = palette.surfaceStrong,
+                border = BorderStroke(0.5.dp, palette.border),
+                modifier = Modifier
+                    .size(32.dp)
+                    .clickable(onClick = onNewSession)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Add, contentDescription = "New Chat", tint = palette.textPrimary, modifier = Modifier.size(18.dp))
+                }
             }
         }
     }
@@ -535,58 +563,109 @@ private fun HudTab(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = if (empty) 18.dp else 8.dp, bottom = 6.dp),
+                    .padding(top = if (empty) 26.dp else 8.dp, bottom = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 VoiceOrb(
                     phase = state.hudPhase,
-                    size = if (empty) 128.dp else 64.dp,
+                    size = if (empty) 136.dp else 56.dp,
                     onClick = onOrbClick
                 )
-                Spacer(Modifier.height(if (empty) 8.dp else 4.dp))
+                Spacer(Modifier.height(if (empty) 14.dp else 4.dp))
+                if (empty) {
+                    Text(
+                        text = if (state.uiMode == UiMode.ANIME) "おかえりなさい" else "How can I help today?",
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.4).sp
+                        ),
+                        color = palette.textPrimary
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
                 Text(
                     text = state.interimTranscript.ifBlank { state.statusHint },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (state.hudPhase == HudPhase.ERROR) palette.danger else palette.textMuted,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 20.dp)
+                    modifier = Modifier.padding(horizontal = 24.dp)
                 )
                 if (state.hudPhase == HudPhase.THINKING || state.hudPhase == HudPhase.SPEAKING) {
                     TextButton(
                         onClick = onInterrupt,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
                         modifier = Modifier.height(30.dp)
                     ) {
                         Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(15.dp), tint = palette.danger)
                         Spacer(Modifier.width(4.dp))
-                        Text("Stop", color = palette.danger, fontSize = 12.sp)
+                        Text("Stop", color = palette.danger, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
         }
 
         if (empty && !mediaExpanded) {
-            Row(
+            val featuredPrompts = JarvisCatalogs.QUICK_PROMPTS.take(4)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                JarvisCatalogs.QUICK_PROMPTS.forEach { qp ->
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = palette.surface,
-                        border = BorderStroke(1.dp, palette.border),
-                        modifier = Modifier.clickable { onSendMessage(qp) }
+                featuredPrompts.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            qp,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.textPrimary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                        )
+                        pair.forEach { qp ->
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = palette.surface.copy(alpha = 0.92f),
+                                border = BorderStroke(1.dp, palette.border),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { onSendMessage(qp) }
+                            ) {
+                                Text(
+                                    text = qp,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = palette.textPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 13.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            val morePrompts = JarvisCatalogs.QUICK_PROMPTS.drop(4)
+            if (morePrompts.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    morePrompts.forEach { qp ->
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = palette.surfaceStrong.copy(alpha = 0.8f),
+                            border = BorderStroke(1.dp, palette.border),
+                            modifier = Modifier.clickable { onSendMessage(qp) }
+                        ) {
+                            Text(
+                                qp,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textMuted,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -650,15 +729,18 @@ private fun HudTab(
             }
         }
 
-        // Sleek compact pill composer
+        // Sleek elevated floating pill composer
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = palette.surface,
-            border = BorderStroke(1.dp, palette.border),
-            shadowElevation = 2.dp
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = palette.surface.copy(alpha = 0.96f),
+            border = BorderStroke(
+                1.dp,
+                if (draft.isNotBlank()) palette.accent.copy(alpha = 0.45f) else palette.border
+            ),
+            shadowElevation = 6.dp
         ) {
             Row(
                 modifier = Modifier
